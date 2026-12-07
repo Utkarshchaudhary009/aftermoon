@@ -304,7 +304,7 @@ fun MatchSpotifyCoverSheet(
                 is UiLoadState.Success -> {
                     if (matchState.data.isEmpty()) {
                         Text(
-                            text = "No iTunes tracks found for that query.",
+                            text = "No matching tracks found for that query.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 20.dp)
@@ -351,7 +351,7 @@ fun MatchSpotifyCoverSheet(
                                         }
                                         Icon(
                                             Icons.Filled.Check,
-                                            contentDescription = "Apply iTunes cover",
+                                            contentDescription = "Apply cover art",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
