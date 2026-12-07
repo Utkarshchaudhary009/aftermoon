@@ -58,4 +58,13 @@
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_crossfade_subtitle">Smoothly fade between songs</string>
     <string name="settings_local_music">Local Music</string>
+
+    <!-- Discover -->
+    <string name="discover_title">Discover</string>
+    <string name="discover_search_hint">Search tracks, albums, artists…</string>
+    <string name="spotify_missing_keys_title">Spotify keys not set</string>
+    <string name="spotify_missing_keys_body">Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to your .env to enable Spotify search and cover art.</string>
+
+    <!-- Downloads -->
+    <string name="downloads_search_hint">Search YouTube or paste a link…</string>
 </resources>
