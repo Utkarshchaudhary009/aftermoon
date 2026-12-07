@@ -1,0 +1,15 @@
+{
+  "name": "pulsedeck-audio-finder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Search the web for a query, open the first result, scan it for audio files, and download the first playable one.",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
