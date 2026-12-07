@@ -16,6 +16,7 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
+import com.example.data.artist.ArtistImageInfo
 import com.example.data.spotify.SpotifyTrackItem
 import com.example.playback.PlaybackUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -39,9 +40,17 @@ import kotlinx.coroutines.launch
 enum class LibraryFilter {
     ALL,
     PLAYLISTS,
+    ARTISTS,
     FAVORITES,
     LOCAL
 }
+
+data class ArtistSummary(
+    val name: String,
+    val trackCount: Int,
+    val albumCount: Int,
+    val fallbackCoverPath: String?
+)
 
 sealed interface UiLoadState<out T> {
     data object Idle : UiLoadState<Nothing>
@@ -77,6 +86,7 @@ class AfterLifeViewModel(
 
     private val musicRepository = container.musicRepository
     private val spotifyRepository = container.spotifyRepository
+    private val artistImageRepository = container.artistImageRepository
     private val downloadManager = container.downloadManager
     private val lyricsRepository = container.lyricsRepository
     private val cloudSyncRepository = container.cloudSyncRepository
@@ -170,10 +180,71 @@ class AfterLifeViewModel(
         when (filter) {
             LibraryFilter.ALL -> tracks
             LibraryFilter.PLAYLISTS -> tracks
+            LibraryFilter.ARTISTS -> tracks
             LibraryFilter.LOCAL -> tracks.filter { it.sourceType == TrackSourceType.LOCAL_IMPORT }
             LibraryFilter.FAVORITES -> tracks.filter { it.isFavorite }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val libraryArtists: StateFlow<List<ArtistSummary>> = allTracks
+        .map { tracks ->
+            tracks
+                .filter {
+                    it.artist.isNotBlank() &&
+                        !it.artist.equals("Unknown Artist", ignoreCase = true)
+                }
+                .groupBy { it.artist.trim() }
+                .map { (name, artistTracks) ->
+                    ArtistSummary(
+                        name = name,
+                        trackCount = artistTracks.size,
+                        albumCount = artistTracks
+                            .map { it.album.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .size,
+                        fallbackCoverPath = artistTracks
+                            .asSequence()
+                            .mapNotNull { it.coverArtPath?.takeIf(String::isNotBlank) }
+                            .firstOrNull()
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<ArtistSummary> { it.trackCount }
+                        .thenBy { it.name.lowercase() }
+                )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _selectedArtistName = MutableStateFlow<String?>(null)
+    val selectedArtistName: StateFlow<String?> = _selectedArtistName.asStateFlow()
+
+    val selectedArtistTracks: StateFlow<List<TrackEntity>> = combine(
+        allTracks,
+        _selectedArtistName
+    ) { tracks, name ->
+        if (name.isNullOrBlank()) {
+            emptyList()
+        } else {
+            tracks
+                .filter { it.artist.trim().equals(name, ignoreCase = true) }
+                .sortedWith(
+                    compareBy<TrackEntity> { it.album.trim().lowercase() }
+                        .thenBy { it.title.trim().lowercase() }
+                )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _artistImageState =
+        MutableStateFlow<UiLoadState<ArtistImageInfo?>>(UiLoadState.Idle)
+    val artistImageState: StateFlow<UiLoadState<ArtistImageInfo?>> =
+        _artistImageState.asStateFlow()
+
+    private val _artistAvatarUrls = MutableStateFlow<Map<String, String>>(emptyMap())
+    val artistAvatarUrls: StateFlow<Map<String, String>> = _artistAvatarUrls.asStateFlow()
+
+    private var artistImageJob: Job? = null
+    private val artistAvatarJobs = mutableMapOf<String, Job>()
 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
@@ -443,6 +514,47 @@ class AfterLifeViewModel(
 
     fun openPlaylist(playlistId: Long?) {
         _selectedPlaylistId.value = playlistId
+    }
+
+    // --- Artist Profile Actions (Keyless Deezer portraits with local album-art fallback) ---
+
+    fun openArtist(artistName: String) {
+        val cleaned = artistName.trim()
+        if (cleaned.isBlank()) return
+        _selectedArtistName.value = cleaned
+        ensureArtistAvatar(cleaned)
+        loadArtistImage(cleaned)
+    }
+
+    fun closeArtist() {
+        _selectedArtistName.value = null
+        artistImageJob?.cancel()
+        artistImageJob = null
+        _artistImageState.value = UiLoadState.Idle
+    }
+
+    fun ensureArtistAvatar(artistName: String) {
+        val key = artistName.trim()
+        if (key.isBlank()) return
+        if (_artistAvatarUrls.value.containsKey(key) || artistAvatarJobs.containsKey(key)) return
+
+        artistAvatarJobs[key] = viewModelScope.launch {
+            val info = artistImageRepository.lookup(key)
+            val url = info?.imageUrl
+            if (!url.isNullOrBlank()) {
+                _artistAvatarUrls.value = _artistAvatarUrls.value + (key to url)
+            }
+            artistAvatarJobs.remove(key)
+        }
+    }
+
+    private fun loadArtistImage(artistName: String) {
+        artistImageJob?.cancel()
+        _artistImageState.value = UiLoadState.Loading
+        artistImageJob = viewModelScope.launch {
+            val info = artistImageRepository.lookup(artistName)
+            _artistImageState.value = UiLoadState.Success(info)
+        }
     }
 
     fun createPlaylist(name: String, description: String) {

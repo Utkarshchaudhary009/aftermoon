@@ -16,6 +16,7 @@
     <!-- Home Filter Strip -->
     <string name="filter_all">All</string>
     <string name="filter_playlists">Playlists</string>
+    <string name="filter_artists">Artists</string>
     <string name="filter_favorites">Favorites</string>
     <string name="filter_local">Local</string>
 

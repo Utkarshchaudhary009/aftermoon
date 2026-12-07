@@ -50,11 +50,13 @@ import com.example.ui.components.InAppLyricsBrowserOverlay
 import com.example.ui.components.InAppWebDownloadBrowserOverlay
 import com.example.ui.components.MatchItunesCoverSheet
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UnifiedSearchOverlay
 import com.example.ui.viewmodel.AfterLifeViewModel
+import com.example.ui.viewmodel.UiLoadState
 
 @Composable
 fun AfterLifeApp(
@@ -75,6 +77,11 @@ fun AfterLifeApp(
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
 
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
+    val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
+    val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
+    val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
+    val selectedArtistTracks by viewModel.selectedArtistTracks.collectAsStateWithLifecycle()
+    val artistImageState by viewModel.artistImageState.collectAsStateWithLifecycle()
     val selectedPlaylist by viewModel.selectedPlaylist.collectAsStateWithLifecycle()
     val selectedPlaylistTracks by viewModel.selectedPlaylistTracks.collectAsStateWithLifecycle()
 
@@ -97,6 +104,15 @@ fun AfterLifeApp(
 
     val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+
+    val artistPortraitUrl = (artistImageState as? UiLoadState.Success)?.data?.imageUrl
+    val artistPortraitLoading = artistImageState is UiLoadState.Loading
+    val artistFallbackCover = remember(selectedArtistTracks) {
+        selectedArtistTracks
+            .asSequence()
+            .mapNotNull { it.coverArtPath?.takeIf(String::isNotBlank) }
+            .firstOrNull()
+    }
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var isDownloadsSheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -234,6 +250,8 @@ fun AfterLifeApp(
                         allTracksCount = allTracks.size,
                         tracks = filteredTracks,
                         playlists = playlists,
+                        artists = libraryArtists,
+                        artistAvatarUrls = artistAvatarUrls,
                         filter = libraryFilter,
                         isImporting = isImporting,
                         isSignedIn = isSignedIn,
@@ -264,6 +282,8 @@ fun AfterLifeApp(
                         onCreatePlaylist = viewModel::createPlaylist,
                         onRenamePlaylist = viewModel::renamePlaylist,
                         onDeletePlaylist = viewModel::deletePlaylist,
+                        onOpenArtist = viewModel::openArtist,
+                        onResolveArtistAvatar = viewModel::ensureArtistAvatar,
                         bottomInsetPadding = contentBottomPadding
                     )
                 }
@@ -296,6 +316,39 @@ fun AfterLifeApp(
                             },
                             onToggleFavorite = viewModel::toggleFavorite,
                             onMatchSpotifyCover = viewModel::openSpotifyMatcherForTrack,
+                            bottomInsetPadding = contentBottomPadding
+                        )
+                    }
+                }
+
+                val openArtist = selectedArtistName
+                AnimatedVisibility(
+                    visible = openArtist != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    if (openArtist != null) {
+                        ArtistDetailScreen(
+                            artistName = openArtist,
+                            tracks = selectedArtistTracks,
+                            remoteImageUrl = artistPortraitUrl,
+                            fallbackCoverPath = artistFallbackCover,
+                            imageLoading = artistPortraitLoading,
+                            playbackState = playbackState,
+                            onBack = viewModel::closeArtist,
+                            onPlayTracks = { list, idx, shuffle ->
+                                ensureNotificationPermission()
+                                viewModel.playbackController.playTracks(list, idx, shuffle)
+                                viewModel.recordTrackPlay()
+                            },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onPlayNext = viewModel.playbackController::playNextInQueue,
+                            onAddToQueue = viewModel.playbackController::addToQueue,
+                            onAddToPlaylist = { trackForPlaylistSheet = it },
+                            onMatchSpotifyCover = viewModel::openSpotifyMatcherForTrack,
+                            onSearchLyrics = viewModel::openLyricsBrowserForTrack,
+                            onEditMetadata = { trackForEditDialog = it },
+                            onDeleteTrack = viewModel::deleteTrack,
                             bottomInsetPadding = contentBottomPadding
                         )
                     }
@@ -420,6 +473,10 @@ fun AfterLifeApp(
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
                 onMatchSpotifyCover = { track ->
                     viewModel.openSpotifyMatcherForTrack(track)
+                },
+                onOpenArtist = { artistName ->
+                    nowPlayingExpanded = false
+                    viewModel.openArtist(artistName)
                 },
                 onEnsureEmbeddedLyrics = viewModel::ensureEmbeddedLyricsLoaded,
                 onAutoFetchLyrics = viewModel::autoFetchLyricsForTrack,

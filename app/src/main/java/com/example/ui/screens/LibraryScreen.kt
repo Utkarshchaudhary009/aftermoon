@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +66,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
@@ -70,7 +74,9 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
+import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.TrackRowItem
+import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.LibraryFilter
 
 @Composable
@@ -78,6 +84,8 @@ fun LibraryScreen(
     allTracksCount: Int,
     tracks: List<TrackEntity>,
     playlists: List<PlaylistSummary>,
+    artists: List<ArtistSummary>,
+    artistAvatarUrls: Map<String, String>,
     filter: LibraryFilter,
     isImporting: Boolean,
     isSignedIn: Boolean,
@@ -104,6 +112,8 @@ fun LibraryScreen(
     onCreatePlaylist: (String, String) -> Unit,
     onRenamePlaylist: (Long, String, String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onResolveArtistAvatar: (String) -> Unit,
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     val context = LocalContext.current
@@ -246,6 +256,7 @@ fun LibraryScreen(
         val chips = listOf(
             LibraryFilter.ALL to R.string.filter_all,
             LibraryFilter.PLAYLISTS to R.string.filter_playlists,
+            LibraryFilter.ARTISTS to R.string.filter_artists,
             LibraryFilter.FAVORITES to R.string.filter_favorites,
             LibraryFilter.LOCAL to R.string.filter_local
         )
@@ -387,6 +398,14 @@ fun LibraryScreen(
                     }
                 }
             }
+        } else if (filter == LibraryFilter.ARTISTS) {
+            ArtistGridSection(
+                artists = artists,
+                avatarUrls = artistAvatarUrls,
+                onOpenArtist = onOpenArtist,
+                onResolveArtistAvatar = onResolveArtistAvatar,
+                bottomInsetPadding = bottomInsetPadding
+            )
         } else if (tracks.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -492,6 +511,89 @@ fun LibraryScreen(
                         onDelete = { onDeleteTrack(track) }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistGridSection(
+    artists: List<ArtistSummary>,
+    avatarUrls: Map<String, String>,
+    onOpenArtist: (String) -> Unit,
+    onResolveArtistAvatar: (String) -> Unit,
+    bottomInsetPadding: PaddingValues
+) {
+    if (artists.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = 28.dp,
+                    end = 28.dp,
+                    bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "No artists yet.\nScan your phone or download songs to build your artist library.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+        return
+    }
+
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 104.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("artist_grid"),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 8.dp,
+            bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+        ),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        gridItems(artists, key = { it.name }) { artist ->
+            LaunchedEffect(artist.name) {
+                onResolveArtistAvatar(artist.name)
+            }
+            val remoteImageUrl = avatarUrls[artist.name]
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onOpenArtist(artist.name) }
+                    .padding(vertical = 6.dp)
+                    .testTag("artist_card_${artist.name}"),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AlbumArtwork(
+                    localPath = if (remoteImageUrl.isNullOrBlank()) artist.fallbackCoverPath else null,
+                    remoteUrl = remoteImageUrl,
+                    size = 86.dp,
+                    cornerRadius = 43.dp
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = artist.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
             }
         }
     }

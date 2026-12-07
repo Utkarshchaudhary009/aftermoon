@@ -308,6 +308,7 @@ fun FullScreenNowPlayingSheet(
     onChangeSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onOpenArtist: (String) -> Unit,
     onEnsureEmbeddedLyrics: (TrackEntity) -> Unit,
     onAutoFetchLyrics: (TrackEntity) -> Unit,
     onOpenLyricsBrowser: (TrackEntity) -> Unit,
@@ -515,7 +516,13 @@ fun FullScreenNowPlayingSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(
+                            enabled = track.artist.isNotBlank() &&
+                                !track.artist.equals("Unknown Artist", ignoreCase = true)
+                        ) {
+                            onOpenArtist(track.artist)
+                        }
                     )
                 }
 

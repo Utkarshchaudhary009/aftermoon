@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import com.example.data.MusicRepository
+import com.example.data.artist.ArtistImageRepository
 import com.example.data.download.SongDownloadManager
 import com.example.data.local.AfterLifeDatabase
 import com.example.data.local.PlaybackPreferences
@@ -44,6 +45,7 @@ class AppContainer(application: Application) {
     val metadataParser: LocalAudioMetadataParser = LocalAudioMetadataParser(context)
     val musicRepository: MusicRepository = MusicRepository(context, database, metadataParser)
     val spotifyRepository: SpotifyRepository = SpotifyRepository(okHttpClient, moshi, metadataParser)
+    val artistImageRepository: ArtistImageRepository = ArtistImageRepository(okHttpClient)
     val ytRepository: YouTubeExtractorRepository = YouTubeExtractorRepository(okHttpClient)
     val lyricsRepository: LyricsRepository = LyricsRepository(okHttpClient)
     val downloadManager: SongDownloadManager = SongDownloadManager(
