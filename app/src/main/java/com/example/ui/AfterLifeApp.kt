@@ -48,7 +48,7 @@ import com.example.ui.components.EditTrackMetadataDialog
 import com.example.ui.components.FullScreenNowPlayingSheet
 import com.example.ui.components.InAppLyricsBrowserOverlay
 import com.example.ui.components.InAppWebDownloadBrowserOverlay
-import com.example.ui.components.MatchSpotifyCoverSheet
+import com.example.ui.components.MatchItunesCoverSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlaylistDetailScreen
