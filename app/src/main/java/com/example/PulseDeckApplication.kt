@@ -29,6 +29,14 @@ class AppContainer(application: Application) {
         .build()
 
     val database: PulseDeckDatabase = PulseDeckDatabase.getInstance(context)
+    val firestore: com.google.firebase.firestore.FirebaseFirestore by lazy {
+        com.google.firebase.firestore.FirebaseFirestore.getInstance(
+            context.getString(R.string.firestore_database_id)
+        )
+    }
+    val cloudSyncRepository: com.example.data.cloud.CloudSyncRepository by lazy {
+        com.example.data.cloud.CloudSyncRepository(firestore)
+    }
     val playbackPreferences: PlaybackPreferences = PlaybackPreferences(context)
     val metadataParser: LocalAudioMetadataParser = LocalAudioMetadataParser(context)
     val musicRepository: MusicRepository = MusicRepository(context, database, metadataParser)

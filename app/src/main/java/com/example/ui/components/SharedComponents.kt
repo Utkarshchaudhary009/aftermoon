@@ -31,7 +31,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,7 +62,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.TrackEntity
-import com.example.data.local.TrackSourceType
+import com.example.ui.theme.SlateMuted
 import java.io.File
 import java.util.Locale
 
@@ -71,7 +71,7 @@ fun AlbumArtwork(
     localPath: String? = null,
     remoteUrl: String? = null,
     size: Dp = 56.dp,
-    cornerRadius: Dp = 12.dp,
+    cornerRadius: Dp = 14.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -86,7 +86,7 @@ fun AlbumArtwork(
     Surface(
         modifier = modifier.size(size),
         shape = RoundedCornerShape(cornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         AsyncImage(
@@ -107,7 +107,7 @@ fun AlbumArtwork(
 fun PlaylistMosaicArtwork(
     coverPaths: List<String>,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 16.dp
+    cornerRadius: Dp = 18.dp
 ) {
     val validFiles = remember(coverPaths) {
         coverPaths.filter { it.isNotBlank() && File(it).exists() }.take(4)
@@ -115,7 +115,7 @@ fun PlaylistMosaicArtwork(
     Surface(
         modifier = modifier.aspectRatio(1f),
         shape = RoundedCornerShape(cornerRadius),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         if (validFiles.size >= 4) {
@@ -162,22 +162,28 @@ fun AnimatedEqualizerBars(
 ) {
     val transition = rememberInfiniteTransition(label = "eq")
     val bar1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
+        initialValue = 0.28f,
+        targetValue = 0.95f,
         animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
         label = "bar1"
     )
     val bar2 by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(540, easing = LinearEasing), RepeatMode.Reverse),
+        initialValue = 0.95f,
+        targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
         label = "bar2"
     )
     val bar3 by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.95f,
+        initialValue = 0.42f,
+        targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse),
         label = "bar3"
+    )
+    val bar4 by transition.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
+        label = "bar4"
     )
 
     Row(
@@ -186,13 +192,14 @@ fun AnimatedEqualizerBars(
         verticalAlignment = Alignment.Bottom
     ) {
         listOf(
-            if (isPlaying) bar1 else 0.35f,
-            if (isPlaying) bar2 else 0.65f,
-            if (isPlaying) bar3 else 0.45f
+            if (isPlaying) bar1 else 0.40f,
+            if (isPlaying) bar2 else 0.75f,
+            if (isPlaying) bar3 else 0.55f,
+            if (isPlaying) bar4 else 0.35f
         ).forEach { fraction ->
             Box(
                 modifier = Modifier
-                    .width(3.dp)
+                    .width(2.5.dp)
                     .height((14 * fraction).dp)
                     .clip(CircleShape)
                     .background(color)
@@ -201,6 +208,12 @@ fun AnimatedEqualizerBars(
     }
 }
 
+/**
+ * Minimalist numbered track row inspired by the reference design:
+ * Left: two-digit muted index (01, 02...) or live charcoal equalizer when active.
+ * Center: crisp song title + single muted "Artist • 4:21" line (zero noisy badges).
+ * Right: minimal horizontal ellipsis (...) opening actions cleanly.
+ */
 @Composable
 fun TrackRowItem(
     track: TrackEntity,
@@ -215,6 +228,7 @@ fun TrackRowItem(
     onEditMetadata: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    trackNumber: Int? = null,
     extraTrailingContent: (@Composable () -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -227,7 +241,7 @@ fun TrackRowItem(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (isCurrentTrack) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+            MaterialTheme.colorScheme.surfaceContainer
         } else {
             Color.Transparent
         }
@@ -235,131 +249,109 @@ fun TrackRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                AlbumArtwork(
-                    localPath = track.coverArtPath,
-                    size = 54.dp,
-                    cornerRadius = 12.dp
-                )
-                if (isCurrentTrack) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedEqualizerBars(isPlaying = isPlaying)
+            // Left Index / Equalizer (or subtle artwork if unnumbered)
+            if (trackNumber != null) {
+                Box(
+                    modifier = Modifier.width(34.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (isCurrentTrack) {
+                        AnimatedEqualizerBars(
+                            isPlaying = isPlaying,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            text = String.format(Locale.US, "%02d", trackNumber),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    AlbumArtwork(
+                        localPath = track.coverArtPath,
+                        size = 46.dp,
+                        cornerRadius = 11.dp
+                    )
+                    if (isCurrentTrack) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
             }
-
-            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
                 val subtitle = buildString {
                     append(track.artist)
-                    if (track.album.isNotBlank()) {
-                        append(" • ")
-                        append(track.album)
+                    if (track.durationMs > 0L) {
+                        append("  •  ")
+                        append(formatDuration(track.durationMs))
                     }
                 }
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val isDownloaded = track.sourceType == TrackSourceType.YT_DOWNLOAD
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isDownloaded) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
-                        }
-                    ) {
-                        Text(
-                            text = if (isDownloaded) "Offline DL" else "Local",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isDownloaded) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    if (track.spotifyTrackId != null) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest
-                        ) {
-                            Text(
-                                text = "Spotify Art",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    if (track.durationMs > 0L) {
-                        Text(
-                            text = formatDuration(track.durationMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
 
             if (extraTrailingContent != null) {
                 extraTrailingContent()
             } else {
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.testTag("favorite_btn_${track.id}")
-                ) {
-                    Icon(
-                        imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = stringResource(R.string.cd_favorite),
-                        tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
                         modifier = Modifier.testTag("track_menu_${track.id}")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.MoreVert,
+                            imageVector = Icons.Filled.MoreHoriz,
                             contentDescription = stringResource(R.string.cd_more_options),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = SlateMuted
                         )
                     }
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        containerColor = MaterialTheme.colorScheme.surface
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(if (track.isFavorite) "Remove Favorite" else "Favorite") },
+                            leadingIcon = {
+                                Icon(
+                                    if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    null
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleFavorite()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Play Next") },
                             leadingIcon = { Icon(Icons.Filled.PlayArrow, null) },
@@ -385,8 +377,8 @@ fun TrackRowItem(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Match Spotify Cover & Tags") },
-                            leadingIcon = { Icon(Icons.Filled.Album, null, tint = MaterialTheme.colorScheme.primary) },
+                            text = { Text("Match iTunes Cover & Tags") },
+                            leadingIcon = { Icon(Icons.Filled.Album, null) },
                             onClick = {
                                 menuExpanded = false
                                 onMatchSpotifyCover()

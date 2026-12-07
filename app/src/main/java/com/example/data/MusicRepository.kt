@@ -1,8 +1,10 @@
 package com.example.data
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.DownloadTaskDao
 import com.example.data.local.DownloadTaskEntity
@@ -126,6 +128,136 @@ class MusicRepository(
         val audioUris = mutableListOf<Uri>()
         collectAudioDocumentUris(rootDir, audioUris, maxDepth = 4)
         importLocalAudioUris(audioUris)
+    }
+
+    /**
+     * Automatically scans all MP3 and audio files indexed across device storage via
+     * Android MediaStore.Audio.Media — no manual folder selection required.
+     */
+    suspend fun scanDeviceMediaStoreAudio(): ImportResult = withContext(Dispatchers.IO) {
+        var imported = 0
+        var skipped = 0
+        var failed = 0
+
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.DISPLAY_NAME
+        )
+
+        val selection = "${MediaStore.Audio.Media.DURATION} >= ?"
+        val selectionArgs = arrayOf("5000")
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+
+        val cursor = try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                sortOrder
+            )
+        } catch (_: SecurityException) {
+            return@withContext ImportResult(0, 0, 1)
+        }
+
+        cursor?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val titleCol = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
+            val artistCol = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+            val albumCol = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val albumIdCol = c.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+            val durationCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val yearCol = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
+            val displayNameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+
+            while (c.moveToNext()) {
+                try {
+                    val mediaId = c.getLong(idCol)
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        mediaId
+                    )
+                    val uriString = contentUri.toString()
+                    if (trackDao.getTrackByUri(uriString) != null) {
+                        skipped++
+                        continue
+                    }
+
+                    val displayName = if (displayNameCol >= 0) c.getString(displayNameCol).orEmpty() else ""
+                    val msTitle = if (titleCol >= 0) c.getString(titleCol).orEmpty().trim() else ""
+                    val msArtist = if (artistCol >= 0) c.getString(artistCol).orEmpty().trim() else ""
+                    val msAlbum = if (albumCol >= 0) c.getString(albumCol).orEmpty().trim() else ""
+                    val msAlbumId = if (albumIdCol >= 0) c.getLong(albumIdCol) else 0L
+                    val msDuration = if (durationCol >= 0) c.getLong(durationCol) else 0L
+                    val msYear = if (yearCol >= 0) c.getInt(yearCol).takeIf { it > 0 }?.toString().orEmpty() else ""
+
+                    val parsed = runCatching { metadataParser.parseUri(contentUri) }.getOrNull()
+
+                    var coverPath = parsed?.coverArtPath
+                    if (coverPath == null && msAlbumId > 0L) {
+                        coverPath = extractMediaStoreAlbumArt(msAlbumId)
+                    }
+
+                    val cleanMsArtist = msArtist.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                    val cleanMsAlbum = msAlbum.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                    val fallbackTitle = displayName.substringBeforeLast('.').ifBlank { "Untitled Track" }
+
+                    val finalTitle = parsed?.title?.takeIf { it.isNotBlank() && it != "Untitled Track" }
+                        ?: msTitle.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                        ?: fallbackTitle
+                    val finalArtist = parsed?.artist?.takeIf { it.isNotBlank() && it != "Unknown Artist" }
+                        ?: cleanMsArtist
+                        ?: "Unknown Artist"
+                    val finalAlbum = parsed?.album?.takeIf { it.isNotBlank() && it != "Local Music" }
+                        ?: cleanMsAlbum
+                        ?: "Local Music"
+                    val finalYear = parsed?.releaseYear?.takeIf { it.isNotBlank() } ?: msYear
+                    val finalDuration = (parsed?.durationMs ?: 0L).takeIf { it > 0L } ?: msDuration
+
+                    trackDao.insertTrack(
+                        TrackEntity(
+                            title = finalTitle,
+                            artist = finalArtist,
+                            album = finalAlbum,
+                            genre = parsed?.genre.orEmpty(),
+                            releaseYear = finalYear,
+                            durationMs = finalDuration,
+                            audioUri = uriString,
+                            coverArtPath = coverPath,
+                            sourceType = TrackSourceType.LOCAL_IMPORT
+                        )
+                    )
+                    imported++
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+        }
+
+        ImportResult(imported, skipped, failed)
+    }
+
+    private suspend fun extractMediaStoreAlbumArt(albumId: Long): String? {
+        return try {
+            val albumArtUri = ContentUris.withAppendedId(
+                Uri.parse("content://media/external/audio/albumart"),
+                albumId
+            )
+            context.contentResolver.openInputStream(albumArtUri)?.use { input ->
+                val bytes = input.readBytes()
+                if (bytes.isNotEmpty()) {
+                    metadataParser.saveCoverBytes(bytes, key = "ms_album_$albumId")
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun collectAudioDocumentUris(

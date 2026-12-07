@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated listener profile and cloud sync summary for AfterLife player.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the account menu."
+        },
+        "totalPlays": {
+          "type": "integer",
+          "description": "Cumulative song play counter synced across devices."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first created (written via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sync or profile update (written via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "totalPlays", "createdAt", "updatedAt"]
+    },
+    "CloudPlaylist": {
+      "title": "CloudPlaylist",
+      "description": "Cloud-synced custom playlist belonging to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching the parent user document."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional playlist subtitle or description."
+        },
+        "trackKeys": {
+          "type": "array",
+          "description": "Bounded ordered list of track identifiers (title|artist) in the playlist."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Number of tracks in this playlist."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when playlist was created (written via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when playlist was last updated (written via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "trackKeys", "trackCount", "createdAt", "updatedAt"]
+    },
+    "CloudSavedTrack": {
+      "title": "CloudSavedTrack",
+      "description": "Cloud-backed favorite or catalog song metadata so users can restore favorites and redownload tracks across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching the parent user document."
+        },
+        "title": {
+          "type": "string",
+          "description": "Song title."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Song artist name."
+        },
+        "album": {
+          "type": "string",
+          "description": "Optional album name."
+        },
+        "releaseYear": {
+          "type": "string",
+          "description": "Optional release year."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Track duration in milliseconds."
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Optional high-resolution remote artwork URL."
+        },
+        "itunesTrackId": {
+          "type": "string",
+          "description": "Optional Apple iTunes track identifier for one-tap restore."
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "Whether the track is marked as a favorite."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when track was backed up (written via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest track update (written via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "title", "artist", "durationMs", "favorite", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and listening count document isolated by Firebase Auth UID."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/CloudPlaylist" },
+      "description": "Per-user cloud-synced custom playlists."
+    },
+    "/users/{userId}/saved_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/CloudSavedTrack" },
+      "description": "Per-user cloud-backed favorites and iTunes track metadata for cross-device sync."
+    }
+  }
+}

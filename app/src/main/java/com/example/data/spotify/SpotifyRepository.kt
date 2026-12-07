@@ -1,10 +1,11 @@
 package com.example.data.spotify
 
 import android.util.Log
-import com.example.BuildConfig
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -67,34 +68,25 @@ data class SpotifyArtistProfile(
 )
 
 /**
- * Production Spotify repository communicating strictly over HTTPS with the deployed
- * PulseDeck backend proxy (BuildConfig.SPOTIFY_PROXY_BASE_URL). Zero Spotify secrets
- * are bundled in the Android APK.
+ * Direct Apple iTunes Search & Lookup catalog repository.
+ * Communicates strictly over HTTPS with https://itunes.apple.com/ with zero API keys,
+ * zero backend proxy, and automatic 600x600 high-resolution cover art upscaling.
  */
 class SpotifyRepository(
     private val okHttpClient: OkHttpClient,
     private val moshi: Moshi,
     private val metadataParser: LocalAudioMetadataParser
 ) {
-    private val normalizedProxyBaseUrl: String? = parseValidatedProxyBaseUrl(BuildConfig.SPOTIFY_PROXY_BASE_URL)
-
-    private val proxyApi: SpotifyProxyApi? by lazy {
-        val baseUrl = normalizedProxyBaseUrl ?: return@lazy null
+    private val itunesApi: ItunesCatalogApi by lazy {
         Retrofit.Builder()
-            .baseUrl(baseUrl)
+            .baseUrl(ITUNES_BASE_URL)
             .client(okHttpClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
-            .create(SpotifyProxyApi::class.java)
+            .create(ItunesCatalogApi::class.java)
     }
 
-    fun isConfigured(): Boolean = normalizedProxyBaseUrl != null
-
-    private fun requireProxyApi(): SpotifyProxyApi {
-        return proxyApi ?: throw IllegalStateException(
-            "Spotify backend proxy URL is not configured. Deploy backend/spotify-proxy and set SPOTIFY_PROXY_BASE_URL."
-        )
-    }
+    fun isConfigured(): Boolean = true
 
     suspend fun searchCatalog(query: String): Result<SpotifySearchResults> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().take(120)
@@ -102,38 +94,93 @@ class SpotifyRepository(
             return@withContext Result.success(SpotifySearchResults(emptyList(), emptyList(), emptyList()))
         }
         runCatching {
-            val api = requireProxyApi()
-            val response = api.search(
-                query = cleaned,
-                type = "track,album,artist",
-                limit = 10
-            )
-            SpotifySearchResults(
-                tracks = response.tracks?.items.orEmpty().map { it.toDomain() },
-                albums = response.albums?.items.orEmpty().map { it.toDomain() },
-                artists = response.artists?.items.orEmpty().map { it.toDomain() }
-            )
+            coroutineScope {
+                val tracksDeferred = async {
+                    itunesApi.search(term = cleaned, media = "music", entity = "song", limit = 20)
+                }
+                val albumsDeferred = async {
+                    runCatching {
+                        itunesApi.search(term = cleaned, media = "music", entity = "album", limit = 15)
+                    }.getOrNull()
+                }
+                val artistsDeferred = async {
+                    runCatching {
+                        itunesApi.search(term = cleaned, media = "music", entity = "musicArtist", limit = 12)
+                    }.getOrNull()
+                }
+
+                val trackDtos = tracksDeferred.await().results
+                    .filter { it.trackId != null && !it.trackName.isNullOrBlank() }
+                val albumDtos = albumsDeferred.await()?.results.orEmpty()
+                    .filter { it.collectionId != null && !it.collectionName.isNullOrBlank() }
+                val artistDtos = artistsDeferred.await()?.results.orEmpty()
+                    .filter { it.artistId != null && !it.artistName.isNullOrBlank() }
+
+                val tracks = trackDtos.map { it.toTrackItem() }.distinctBy { it.id }
+                val albums = albumDtos.map { it.toAlbumItem() }.distinctBy { it.id }
+
+                // Enrich artist avatars from matching album/track artwork in the same search batch
+                val artworkByArtistId = mutableMapOf<String, String>()
+                val artworkByArtistName = mutableMapOf<String, String>()
+                for (album in albums) {
+                    val cover = album.coverUrl ?: continue
+                    artworkByArtistName.putIfAbsent(album.artists.lowercase(), cover)
+                }
+                for (dto in albumDtos) {
+                    val id = dto.artistId?.toString() ?: continue
+                    val cover = dto.highResArtworkUrl() ?: continue
+                    artworkByArtistId.putIfAbsent(id, cover)
+                }
+                for (dto in trackDtos) {
+                    val id = dto.artistId?.toString() ?: continue
+                    val cover = dto.highResArtworkUrl() ?: continue
+                    artworkByArtistId.putIfAbsent(id, cover)
+                    dto.artistName?.lowercase()?.let { artworkByArtistName.putIfAbsent(it, cover) }
+                }
+
+                val artists = artistDtos.map { dto ->
+                    val idStr = dto.artistId.toString()
+                    val name = dto.artistName.orEmpty().ifBlank { "Unknown Artist" }
+                    SpotifyArtistItem(
+                        id = idStr,
+                        name = name,
+                        genres = listOfNotNull(dto.primaryGenreName?.takeIf { it.isNotBlank() }),
+                        popularity = 0,
+                        followers = 0,
+                        imageUrl = artworkByArtistId[idStr] ?: artworkByArtistName[name.lowercase()],
+                        spotifyUrl = dto.artistLinkUrl
+                    )
+                }.distinctBy { it.id }
+
+                SpotifySearchResults(
+                    tracks = tracks,
+                    albums = albums,
+                    artists = artists
+                )
+            }
         }
     }
 
-    suspend fun searchTracksOnly(query: String, limit: Int = 8): Result<List<SpotifyTrackItem>> =
+    suspend fun searchTracksOnly(query: String, limit: Int = 10): Result<List<SpotifyTrackItem>> =
         withContext(Dispatchers.IO) {
             val cleaned = query.trim().take(120)
             if (cleaned.isBlank()) return@withContext Result.success(emptyList())
             runCatching {
-                val api = requireProxyApi()
-                val response = api.search(
-                    query = cleaned,
-                    type = "track",
-                    limit = limit.coerceIn(1, 10)
+                val response = itunesApi.search(
+                    term = cleaned,
+                    media = "music",
+                    entity = "song",
+                    limit = limit.coerceIn(1, 25)
                 )
-                response.tracks?.items.orEmpty().map { it.toDomain() }
+                response.results
+                    .filter { it.trackId != null && !it.trackName.isNullOrBlank() }
+                    .map { it.toTrackItem() }
+                    .distinctBy { it.id }
             }
         }
 
     suspend fun searchBestTrackMatch(rawTitle: String, rawArtist: String): SpotifyTrackItem? =
         withContext(Dispatchers.IO) {
-            if (!isConfigured()) return@withContext null
             val cleanedTitle = cleanSearchNoise(rawTitle)
             val cleanedArtist = cleanSearchNoise(rawArtist)
                 .replace(Regex("(?i)\\btopic\\b"), "")
@@ -162,59 +209,93 @@ class SpotifyRepository(
 
     suspend fun getAlbumDetail(albumId: String): Result<SpotifyAlbumDetail> = withContext(Dispatchers.IO) {
         runCatching {
-            validateSpotifyId(albumId)
-            val api = requireProxyApi()
-            val dto = api.getAlbum(albumId)
-            val albumItem = SpotifyAlbumItem(
-                id = dto.id,
-                name = dto.name,
-                artists = dto.artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
-                albumType = dto.albumType,
-                releaseYear = dto.releaseDate.take(4),
-                totalTracks = dto.totalTracks,
-                coverUrl = dto.images.bestUrl(),
-                spotifyUrl = dto.externalUrls?.spotify
+            validateItunesId(albumId)
+            val response = itunesApi.lookup(id = albumId, entity = "song", limit = 60)
+            val collectionDto = response.results.firstOrNull {
+                it.wrapperType.equals("collection", ignoreCase = true)
+            } ?: throw IllegalStateException("Album details not found on iTunes.")
+
+            val albumItem = collectionDto.toAlbumItem()
+            val tracks = response.results
+                .filter { it.wrapperType.equals("track", ignoreCase = true) && it.trackId != null }
+                .sortedWith(compareBy<ItunesItemDto> { it.discNumber ?: 1 }.thenBy { it.trackNumber ?: Int.MAX_VALUE })
+                .map { dto ->
+                    dto.toTrackItem().copy(
+                        albumId = albumItem.id,
+                        albumName = albumItem.name,
+                        coverUrl = dto.highResArtworkUrl() ?: albumItem.coverUrl
+                    )
+                }
+
+            SpotifyAlbumDetail(
+                album = albumItem.copy(totalTracks = albumItem.totalTracks.coerceAtLeast(tracks.size)),
+                label = collectionDto.copyright?.takeIf { it.isNotBlank() }
+                    ?: collectionDto.primaryGenreName?.takeIf { it.isNotBlank() },
+                tracks = tracks
             )
-            val tracks = dto.tracks?.items.orEmpty().map { track ->
-                SpotifyTrackItem(
-                    id = track.id,
-                    title = track.name,
-                    artists = track.artists.joinToString(", ") { it.name }.ifBlank { albumItem.artists },
-                    primaryArtistId = track.artists.firstOrNull()?.id,
-                    albumId = dto.id,
-                    albumName = dto.name,
-                    releaseYear = albumItem.releaseYear,
-                    durationMs = track.durationMs,
-                    popularity = track.popularity,
-                    explicit = track.explicit,
-                    coverUrl = albumItem.coverUrl,
-                    spotifyUrl = track.externalUrls?.spotify
-                )
-            }
-            SpotifyAlbumDetail(album = albumItem, label = dto.label, tracks = tracks)
         }
     }
 
     suspend fun getArtistProfile(artistId: String): Result<SpotifyArtistProfile> = withContext(Dispatchers.IO) {
         runCatching {
-            validateSpotifyId(artistId)
-            val api = requireProxyApi()
-            val artist = api.getArtist(artistId).toDomain()
-            val albums = runCatching {
-                api.getArtistAlbums(artistId, limit = 10).items.map { it.toDomain() }
-            }.getOrDefault(emptyList())
-            val topTracks = runCatching {
-                api.getArtistTopTracks(artistId).tracks.map { it.toDomain() }
-            }.getOrElse {
-                searchTracksOnly("artist:${artist.name}", limit = 8).getOrDefault(emptyList())
+            validateItunesId(artistId)
+            coroutineScope {
+                val songsDeferred = async {
+                    itunesApi.lookup(id = artistId, entity = "song", limit = 15)
+                }
+                val albumsDeferred = async {
+                    runCatching {
+                        itunesApi.lookup(id = artistId, entity = "album", limit = 15)
+                    }.getOrNull()
+                }
+
+                val songsResults = songsDeferred.await().results
+                val albumsResults = albumsDeferred.await()?.results.orEmpty()
+
+                val artistDto = songsResults.firstOrNull {
+                    it.wrapperType.equals("artist", ignoreCase = true)
+                } ?: albumsResults.firstOrNull {
+                    it.wrapperType.equals("artist", ignoreCase = true)
+                }
+
+                val topTracks = songsResults
+                    .filter { it.wrapperType.equals("track", ignoreCase = true) && it.trackId != null }
+                    .map { it.toTrackItem() }
+                    .distinctBy { it.id }
+
+                val albums = albumsResults
+                    .filter { it.wrapperType.equals("collection", ignoreCase = true) && it.collectionId != null }
+                    .map { it.toAlbumItem() }
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.releaseYear }
+
+                val heroImage = albums.firstOrNull()?.coverUrl ?: topTracks.firstOrNull()?.coverUrl
+                val artistItem = SpotifyArtistItem(
+                    id = artistId,
+                    name = artistDto?.artistName
+                        ?: topTracks.firstOrNull()?.artists
+                        ?: albums.firstOrNull()?.artists
+                        ?: "Artist",
+                    genres = listOfNotNull(artistDto?.primaryGenreName?.takeIf { it.isNotBlank() }),
+                    popularity = 0,
+                    followers = 0,
+                    imageUrl = heroImage,
+                    spotifyUrl = artistDto?.artistLinkUrl
+                )
+
+                SpotifyArtistProfile(
+                    artist = artistItem,
+                    topTracks = topTracks,
+                    albums = albums
+                )
             }
-            SpotifyArtistProfile(artist = artist, topTracks = topTracks, albums = albums)
         }
     }
 
     suspend fun downloadCoverArtToLocal(coverUrl: String?, cacheKey: String): String? =
         withContext(Dispatchers.IO) {
-            val parsedUrl = coverUrl?.trim()?.toHttpUrlOrNull() ?: return@withContext null
+            val normalizedUrl = coverUrl?.trim()?.replace("http://", "https://")
+            val parsedUrl = normalizedUrl?.toHttpUrlOrNull() ?: return@withContext null
             if (!parsedUrl.isHttps) return@withContext null
             try {
                 val request = Request.Builder().url(parsedUrl).get().build()
@@ -230,17 +311,8 @@ class SpotifyRepository(
             }
         }
 
-    private fun parseValidatedProxyBaseUrl(raw: String): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank()) return null
-        val withSlash = if (trimmed.endsWith("/")) trimmed else "$trimmed/"
-        val parsed = withSlash.toHttpUrlOrNull() ?: return null
-        if (!parsed.isHttps) return null
-        return parsed.toString()
-    }
-
-    private fun validateSpotifyId(id: String) {
-        require(SPOTIFY_ID_REGEX.matches(id)) { "Invalid Spotify resource identifier." }
+    private fun validateItunesId(id: String) {
+        require(ITUNES_ID_REGEX.matches(id.trim())) { "Invalid iTunes catalog identifier." }
     }
 
     private fun cleanSearchNoise(input: String): String {
@@ -252,54 +324,47 @@ class SpotifyRepository(
             .trim()
     }
 
-    private fun List<SpotifyImage>.bestUrl(): String? =
-        maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url ?: firstOrNull()?.url
+    private fun ItunesItemDto.highResArtworkUrl(): String? {
+        val raw = artworkUrl100 ?: artworkUrl60 ?: artworkUrl30 ?: return null
+        return raw.trim()
+            .replace("http://", "https://")
+            .replace(Regex("\\d+x\\d+bb"), "600x600bb")
+    }
 
-    private fun SpotifyTrackDto.toDomain(): SpotifyTrackItem {
+    private fun ItunesItemDto.toTrackItem(): SpotifyTrackItem {
         return SpotifyTrackItem(
-            id = id,
-            title = name,
-            artists = artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
-            primaryArtistId = artists.firstOrNull()?.id,
-            albumId = album?.id,
-            albumName = album?.name.orEmpty(),
-            releaseYear = album?.releaseDate?.take(4).orEmpty(),
-            durationMs = durationMs,
-            popularity = popularity,
-            explicit = explicit,
-            coverUrl = album?.images?.bestUrl(),
-            spotifyUrl = externalUrls?.spotify
+            id = (trackId ?: collectionId ?: 0L).toString(),
+            title = trackName.orEmpty().ifBlank { "Untitled Track" },
+            artists = artistName.orEmpty().ifBlank { "Unknown Artist" },
+            primaryArtistId = artistId?.toString(),
+            albumId = collectionId?.toString(),
+            albumName = collectionName.orEmpty().ifBlank { primaryGenreName.orEmpty() },
+            releaseYear = releaseDate.orEmpty().take(4),
+            durationMs = trackTimeMillis ?: 0L,
+            popularity = 0,
+            explicit = trackExplicitness.equals("explicit", ignoreCase = true),
+            coverUrl = highResArtworkUrl(),
+            spotifyUrl = trackViewUrl
         )
     }
 
-    private fun SpotifyAlbumSimple.toDomain(): SpotifyAlbumItem {
+    private fun ItunesItemDto.toAlbumItem(): SpotifyAlbumItem {
         return SpotifyAlbumItem(
-            id = id,
-            name = name,
-            artists = artists.joinToString(", ") { it.name }.ifBlank { "Unknown Artist" },
-            albumType = albumType,
-            releaseYear = releaseDate.take(4),
-            totalTracks = totalTracks,
-            coverUrl = images.bestUrl(),
-            spotifyUrl = externalUrls?.spotify
-        )
-    }
-
-    private fun SpotifyArtistFull.toDomain(): SpotifyArtistItem {
-        return SpotifyArtistItem(
-            id = id,
-            name = name,
-            genres = genres,
-            popularity = popularity,
-            followers = followers?.total ?: 0,
-            imageUrl = images.bestUrl(),
-            spotifyUrl = externalUrls?.spotify
+            id = (collectionId ?: 0L).toString(),
+            name = collectionName.orEmpty().ifBlank { "Album" },
+            artists = artistName.orEmpty().ifBlank { "Unknown Artist" },
+            albumType = collectionType?.takeIf { it.isNotBlank() } ?: "Album",
+            releaseYear = releaseDate.orEmpty().take(4),
+            totalTracks = trackCount ?: 0,
+            coverUrl = highResArtworkUrl(),
+            spotifyUrl = collectionViewUrl
         )
     }
 
     companion object {
-        private const val TAG = "SpotifyRepository"
+        private const val TAG = "ItunesCatalogRepo"
+        private const val ITUNES_BASE_URL = "https://itunes.apple.com/"
         private const val MAX_COVER_BYTES = 10 * 1024 * 1024
-        private val SPOTIFY_ID_REGEX = Regex("^[A-Za-z0-9]{22}$")
+        private val ITUNES_ID_REGEX = Regex("^\\d{1,20}$")
     }
 }

@@ -1,17 +1,19 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,39 +24,52 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.local.PlaylistEntity
+import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.TrackRowItem
@@ -64,14 +79,20 @@ import com.example.ui.viewmodel.LibraryFilter
 fun LibraryScreen(
     allTracksCount: Int,
     tracks: List<TrackEntity>,
+    playlists: List<PlaylistSummary>,
     filter: LibraryFilter,
-    searchQuery: String,
     isImporting: Boolean,
+    activeDownloadCount: Int,
+    failedDownloadCount: Int,
     playbackState: PlaybackUiState,
     onFilterChange: (LibraryFilter) -> Unit,
-    onSearchQueryChange: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenDownloadsSheet: () -> Unit,
+    onOpenCloudSync: () -> Unit,
     onImportFiles: (List<android.net.Uri>) -> Unit,
     onImportFolder: (android.net.Uri?) -> Unit,
+    onScanDeviceAudio: () -> Unit,
+    onAudioPermissionDenied: () -> Unit,
     onPlayTrackAt: (List<TrackEntity>, Int, Boolean?) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onPlayNext: (TrackEntity) -> Unit,
@@ -80,9 +101,16 @@ fun LibraryScreen(
     onMatchSpotifyCover: (TrackEntity) -> Unit,
     onEditMetadata: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
-    onNavigateToDownloads: () -> Unit,
+    onOpenPlaylist: (Long) -> Unit,
+    onCreatePlaylist: (String, String) -> Unit,
+    onRenamePlaylist: (Long, String, String) -> Unit,
+    onDeletePlaylist: (PlaylistEntity) -> Unit,
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
+    val context = LocalContext.current
+    var hasAutoScanned by rememberSaveable { mutableStateOf(false) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
+
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris -> onImportFiles(uris) }
@@ -91,65 +119,218 @@ fun LibraryScreen(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { uri -> onImportFolder(uri) }
     )
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) onScanDeviceAudio() else onAudioPermissionDenied()
+        }
+    )
+
+    val triggerDeviceScan: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                onScanDeviceAudio()
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+        } else {
+            folderPicker.launch(null)
+        }
+    }
+
+    LaunchedEffect(allTracksCount) {
+        if (!hasAutoScanned && allTracksCount == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                hasAutoScanned = true
+                onScanDeviceAudio()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .testTag("library_screen")
     ) {
-        // Editorial Top Header
+        // Ultra-Minimal Top Bar: AfterLife  [Downloads] [Search] [More]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.library_title),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = if (allTracksCount == 1) "1 offline track ready" else "$allTracksCount offline tracks ready",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = stringResource(R.string.library_title),
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = { filePicker.launch(arrayOf("audio/*")) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("import_audio_button")
-                ) {
-                    Icon(Icons.Filled.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_import_files))
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { folderPicker.launch(null) },
-                    modifier = Modifier.testTag("import_folder_button")
+                    onClick = onOpenDownloadsSheet,
+                    modifier = Modifier.testTag("topbar_downloads_btn")
+                ) {
+                    if (activeDownloadCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                                    Text(
+                                        text = activeDownloadCount.toString(),
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = stringResource(R.string.downloads_title),
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    } else if (failedDownloadCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = stringResource(R.string.downloads_title),
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = stringResource(R.string.downloads_title),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier.testTag("topbar_search_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.FolderOpen,
-                        contentDescription = stringResource(R.string.action_import_folder),
-                        tint = MaterialTheme.colorScheme.secondary
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = "Search songs",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { overflowMenuOpen = true },
+                        modifier = Modifier.testTag("topbar_more_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.cd_more_options),
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = overflowMenuOpen,
+                        onDismissRequest = { overflowMenuOpen = false },
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_scan_device)) },
+                            leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                            onClick = {
+                                overflowMenuOpen = false
+                                triggerDeviceScan()
+                            },
+                            modifier = Modifier.testTag("menu_scan_device")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_import_files)) },
+                            leadingIcon = { Icon(Icons.Filled.AudioFile, contentDescription = null) },
+                            onClick = {
+                                overflowMenuOpen = false
+                                filePicker.launch(arrayOf("audio/*"))
+                            },
+                            modifier = Modifier.testTag("menu_import_files")
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_import_folder)) },
+                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                            onClick = {
+                                overflowMenuOpen = false
+                                folderPicker.launch(null)
+                            },
+                            modifier = Modifier.testTag("menu_import_folder")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cloud Sync & Account") },
+                            leadingIcon = { Icon(Icons.Filled.CloudDone, contentDescription = null) },
+                            onClick = {
+                                overflowMenuOpen = false
+                                onOpenCloudSync()
+                            },
+                            modifier = Modifier.testTag("menu_cloud_sync")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Single Horizontal Filter Strip: All · Playlists · Favorites · Local
+        val chips = listOf(
+            LibraryFilter.ALL to R.string.filter_all,
+            LibraryFilter.PLAYLISTS to R.string.filter_playlists,
+            LibraryFilter.FAVORITES to R.string.filter_favorites,
+            LibraryFilter.LOCAL to R.string.filter_local
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(chips) { (itemFilter, labelRes) ->
+                val selected = filter == itemFilter
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onFilterChange(itemFilter) }
+                        .testTag("filter_chip_${itemFilter.name.lowercase()}")
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
                     )
                 }
             }
         }
 
-        // Metadata parsing indicator during local file/folder import
+        // Subtle Scanning / Importing Banner
         AnimatedVisibility(visible = isImporting) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                color = MaterialTheme.colorScheme.surfaceContainer
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -157,89 +338,56 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Parsing local audio tags & embedded cover art...",
+                        text = "Scanning songs & artwork…",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
         }
 
-        // Search Bar
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = { Text(stringResource(R.string.library_search_hint)) },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChange("") }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .testTag("library_search_input")
-        )
-
-        // Filter Chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val chips = listOf(
-                LibraryFilter.ALL to R.string.filter_all,
-                LibraryFilter.DOWNLOADED to R.string.filter_downloaded,
-                LibraryFilter.LOCAL to R.string.filter_local,
-                LibraryFilter.FAVORITES to R.string.filter_favorites
+        // Body Content: Inline Playlists OR Minimal Track List
+        if (filter == LibraryFilter.PLAYLISTS) {
+            PlaylistsInlineSection(
+                playlists = playlists,
+                onOpenPlaylist = onOpenPlaylist,
+                onCreatePlaylist = onCreatePlaylist,
+                onRenamePlaylist = onRenamePlaylist,
+                onDeletePlaylist = onDeletePlaylist,
+                bottomInsetPadding = bottomInsetPadding
             )
-            items(chips) { (itemFilter, labelRes) ->
-                FilterChip(
-                    selected = filter == itemFilter,
-                    onClick = { onFilterChange(itemFilter) },
-                    label = { Text(stringResource(labelRes)) },
-                    modifier = Modifier.testTag("filter_chip_${itemFilter.name.lowercase()}")
-                )
-            }
-        }
-
-        if (tracks.isEmpty() && allTracksCount == 0) {
-            // Illustrated Empty State
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 24.dp,
-                    end = 24.dp,
-                    top = 12.dp,
-                    bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
-                ),
-                horizontalAlignment = Alignment.CenterHorizontally
+        } else if (allTracksCount == 0) {
+            // Serene First-Launch Empty State
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = 28.dp,
+                        end = 28.dp,
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                item {
-                    Image(
-                        painter = painterResource(R.drawable.img_empty_library_vinyl_1796642459140),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(4f / 3f)
-                            .clip(RoundedCornerShape(24.dp))
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.size(84.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(20.dp))
                     Text(
                         text = stringResource(R.string.empty_library_title),
@@ -253,49 +401,39 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(22.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Spacer(Modifier.height(26.dp))
+                    Button(
+                        onClick = onOpenSearch,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("empty_search_music_btn")
                     ) {
-                        Button(
-                            onClick = { filePicker.launch(arrayOf("audio/*")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("empty_import_audio_btn"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        ) {
-                            Icon(Icons.Filled.AudioFile, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import Local")
-                        }
-                        OutlinedButton(
-                            onClick = onNavigateToDownloads,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("empty_go_downloads_btn")
-                        ) {
-                            Icon(Icons.Filled.Download, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Download YT")
-                        }
+                        Icon(Icons.Filled.Search, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Find & Download Music")
                     }
                     Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
-                        onClick = { folderPicker.launch(null) },
+                        onClick = triggerDeviceScan,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("empty_import_folder_btn")
+                            .height(50.dp)
+                            .testTag("empty_scan_device_btn")
                     ) {
-                        Icon(Icons.Filled.FolderOpen, null, Modifier.size(18.dp))
+                        Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Scan Local Music Folder")
+                        Text(stringResource(R.string.action_scan_device))
                     }
                 }
             }
@@ -303,66 +441,97 @@ fun LibraryScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(32.dp),
+                    .padding(
+                        start = 28.dp,
+                        end = 28.dp,
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No tracks match your current filter or search.",
+                    text = when (filter) {
+                        LibraryFilter.FAVORITES -> "No favorite songs yet.\nTap the heart icon on any track."
+                        LibraryFilter.LOCAL -> "No local audio files imported yet.\nUse the menu above to scan your phone."
+                        else -> "No songs found."
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
             }
         } else {
-            // Play All / Shuffle Action Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = { onPlayTrackAt(tracks, 0, false) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("library_play_all_btn")
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_play_all))
-                }
-                FilledTonalButton(
-                    onClick = {
-                        val randomIdx = tracks.indices.random()
-                        onPlayTrackAt(tracks, randomIdx, true)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("library_shuffle_btn")
-                ) {
-                    Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_shuffle))
-                }
-            }
-
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
-                    start = 8.dp,
-                    end = 8.dp,
-                    top = 4.dp,
-                    bottom = bottomInsetPadding.calculateBottomPadding() + 16.dp
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                // Compact Play / Shuffle Row (zero bulky hero card)
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onPlayTrackAt(tracks, 0, false) },
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("library_play_all_btn")
+                        ) {
+                            Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_play_all),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onPlayTrackAt(tracks, tracks.indices.random(), true) },
+                            shape = RoundedCornerShape(13.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("library_shuffle_btn")
+                        ) {
+                            Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.action_shuffle),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp, top = 10.dp, bottom = 6.dp)
+                    )
+                }
+
                 itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
                     TrackRowItem(
                         track = track,
                         isCurrentTrack = playbackState.currentTrack?.id == track.id,
                         isPlaying = playbackState.isPlaying,
+                        trackNumber = index + 1,
                         onClick = { onPlayTrackAt(tracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = { onPlayNext(track) },

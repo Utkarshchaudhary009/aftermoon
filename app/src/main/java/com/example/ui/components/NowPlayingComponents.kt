@@ -1,9 +1,11 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -43,14 +46,12 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,18 +66,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
+import com.example.ui.theme.AlabasterCanvas
+import com.example.ui.theme.CharcoalInk
+import com.example.ui.theme.SlateMuted
+import com.example.ui.theme.WaveformInactive
+import kotlin.math.abs
+import kotlin.math.sin
 
+/**
+ * Signature dark-charcoal docked mini-player bar inspired by the reference design:
+ * deep charcoal container with top rounded corners, crisp white title, heart toggle,
+ * and a pure-white rounded-square Play/Pause button.
+ */
 @Composable
 fun MiniPlayerBar(
     playbackState: PlaybackUiState,
@@ -87,7 +103,6 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
-    val accent = Color(playbackState.accentColorArgb)
     val progress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -95,48 +110,42 @@ fun MiniPlayerBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("mini_player_bar")
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
             .clickable(onClick = onExpand),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        shadowElevation = 8.dp
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        color = CharcoalInk,
+        shadowElevation = 10.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                accent.copy(alpha = 0.22f),
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            )
-                        )
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AlbumArtwork(
                     localPath = track.coverArtPath,
-                    size = 46.dp,
-                    cornerRadius = 10.dp
+                    size = 44.dp,
+                    cornerRadius = 12.dp
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = AlabasterCanvas,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = SlateMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -149,33 +158,31 @@ fun MiniPlayerBar(
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = stringResource(R.string.cd_favorite),
-                        tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = AlabasterCanvas,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
-                IconButton(
+                Spacer(Modifier.width(4.dp))
+
+                Surface(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.testTag("mini_player_play_pause")
+                    shape = RoundedCornerShape(13.dp),
+                    color = AlabasterCanvas,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .testTag("mini_player_play_pause")
                 ) {
-                    Icon(
-                        imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.testTag("mini_player_next")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
+                            ),
+                            tint = CharcoalInk,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
@@ -183,9 +190,95 @@ fun MiniPlayerBar(
                 progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.5.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.outlineVariant
+                    .height(2.dp),
+                color = AlabasterCanvas.copy(alpha = 0.85f),
+                trackColor = AlabasterCanvas.copy(alpha = 0.14f)
+            )
+        }
+    }
+}
+
+/**
+ * Interactive symmetric audio waveform scrubber matching the reference Now Playing screen.
+ * Supports tap-to-seek and smooth horizontal drag scrubbing.
+ */
+@Composable
+fun AudioWaveformSeekBar(
+    seedKey: Long,
+    progress: Float,
+    onProgressChange: (Float) -> Unit,
+    onProgressChangeFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barCount = 52
+    val amplitudes = remember(seedKey) {
+        List(barCount) { idx ->
+            val t = idx.toFloat() / (barCount - 1).toFloat()
+            // Organic envelope: gentle edges, expressive center peaks
+            val envelope = sin(t * Math.PI).toFloat().coerceIn(0.18f, 1f)
+            val hash = abs(sin((idx + 1) * 12.9898 + (seedKey % 97) * 78.233) * 43758.5453)
+            val noise = (hash - hash.toLong()).toFloat()
+            val spike = if (idx % 7 == 3 || idx % 11 == 5) 0.92f else 0.35f + noise * 0.65f
+            (0.12f + envelope * spike * 0.88f).coerceIn(0.12f, 1f)
+        }
+    }
+
+    var latestDragProgress by remember { mutableFloatStateOf(progress) }
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = WaveformInactive
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onProgressChange(fraction)
+                    onProgressChangeFinished(fraction)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestDragProgress = fraction
+                        onProgressChange(fraction)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        latestDragProgress = fraction
+                        onProgressChange(fraction)
+                    },
+                    onDragEnd = {
+                        onProgressChangeFinished(latestDragProgress)
+                    },
+                    onDragCancel = {
+                        onProgressChangeFinished(latestDragProgress)
+                    }
+                )
+            }
+            .testTag("now_playing_seekbar")
+    ) {
+        val totalWidth = size.width
+        val centerY = size.height / 2f
+        val maxBarHeight = size.height * 0.88f
+        val slotWidth = totalWidth / barCount
+        val barWidth = (slotWidth * 0.44f).coerceIn(2f, 5.5f)
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        amplitudes.forEachIndexed { index, amp ->
+            val barCenterX = index * slotWidth + slotWidth / 2f
+            val barFraction = index.toFloat() / (barCount - 1).toFloat()
+            val barHeight = (maxBarHeight * amp).coerceAtLeast(6f)
+            val topY = centerY - barHeight / 2f
+
+            drawRoundRect(
+                color = if (barFraction <= progress) activeColor else inactiveColor,
+                topLeft = Offset(barCenterX - barWidth / 2f, topY),
+                size = Size(barWidth, barHeight),
+                cornerRadius = radius
             )
         }
     }
@@ -213,6 +306,7 @@ fun FullScreenNowPlayingSheet(
     BackHandler(onBack = onDismiss)
 
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showMoreOptionsSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
 
@@ -231,20 +325,10 @@ fun FullScreenNowPlayingSheet(
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
 
-    val accent = Color(playbackState.accentColorArgb)
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.42f),
-                        MaterialTheme.colorScheme.surface,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("now_playing_screen"),
@@ -253,11 +337,11 @@ fun FullScreenNowPlayingSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 560.dp)
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .widthIn(max = 520.dp)
+                .padding(horizontal = 24.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Header
+            // Minimal Header: Collapse • Now Playing • Queue
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -271,85 +355,59 @@ fun FullScreenNowPlayingSheet(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = stringResource(R.string.cd_close),
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.now_playing).uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = track.album.ifBlank { "Offline Library" },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.now_playing),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
 
                 IconButton(
-                    onClick = { onMatchSpotifyCover(track) },
-                    modifier = Modifier.testTag("now_playing_match_spotify")
+                    onClick = { showQueueSheet = true },
+                    modifier = Modifier.testTag("now_playing_queue")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Album,
-                        contentDescription = "Match Spotify Cover",
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = stringResource(R.string.up_next_queue),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.weight(0.5f))
+            Spacer(Modifier.weight(0.55f))
 
-            // Hero Artwork
+            // Airy Rounded-Square Hero Artwork
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.86f)
+                    .fillMaxWidth(0.84f)
                     .aspectRatio(1f)
-                    .shadow(28.dp, RoundedCornerShape(26.dp), ambientColor = accent, spotColor = accent)
+                    .shadow(
+                        elevation = 22.dp,
+                        shape = RoundedCornerShape(24.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.16f),
+                        spotColor = Color.Black.copy(alpha = 0.18f)
+                    )
             ) {
                 AlbumArtwork(
                     localPath = track.coverArtPath,
                     size = 340.dp,
-                    cornerRadius = 26.dp,
+                    cornerRadius = 24.dp,
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            Spacer(Modifier.weight(0.6f))
+            Spacer(Modifier.weight(0.65f))
 
-            // Track Title, Artist & Favorite
+            // Centered Title & Artist flanked by Heart (left) and More (right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    val meta = buildString {
-                        append(track.artist)
-                        if (track.releaseYear.isNotBlank()) {
-                            append(" • ")
-                            append(track.releaseYear)
-                        }
-                    }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
                 IconButton(
                     onClick = { onToggleFavorite(track) },
                     modifier = Modifier.testTag("now_playing_favorite")
@@ -357,34 +415,66 @@ fun FullScreenNowPlayingSheet(
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = stringResource(R.string.cd_favorite),
-                        tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(28.dp)
+                        tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else SlateMuted,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = track.artist,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = { showMoreOptionsSheet = true },
+                    modifier = Modifier.testTag("now_playing_more_options")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreHoriz,
+                        contentDescription = stringResource(R.string.cd_more_options),
+                        tint = SlateMuted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(26.dp))
 
-            // Interactive Seek Bar
-            Slider(
-                value = sliderValue,
-                onValueChange = {
+            // Interactive Waveform Scrubber
+            AudioWaveformSeekBar(
+                seedKey = track.id,
+                progress = sliderValue,
+                onProgressChange = {
                     isScrubbing = true
                     scrubPosition = it
                 },
-                onValueChangeFinished = {
-                    onSeekTo((scrubPosition * durationMs).toLong())
+                onProgressChangeFinished = { finalFraction ->
+                    onSeekTo((finalFraction * durationMs).toLong())
                     isScrubbing = false
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.onSurface,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("now_playing_seekbar")
+                }
             )
+
+            Spacer(Modifier.height(6.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -398,19 +488,18 @@ fun FullScreenNowPlayingSheet(
                 Text(
                     text = formatDuration(playbackState.durationMs),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = SlateMuted
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(26.dp))
 
-            // Primary Transport Controls (Shuffle, Previous, Play/Pause, Next, Repeat)
+            // Primary Transport Row (Shuffle • Previous • Play Circle • Next • Repeat)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Shuffle
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
                         onClick = onToggleShuffle,
@@ -422,13 +511,14 @@ fun FullScreenNowPlayingSheet(
                             tint = if (playbackState.shuffleEnabled) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                                SlateMuted
+                            },
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(5.dp)
+                            .size(4.dp)
                             .clip(CircleShape)
                             .background(
                                 if (playbackState.shuffleEnabled) MaterialTheme.colorScheme.primary
@@ -437,29 +527,28 @@ fun FullScreenNowPlayingSheet(
                     )
                 }
 
-                // Skip Previous
                 IconButton(
                     onClick = onSkipPrevious,
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(52.dp)
                         .testTag("now_playing_previous")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SkipPrevious,
                         contentDescription = stringResource(R.string.cd_previous),
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
-                // Main Play / Pause Pill
+                // Solid Charcoal Play/Pause Circle
                 Surface(
                     onClick = onTogglePlayPause,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 10.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .testTag("now_playing_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -469,27 +558,25 @@ fun FullScreenNowPlayingSheet(
                                 if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
                             ),
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
-                // Skip Next
                 IconButton(
                     onClick = onSkipNext,
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(52.dp)
                         .testTag("now_playing_next")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = stringResource(R.string.cd_next),
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
-                // Repeat (Off / All / One)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
                         onClick = onCycleRepeat,
@@ -506,13 +593,14 @@ fun FullScreenNowPlayingSheet(
                             tint = if (playbackState.repeatMode != RepeatModeState.OFF) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                                SlateMuted
+                            },
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .size(5.dp)
+                            .size(4.dp)
                             .clip(CircleShape)
                             .background(
                                 if (playbackState.repeatMode != RepeatModeState.OFF) {
@@ -525,45 +613,74 @@ fun FullScreenNowPlayingSheet(
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.weight(0.45f))
+        }
+    }
 
-            // Utility Studio Controls Bar (Speed, Sleep Timer, Queue)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+    // Minimal Options Sheet (Speed, Sleep Timer, Cover Match) — keeps main canvas serene
+    if (showMoreOptionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreOptionsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = { WindowInsets(0) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
-                FilterChip(
-                    selected = playbackState.playbackSpeed != 1.0f,
-                    onClick = { showSpeedDialog = true },
-                    label = { Text("${playbackState.playbackSpeed}x") },
-                    leadingIcon = { Icon(Icons.Filled.Speed, null, Modifier.size(16.dp)) },
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.album.ifBlank { track.artist },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(6.dp))
+
+                MinimalOptionRow(
+                    icon = Icons.Filled.Speed,
+                    title = "Playback Speed",
+                    trailing = "${playbackState.playbackSpeed}x",
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        showSpeedDialog = true
+                    },
                     modifier = Modifier.testTag("now_playing_speed")
                 )
-
                 val timerRemaining = playbackState.sleepTimerRemainingMs
-                FilterChip(
-                    selected = timerRemaining != null,
-                    onClick = { showTimerDialog = true },
-                    label = {
-                        Text(
-                            if (timerRemaining != null) formatDuration(timerRemaining) else "Sleep"
-                        )
+                MinimalOptionRow(
+                    icon = Icons.Filled.Timer,
+                    title = "Sleep Timer",
+                    trailing = if (timerRemaining != null) formatDuration(timerRemaining) else "Off",
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        showTimerDialog = true
                     },
-                    leadingIcon = { Icon(Icons.Filled.Timer, null, Modifier.size(16.dp)) },
                     modifier = Modifier.testTag("now_playing_timer")
                 )
-
-                FilterChip(
-                    selected = false,
-                    onClick = { showQueueSheet = true },
-                    label = { Text("Queue (${playbackState.queue.size})") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null, Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("now_playing_queue")
+                MinimalOptionRow(
+                    icon = Icons.Filled.Album,
+                    title = "Match iTunes Cover & Tags",
+                    trailing = "",
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        onMatchSpotifyCover(track)
+                    },
+                    modifier = Modifier.testTag("now_playing_match_spotify")
                 )
+                Spacer(Modifier.height(16.dp))
             }
-
-            Spacer(Modifier.height(8.dp))
         }
     }
 
@@ -571,19 +688,19 @@ fun FullScreenNowPlayingSheet(
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = MaterialTheme.colorScheme.surface,
             contentWindowInsets = { WindowInsets(0) }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 20.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -593,7 +710,7 @@ fun FullScreenNowPlayingSheet(
                     )
                     Text(
                         text = buildString {
-                            if (playbackState.shuffleEnabled) append("Shuffle On • ")
+                            if (playbackState.shuffleEnabled) append("Shuffle • ")
                             append(
                                 when (playbackState.repeatMode) {
                                     RepeatModeState.OFF -> "Repeat Off"
@@ -603,7 +720,7 @@ fun FullScreenNowPlayingSheet(
                             )
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -616,22 +733,35 @@ fun FullScreenNowPlayingSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(
-                                    if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                    if (isActive) MaterialTheme.colorScheme.surfaceContainer
                                     else Color.Transparent
                                 )
                                 .clickable { onJumpToQueueIndex(index) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AlbumArtwork(localPath = item.coverArtPath, size = 44.dp, cornerRadius = 8.dp)
-                            Spacer(Modifier.width(12.dp))
+                            Box(
+                                modifier = Modifier.width(30.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isActive) {
+                                    AnimatedEqualizerBars(isPlaying = playbackState.isPlaying)
+                                } else {
+                                    Text(
+                                        text = String.format("%02d", index + 1),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SlateMuted
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -643,14 +773,13 @@ fun FullScreenNowPlayingSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (isActive) {
-                                AnimatedEqualizerBars(isPlaying = playbackState.isPlaying)
-                            } else {
+                            if (!isActive) {
                                 IconButton(onClick = { onRemoveFromQueue(index) }) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
                                         contentDescription = "Remove from queue",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = SlateMuted,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -665,6 +794,7 @@ fun FullScreenNowPlayingSheet(
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         AlertDialog(
             onDismissRequest = { showSpeedDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Playback Speed") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -676,13 +806,14 @@ fun FullScreenNowPlayingSheet(
                                 showSpeedDialog = false
                             },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "${speed}x" + if (speed == 1.0f) " (Normal)" else "",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
@@ -705,6 +836,7 @@ fun FullScreenNowPlayingSheet(
         )
         AlertDialog(
             onDismissRequest = { showTimerDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Sleep Timer") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -715,12 +847,13 @@ fun FullScreenNowPlayingSheet(
                                 showTimerDialog = false
                             },
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
@@ -731,5 +864,44 @@ fun FullScreenNowPlayingSheet(
                 TextButton(onClick = { showTimerDialog = false }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+private fun MinimalOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    trailing: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing.isNotBlank()) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

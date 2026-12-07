@@ -1,42 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PulseDeck</string>
+    <string name="app_name">AfterLife player</string>
 
-    <!-- Navigation -->
-    <string name="nav_library">Library</string>
-    <string name="nav_playlists">Playlists</string>
-    <string name="nav_discover">Discover</string>
-    <string name="nav_downloads">Downloads</string>
-
-    <!-- Library -->
-    <string name="library_title">Your Library</string>
-    <string name="library_search_hint">Search songs, artists, albums...</string>
-    <string name="action_import_files">Import Audio</string>
+    <!-- Top Bar & Home -->
+    <string name="library_title">AfterLife</string>
+    <string name="unified_search_hint">Search songs, artists…</string>
+    <string name="action_scan_device">Scan All MP3s on Phone</string>
+    <string name="action_import_files">Pick Audio Files</string>
     <string name="action_import_folder">Import Folder</string>
-    <string name="action_play_all">Play All</string>
+    <string name="action_play_all">Play</string>
     <string name="action_shuffle">Shuffle</string>
-    <string name="empty_library_title">Your Studio Deck is Ready</string>
-    <string name="empty_library_subtitle">Import local audio files to parse titles, artists, and embedded cover art, or download tracks with automatic Spotify covers.</string>
+    <string name="empty_library_title">Quiet &amp; Ready</string>
+    <string name="empty_library_subtitle">Scan your phone for local music, or tap Search to find and download songs with official cover art.</string>
+
+    <!-- Home Filter Strip -->
     <string name="filter_all">All</string>
-    <string name="filter_downloaded">Downloaded</string>
-    <string name="filter_local">Local</string>
+    <string name="filter_playlists">Playlists</string>
     <string name="filter_favorites">Favorites</string>
+    <string name="filter_local">Local</string>
 
     <!-- Playlists -->
     <string name="playlists_title">Playlists</string>
     <string name="action_new_playlist">New Playlist</string>
-    <string name="empty_playlists_title">No Custom Playlists Yet</string>
-    <string name="empty_playlists_subtitle">Group your local and downloaded songs into custom offline mixes.</string>
+    <string name="empty_playlists_title">No Playlists Yet</string>
+    <string name="empty_playlists_subtitle">Group your songs into custom offline mixes.</string>
 
-    <!-- Discover / Spotify -->
-    <string name="discover_title">Spotify Discover</string>
-    <string name="discover_search_hint">Search Spotify tracks, albums, artists...</string>
-    <string name="spotify_missing_keys_title">Connect Spotify Backend Proxy</string>
-    <string name="spotify_missing_keys_body">For production security, Spotify credentials stay strictly on your server. Deploy backend/spotify-proxy with your Spotify keys and set SPOTIFY_PROXY_BASE_URL to enable catalog discovery and automatic 640x640 cover art.</string>
-
-    <!-- Downloads / YT -->
-    <string name="downloads_title">Offline Downloads</string>
-    <string name="downloads_search_hint">Search YT song or paste YouTube URL...</string>
+    <!-- Downloads Sheet -->
+    <string name="downloads_title">Downloads</string>
     <string name="action_download">Download</string>
 
     <!-- Playback & Notifications -->

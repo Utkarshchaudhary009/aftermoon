@@ -247,11 +247,11 @@ fun MatchSpotifyCoverSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Match Spotify Cover & Tags",
+                text = "Match iTunes Cover & Tags",
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Select an official Spotify match to download its 640x640 cover art and embed tags into \"${track.title}\".",
+                text = "Select an official iTunes match to download its 600x600 cover art and embed tags into \"${track.title}\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
@@ -304,7 +304,7 @@ fun MatchSpotifyCoverSheet(
                 is UiLoadState.Success -> {
                     if (matchState.data.isEmpty()) {
                         Text(
-                            text = "No Spotify tracks found for that query.",
+                            text = "No iTunes tracks found for that query.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 20.dp)
@@ -351,7 +351,7 @@ fun MatchSpotifyCoverSheet(
                                         }
                                         Icon(
                                             Icons.Filled.Check,
-                                            contentDescription = "Apply Spotify cover",
+                                            contentDescription = "Apply iTunes cover",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }

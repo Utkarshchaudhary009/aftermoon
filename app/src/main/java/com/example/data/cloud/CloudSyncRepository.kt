@@ -1,0 +1,357 @@
+package com.example.data.cloud
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
+
+class CloudSyncRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    fun observeUserProfile(userId: String): Flow<CloudUserProfile?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            CloudUserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeCloudPlaylists(userId: String): Flow<List<CloudPlaylist>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid/playlists"
+        emitAll(
+            db.collection("users").document(uid).collection("playlists")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudPlaylist::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeCloudSavedTracks(userId: String): Flow<List<CloudSavedTrack>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch." }
+        val path = "users/$uid/saved_tracks"
+        emitAll(
+            db.collection("users").document(uid).collection("saved_tracks")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CloudSavedTrack::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "totalPlays" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else if (snapshot.getString("displayName") != safeName) {
+                docRef.update(
+                    mapOf(
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementTotalPlays(userId: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                docRef.update(
+                    mapOf(
+                        "totalPlays" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val safeName = auth.currentUser?.displayName?.trim().orEmpty().ifBlank { "Listener" }.take(80)
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "totalPlays" to 1L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertCloudPlaylist(
+        userId: String,
+        playlistDocId: String,
+        name: String,
+        description: String?,
+        trackKeys: List<String>
+    ): Result<Unit> {
+        val safeDocId = sanitizeDocId(playlistDocId, prefix = "pl")
+        val path = "users/$userId/playlists/$safeDocId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val safeName = name.trim().ifBlank { "Playlist" }.take(80)
+            val safeDesc = description?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
+            val boundedKeys = trackKeys.map { it.take(200) }.take(100)
+            val docRef = db.collection("users").document(uid)
+                .collection("playlists").document(safeDocId)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                val updateMap = mutableMapOf<String, Any?>(
+                    "name" to safeName,
+                    "description" to safeDesc,
+                    "trackKeys" to boundedKeys,
+                    "trackCount" to boundedKeys.size.toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.update(updateMap).await()
+            } else {
+                val createMap = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "name" to safeName,
+                    "description" to safeDesc,
+                    "trackKeys" to boundedKeys,
+                    "trackCount" to boundedKeys.size.toLong(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(createMap).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCloudPlaylist(userId: String, playlistDocId: String): Result<Unit> {
+        val safeDocId = sanitizeDocId(playlistDocId, prefix = "pl")
+        val path = "users/$userId/playlists/$safeDocId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            db.collection("users").document(uid)
+                .collection("playlists").document(safeDocId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertCloudSavedTrack(
+        userId: String,
+        title: String,
+        artist: String,
+        album: String?,
+        releaseYear: String?,
+        durationMs: Long,
+        coverUrl: String?,
+        itunesTrackId: String?,
+        favorite: Boolean
+    ): Result<Unit> {
+        val safeDocId = buildTrackDocId(title = title, artist = artist, itunesTrackId = itunesTrackId)
+        val path = "users/$userId/saved_tracks/$safeDocId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val safeTitle = title.trim().ifBlank { "Untitled Track" }.take(160)
+            val safeArtist = artist.trim().ifBlank { "Unknown Artist" }.take(160)
+            val safeAlbum = album?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+            val safeYear = releaseYear?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
+            val safeCover = coverUrl?.trim()?.take(600)?.takeIf { it.startsWith("http") }
+            val safeItunesId = itunesTrackId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+            val safeDuration = durationMs.coerceIn(0L, 86_400_000L)
+
+            val docRef = db.collection("users").document(uid)
+                .collection("saved_tracks").document(safeDocId)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                val updateMap = mutableMapOf<String, Any?>(
+                    "title" to safeTitle,
+                    "artist" to safeArtist,
+                    "album" to safeAlbum,
+                    "releaseYear" to safeYear,
+                    "durationMs" to safeDuration,
+                    "coverUrl" to safeCover,
+                    "itunesTrackId" to safeItunesId,
+                    "favorite" to favorite,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.update(updateMap).await()
+            } else {
+                val createMap = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "title" to safeTitle,
+                    "artist" to safeArtist,
+                    "album" to safeAlbum,
+                    "releaseYear" to safeYear,
+                    "durationMs" to safeDuration,
+                    "coverUrl" to safeCover,
+                    "itunesTrackId" to safeItunesId,
+                    "favorite" to favorite,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                docRef.set(createMap).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCloudSavedTrack(userId: String, docId: String): Result<Unit> {
+        val safeDocId = sanitizeDocId(docId, prefix = "trk")
+        val path = "users/$userId/saved_tracks/$safeDocId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            db.collection("users").document(uid)
+                .collection("saved_tracks").document(safeDocId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun buildTrackDocId(title: String, artist: String, itunesTrackId: String?): String {
+            val cleanedItunes = itunesTrackId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "")?.take(40)
+            if (!cleanedItunes.isNullOrBlank()) {
+                return "itunes_$cleanedItunes"
+            }
+            val normalized = "${title.trim().lowercase()}|${artist.trim().lowercase()}"
+            val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+            val hex = digest.take(12).joinToString("") { "%02x".format(it) }
+            return "trk_$hex"
+        }
+
+        fun sanitizeDocId(raw: String, prefix: String): String {
+            val cleaned = raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(96)
+            return if (cleaned.isNotBlank()) cleaned else "${prefix}_default"
+        }
+    }
+}
