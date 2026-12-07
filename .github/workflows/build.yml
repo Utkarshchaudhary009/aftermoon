@@ -60,13 +60,13 @@ jobs:
       - name: Prepare APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/PulseDeck.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/AfterLife.apk
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PulseDeck-${{ github.sha }}
-          path: dist/PulseDeck.apk
+          name: AfterLife-${{ github.sha }}
+          path: dist/AfterLife.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -79,7 +79,7 @@ jobs:
             || gh release create latest \
                  --repo "$GITHUB_REPOSITORY" \
                  --target "$GITHUB_SHA" \
-                 --title "PulseDeck — latest build" \
-                 --notes "Automatically built from commit $GITHUB_SHA. Download PulseDeck.apk below and install it on Android 7.0+ (minSdk 24)."
-          gh release upload latest dist/PulseDeck.apk \
+                 --title "After Life — latest build" \
+                 --notes "Automatically built from commit $GITHUB_SHA. Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)."
+          gh release upload latest dist/AfterLife.apk \
             --repo "$GITHUB_REPOSITORY" --clobber

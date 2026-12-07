@@ -21,11 +21,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.AppThemeMode
 import com.example.data.local.PlaybackSettings
 import com.example.playback.PlaybackService
-import com.example.ui.PulseDeckApp
+import com.example.ui.AfterLifeApp
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.authStateFlow
-import com.example.ui.theme.PulseDeckTheme
-import com.example.ui.viewmodel.PulseDeckViewModel
+import com.example.ui.theme.AfterLifeTheme
+import com.example.ui.viewmodel.AfterLifeViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
         )
         openNowPlayingRequested = intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true
 
-        val appContainer = (application as PulseDeckApplication).container
+        val appContainer = (application as AfterLifeApplication).container
 
         setContent {
             val appSettings by appContainer.playbackPreferences.settingsFlow
@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            PulseDeckTheme(themeMode = appSettings.themeMode) {
+            AfterLifeTheme(themeMode = appSettings.themeMode) {
                 val auth = Firebase.auth
                 val scope = rememberCoroutineScope()
                 val credentialManager = remember { CredentialManager.create(this@MainActivity) }
@@ -88,15 +88,15 @@ class MainActivity : ComponentActivity() {
                 // Key by signed-in UID (or "local_guest") so signing in/out cleanly scopes Firestore listeners
                 val sessionKey = currentUser?.uid ?: "local_guest"
                 key(sessionKey) {
-                    val vm: PulseDeckViewModel = viewModel(
+                    val vm: AfterLifeViewModel = viewModel(
                         key = sessionKey,
-                        factory = PulseDeckViewModel.factory(
+                        factory = AfterLifeViewModel.factory(
                             container = appContainer,
                             currentUserId = currentUser?.uid,
                             currentUserDisplayName = currentUser?.displayName ?: "Listener"
                         )
                     )
-                    PulseDeckApp(
+                    AfterLifeApp(
                         viewModel = vm,
                         isSignedIn = currentUser != null,
                         userDisplayName = currentUser?.displayName ?: "Local Mode",
@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as? PulseDeckApplication)
+        (application as? AfterLifeApplication)
             ?.container
             ?.localMediaWatcher
             ?.ensureWatching(runCatchUpScan = true)

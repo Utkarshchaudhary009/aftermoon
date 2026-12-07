@@ -40,7 +40,8 @@ data class TrackEntity(
     val isFavorite: Boolean = false,
     val playCount: Int = 0,
     val addedAt: Long = System.currentTimeMillis(),
-    val lastPlayedAt: Long? = null
+    val lastPlayedAt: Long? = null,
+    val lyrics: String? = null
 )
 
 @Entity(tableName = "playlists")

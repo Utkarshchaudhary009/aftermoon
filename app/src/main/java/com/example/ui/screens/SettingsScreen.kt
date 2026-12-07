@@ -262,9 +262,9 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (isSignedIn) {
-                                            userDisplayName.ifBlank { "AfterLife Listener" }
+                                            userDisplayName.ifBlank { "afterlife listener" }
                                         } else {
-                                            "Sign in to AfterLife"
+                                            "Sign in to afterlife"
                                         },
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,

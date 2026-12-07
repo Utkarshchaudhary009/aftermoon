@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/pulsedeck_app_icon_1796642455975"
+        android:drawable="@drawable/afterlife_app_icon"
         android:gravity="center" />
 </layer-list>

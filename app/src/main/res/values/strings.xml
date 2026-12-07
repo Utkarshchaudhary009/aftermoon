@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">AfterLife player</string>
+    <string name="app_name">afterlife</string>
 
     <!-- Top Bar & Home -->
-    <string name="library_title">AfterLife</string>
+    <string name="library_title">afterlife</string>
     <string name="unified_search_hint">Search songs, artists…</string>
     <string name="action_scan_device">Scan All MP3s on Phone</string>
     <string name="action_import_files">Pick Audio Files</string>
@@ -22,6 +22,9 @@
     <!-- Playlists -->
     <string name="playlists_title">Playlists</string>
     <string name="action_new_playlist">New Playlist</string>
+    <string name="action_smart_shuffle">Smart Shuffle</string>
+    <string name="smart_shuffle_active">Smart Shuffle Active</string>
+    <string name="cd_standard_shuffle">Standard Shuffle</string>
     <string name="empty_playlists_title">No Playlists Yet</string>
     <string name="empty_playlists_subtitle">Group your songs into custom offline mixes.</string>
 
@@ -59,12 +62,20 @@
     <string name="settings_crossfade_subtitle">Smoothly fade between songs</string>
     <string name="settings_local_music">Local Music</string>
 
-    <!-- Discover -->
-    <string name="discover_title">Discover</string>
-    <string name="discover_search_hint">Search tracks, albums, artists…</string>
-    <string name="spotify_missing_keys_title">Spotify keys not set</string>
-    <string name="spotify_missing_keys_body">Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to your .env to enable Spotify search and cover art.</string>
+    <!-- Lyrics -->
+    <string name="lyrics_title">Lyrics</string>
+    <string name="lyrics_empty_title">No Lyrics Yet</string>
+    <string name="lyrics_empty_subtitle">Auto-fetch synced lyrics or search Google inside afterlife.</string>
+    <string name="lyrics_auto_fetch">Auto-Fetch Synced Lyrics</string>
+    <string name="lyrics_search_google">Search Google</string>
+    <string name="lyrics_paste_or_edit">Paste or Edit Lyrics</string>
+    <string name="lyrics_editor_title">Edit Lyrics</string>
+    <string name="lyrics_badge_synced">Synced • Tap line to seek</string>
+    <string name="lyrics_badge_plain">Plain Lyrics</string>
+    <string name="cd_lyrics">Toggle Lyrics</string>
 
-    <!-- Downloads -->
-    <string name="downloads_search_hint">Search YouTube or paste a link…</string>
+    <!-- Web Music Downloader Browser -->
+    <string name="web_browser_title">Web Music Browser</string>
+    <string name="web_browser_hint">Search songs or enter site URL…</string>
+    <string name="action_browse_web">Browse Sites to Download</string>
 </resources>

@@ -3,16 +3,20 @@ package com.example.data
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
+import android.util.Size
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
 import com.example.data.local.DownloadTaskDao
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistDao
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.PlaylistTrackCrossRef
-import com.example.data.local.PulseDeckDatabase
+import com.example.data.local.AfterLifeDatabase
 import com.example.data.local.TrackDao
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
@@ -31,7 +35,7 @@ data class ImportResult(
 
 class MusicRepository(
     private val context: Context,
-    database: PulseDeckDatabase,
+    database: AfterLifeDatabase,
     val metadataParser: LocalAudioMetadataParser
 ) {
     private val trackDao: TrackDao = database.trackDao()
@@ -109,7 +113,8 @@ class MusicRepository(
                         durationMs = parsed.durationMs,
                         audioUri = uriString,
                         coverArtPath = parsed.coverArtPath,
-                        sourceType = TrackSourceType.LOCAL_IMPORT
+                        sourceType = TrackSourceType.LOCAL_IMPORT,
+                        lyrics = parsed.lyrics
                     )
                 )
                 imported++
@@ -219,8 +224,8 @@ class MusicRepository(
                     val parsed = runCatching { metadataParser.parseUri(contentUri) }.getOrNull()
 
                     var coverPath = parsed?.coverArtPath
-                    if (coverPath == null && msAlbumId > 0L) {
-                        coverPath = extractMediaStoreAlbumArt(msAlbumId)
+                    if (coverPath == null) {
+                        coverPath = extractMediaStoreAlbumArt(contentUri, msAlbumId)
                     }
 
                     val cleanMsArtist = msArtist.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
@@ -249,7 +254,8 @@ class MusicRepository(
                             durationMs = finalDuration,
                             audioUri = uriString,
                             coverArtPath = coverPath,
-                            sourceType = TrackSourceType.LOCAL_IMPORT
+                            sourceType = TrackSourceType.LOCAL_IMPORT,
+                            lyrics = parsed?.lyrics
                         )
                     )
                     imported++
@@ -262,7 +268,24 @@ class MusicRepository(
         ImportResult(imported, skipped, failed)
     }
 
-    private suspend fun extractMediaStoreAlbumArt(albumId: Long): String? {
+    private suspend fun extractMediaStoreAlbumArt(contentUri: Uri, albumId: Long): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val thumbPath = runCatching {
+                val bitmap = context.contentResolver.loadThumbnail(contentUri, Size(512, 512), null)
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                bitmap.recycle()
+                val bytes = out.toByteArray()
+                if (bytes.isNotEmpty()) {
+                    val key = if (albumId > 0L) "ms_album_$albumId" else "ms_uri_${contentUri.hashCode()}"
+                    metadataParser.saveCoverBytes(bytes, key = key)
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (thumbPath != null) return thumbPath
+        }
+        if (albumId <= 0L) return null
         return try {
             val albumArtUri = ContentUris.withAppendedId(
                 Uri.parse("content://media/external/audio/albumart"),
@@ -277,6 +300,49 @@ class MusicRepository(
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Recovers cover artwork for already-imported tracks whose coverArtPath is null or missing
+     * on disk (e.g., files scanned before Android 10+ loadThumbnail support was added).
+     */
+    suspend fun repairMissingLocalCovers(): Int = withContext(Dispatchers.IO) {
+        var repaired = 0
+        val tracks = trackDao.getAllTracksOnce()
+        for (track in tracks) {
+            val currentPath = track.coverArtPath
+            val hasValidFile = !currentPath.isNullOrBlank() && (
+                currentPath.startsWith("http://", ignoreCase = true) ||
+                    currentPath.startsWith("https://", ignoreCase = true) ||
+                    currentPath.startsWith("content://", ignoreCase = true) ||
+                    File(currentPath).exists()
+                )
+            if (hasValidFile) continue
+
+            val recoveredPath = runCatching {
+                when {
+                    track.audioUri.startsWith("file://") -> {
+                        val path = Uri.parse(track.audioUri).path
+                        val file = path?.let { File(it) }
+                        if (file != null && file.exists()) {
+                            metadataParser.parseFile(file, skipCoverExtraction = false).coverArtPath
+                        } else null
+                    }
+                    track.audioUri.startsWith("content://") -> {
+                        val uri = Uri.parse(track.audioUri)
+                        extractMediaStoreAlbumArt(uri, 0L)
+                            ?: metadataParser.parseUri(uri).coverArtPath
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+
+            if (!recoveredPath.isNullOrBlank()) {
+                trackDao.updateCoverArtPath(track.id, recoveredPath)
+                repaired++
+            }
+        }
+        repaired
     }
 
     private fun collectAudioDocumentUris(
@@ -307,11 +373,16 @@ class MusicRepository(
         coverArtPath: String?,
         spotifyTrackId: String?,
         spotifyAlbumId: String?,
-        spotifyArtistId: String?
+        spotifyArtistId: String?,
+        lyrics: String? = null
     ): TrackEntity = withContext(Dispatchers.IO) {
-        val parsed = metadataParser.parseFile(audioFile)
+        val parsed = metadataParser.parseFile(
+            file = audioFile,
+            skipCoverExtraction = !coverArtPath.isNullOrBlank()
+        )
         val uriString = Uri.fromFile(audioFile).toString()
         val existing = trackDao.getTrackByUri(uriString)
+        val finalLyrics = lyrics?.takeIf { it.isNotBlank() } ?: parsed.lyrics ?: existing?.lyrics
         val entity = TrackEntity(
             id = existing?.id ?: 0L,
             title = title.ifBlank { parsed.title },
@@ -325,10 +396,41 @@ class MusicRepository(
             sourceType = TrackSourceType.YT_DOWNLOAD,
             spotifyTrackId = spotifyTrackId,
             spotifyAlbumId = spotifyAlbumId,
-            spotifyArtistId = spotifyArtistId
+            spotifyArtistId = spotifyArtistId,
+            lyrics = finalLyrics
         )
         val insertedId = trackDao.insertTrack(entity)
         entity.copy(id = insertedId)
+    }
+
+    suspend fun saveTrackLyrics(trackId: Long, lyrics: String?): TrackEntity? = withContext(Dispatchers.IO) {
+        val cleaned = lyrics
+            ?.replace("\r\n", "\n")
+            ?.replace('\r', '\n')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        trackDao.updateLyrics(trackId, cleaned)
+        val updated = trackDao.getTrackById(trackId)
+        if (updated != null && updated.audioUri.startsWith("file://")) {
+            val filePath = Uri.parse(updated.audioUri).path
+            if (filePath != null) {
+                metadataParser.embedLyricsOnly(File(filePath), cleaned)
+            }
+        }
+        updated
+    }
+
+    suspend fun extractAndCacheEmbeddedLyrics(track: TrackEntity): TrackEntity? = withContext(Dispatchers.IO) {
+        if (!track.lyrics.isNullOrBlank()) return@withContext track
+        val extracted = metadataParser.extractEmbeddedLyrics(track.audioUri) ?: return@withContext null
+        trackDao.updateLyrics(track.id, extracted)
+        trackDao.getTrackById(track.id) ?: track.copy(lyrics = extracted)
+    }
+
+    suspend fun findTrackByOutputPath(outputFilePath: String?): TrackEntity? = withContext(Dispatchers.IO) {
+        if (outputFilePath.isNullOrBlank()) return@withContext null
+        val uriString = Uri.fromFile(File(outputFilePath)).toString()
+        trackDao.getTrackByUri(uriString)
     }
 
     suspend fun toggleFavorite(track: TrackEntity) {

@@ -14,7 +14,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.example.PulseDeckApplication
+import com.example.AfterLifeApplication
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,7 +32,7 @@ class LocalMediaScanWorker(
             return Result.success()
         }
 
-        val app = applicationContext as? PulseDeckApplication ?: return Result.success()
+        val app = applicationContext as? AfterLifeApplication ?: return Result.success()
         return try {
             val scanResult = app.container.musicRepository.scanDeviceMediaStoreAudio()
             if (scanResult.importedCount > 0) {

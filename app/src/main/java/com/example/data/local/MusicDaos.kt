@@ -63,6 +63,12 @@ interface TrackDao {
         spotifyArtistId: String?
     )
 
+    @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId")
+    suspend fun updateLyrics(trackId: Long, lyrics: String?)
+
+    @Query("UPDATE tracks SET coverArtPath = :coverArtPath WHERE id = :trackId")
+    suspend fun updateCoverArtPath(trackId: Long, coverArtPath: String?)
+
     @Query("DELETE FROM tracks WHERE id = :trackId")
     suspend fun deleteTrackById(trackId: Long)
 }
@@ -182,6 +188,28 @@ interface DownloadTaskDao {
         spotifyCoverUrl: String? = null,
         outputFilePath: String? = null,
         errorMessage: String? = null
+    )
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            releaseYear = :releaseYear,
+            spotifyTrackId = COALESCE(:spotifyTrackId, spotifyTrackId),
+            spotifyCoverUrl = COALESCE(:spotifyCoverUrl, spotifyCoverUrl)
+        WHERE id = :taskId
+        """
+    )
+    suspend fun updateTaskMetadata(
+        taskId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        releaseYear: String,
+        spotifyTrackId: String?,
+        spotifyCoverUrl: String?
     )
 
     @Query("DELETE FROM download_tasks WHERE id = :taskId")

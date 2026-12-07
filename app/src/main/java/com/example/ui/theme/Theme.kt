@@ -70,7 +70,7 @@ private val AfterLifeDarkColorScheme = darkColorScheme(
     onErrorContainer = DarkCoralError
 )
 
-val PulseDeckShapes = Shapes(
+val AfterLifeShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(14.dp),
@@ -79,7 +79,7 @@ val PulseDeckShapes = Shapes(
 )
 
 @Composable
-fun PulseDeckTheme(
+fun AfterLifeTheme(
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
@@ -90,8 +90,8 @@ fun PulseDeckTheme(
     }
     MaterialTheme(
         colorScheme = if (isDark) AfterLifeDarkColorScheme else AfterLifeLightColorScheme,
-        typography = PulseDeckTypography,
-        shapes = PulseDeckShapes,
+        typography = AfterLifeTypography,
+        shapes = AfterLifeShapes,
         content = content
     )
 }

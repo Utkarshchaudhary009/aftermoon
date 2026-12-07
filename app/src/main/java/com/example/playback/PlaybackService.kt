@@ -9,6 +9,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -36,7 +37,12 @@ class PlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        // Enable decoder fallback so ExoPlayer can switch to a software decoder if
+        // Android's MediaResourceManager reclaims a hardware MediaCodec instance.
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+
+        val player = ExoPlayer.Builder(this, renderersFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -103,7 +109,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
-        const val CHANNEL_ID = "pulsedeck_media_playback"
+        const val CHANNEL_ID = "afterlife_media_playback"
         const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
     }
 }

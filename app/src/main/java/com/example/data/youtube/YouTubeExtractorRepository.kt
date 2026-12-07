@@ -34,7 +34,8 @@ data class YtAudioCandidate(
     val fileExtension: String,
     val bitrateKbps: Int,
     val userAgent: String,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val refererUrl: String? = null
 )
 
 data class YtResolvedAudio(
@@ -52,15 +53,18 @@ data class YtResolvedAudio(
  *   Tier 1: InnerTube ANDROID_VR client
  *   Tier 2: InnerTube TVHTML5_SIMPLY_EMBEDDED_PLAYER client
  *   Tier 3: NewPipeExtractor (YouTube)
- *   Tier 4: Public Piped & Invidious HTTPS mirrors
- *   Tier 5: NewPipeExtractor SoundCloud progressive MP3/M4A match (immune to YT IP bot blocks)
- *   Tier 6: Official Audius public open-audio MP3 API (immune to YT IP bot blocks)
+ *   Tier 4: Automatic Web Search -> open first website -> first audio link (> 1 min, < 5 min)
+ *   Tier 5: Public Piped & Invidious HTTPS mirrors
+ *   Tier 6: NewPipeExtractor SoundCloud progressive MP3/M4A match
+ *   Tier 7: Official Audius public open-audio MP3 API
+ *   Tier 8: Internet Archive open audio API
  * Also supports direct HTTPS audio URLs (.mp3, .m4a, .flac, .ogg, .wav).
  */
 class YouTubeExtractorRepository(
     private val okHttpClient: OkHttpClient
 ) {
     private val initialized = AtomicBoolean(false)
+    private val webAudioSearchResolver = WebAudioSearchResolver(okHttpClient)
 
     private fun ensureInitialized() {
         if (initialized.compareAndSet(false, true)) {
@@ -257,7 +261,6 @@ class YouTubeExtractorRepository(
 
         if (videoUrl.startsWith(AUDIUS_TRACK_PREFIX)) {
             val trackId = videoUrl.removePrefix(AUDIUS_TRACK_PREFIX)
-            val streamUrl = "https://api.audius.co/v1/tracks/$trackId/stream?app_name=PulseDeck"
             return@withContext Result.success(
                 YtResolvedAudio(
                     videoUrl = videoUrl,
@@ -265,15 +268,15 @@ class YouTubeExtractorRepository(
                     uploader = fallbackArtist.ifBlank { "Audius Artist" },
                     durationSeconds = 0L,
                     thumbnailUrl = null,
-                    candidates = listOf(
+                    candidates = AUDIUS_HOSTS.map { host ->
                         YtAudioCandidate(
-                            streamUrl = streamUrl,
+                            streamUrl = "$host/v1/tracks/$trackId/stream?app_name=AfterLife",
                             fileExtension = "mp3",
                             bitrateKbps = 320,
                             userAgent = OkHttpNewPipeDownloader.USER_AGENT,
                             sourceLabel = "Audius Open API"
                         )
-                    )
+                    }
                 )
             )
         }
@@ -336,25 +339,9 @@ class YouTubeExtractorRepository(
                         errors.add("NewPipe: ${it.message}")
                     }
             }
-
-            // Tier 4: Public Piped & Invidious HTTPS mirrors
-            if (candidates.isEmpty()) {
-                runCatching { resolveViaPublicMirrors(videoId) }
-                    .onSuccess { res ->
-                        if (metaTitle.isBlank()) metaTitle = res.title
-                        if (metaUploader.isBlank()) metaUploader = res.uploader
-                        if (metaDuration <= 0L) metaDuration = res.durationSeconds
-                        if (res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
-                        candidates.addAll(res.candidates)
-                    }
-                    .onFailure {
-                        Log.w(TAG, "Public mirror tier skipped: ${it.message}")
-                        errors.add("Mirrors: ${it.message}")
-                    }
-            }
         }
 
-        // If YouTube tiers failed and we don't yet have a clean title (e.g., raw pasted YT URL),
+        // If YouTube Tiers 1-3 failed and we don't yet have a clean title (e.g., raw pasted YT URL),
         // fetch YouTube oEmbed (public JSON metadata endpoint, never IP bot-blocked).
         if (candidates.isEmpty() && videoId != null &&
             (metaTitle.isBlank() || metaTitle.startsWith("YouTube Audio ("))
@@ -366,41 +353,106 @@ class YouTubeExtractorRepository(
             }
         }
 
-        // Build clean search query for SoundCloud / Audius fallbacks if YouTube blocked this IP
-        val cleanQuery = buildCleanAudioQuery(metaTitle, metaUploader)
+        // Build progressive search queries (Title + Primary Artist -> Title-only -> Full clean)
+        val fallbackQueries = buildFallbackQueries(metaTitle, metaUploader)
 
-        // Tier 5: SoundCloud progressive MP3/M4A match via NewPipeExtractor (bypasses YT IP blocks!)
-        if (candidates.isEmpty() && cleanQuery.isNotBlank()) {
-            runCatching { resolveViaSoundCloudSearch(cleanQuery) }
-                .onSuccess { res ->
-                    Log.i(TAG, "Resolved audio via SoundCloud fallback for \"$cleanQuery\"")
+        // Tier 4 (right after YouTube Tiers 1-3): Search the web, open first matching website,
+        // and pick the first direct audio link strictly between > 1 min and < 5 min.
+        if (candidates.isEmpty() && fallbackQueries.isNotEmpty()) {
+            runCatching {
+                webAudioSearchResolver.resolveFirstMatchingAudio(
+                    queries = fallbackQueries,
+                    fallbackTitle = metaTitle,
+                    fallbackArtist = metaUploader
+                )
+            }.onSuccess { res ->
+                if (res != null) {
+                    Log.i(TAG, "Resolved audio via Tier 4 Web Search (${res.durationSeconds}s)")
                     if (metaTitle.isBlank()) metaTitle = res.title
                     if (metaUploader.isBlank()) metaUploader = res.uploader
                     if (metaDuration <= 0L) metaDuration = res.durationSeconds
-                    if (metaThumb == null && res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
+                    candidates.addAll(res.candidates)
+                }
+            }.onFailure {
+                Log.w(TAG, "Web search tier skipped: ${it.message}")
+                errors.add("WebSearch: ${it.message}")
+            }
+        }
+
+        // Tier 5: Public Piped & Invidious HTTPS mirrors
+        if (candidates.isEmpty() && videoId != null) {
+            runCatching { resolveViaPublicMirrors(videoId) }
+                .onSuccess { res ->
+                    if (metaTitle.isBlank()) metaTitle = res.title
+                    if (metaUploader.isBlank()) metaUploader = res.uploader
+                    if (metaDuration <= 0L) metaDuration = res.durationSeconds
+                    if (res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
                     candidates.addAll(res.candidates)
                 }
                 .onFailure {
-                    Log.w(TAG, "SoundCloud fallback skipped: ${it.message}")
-                    errors.add("SoundCloud: ${it.message}")
+                    Log.w(TAG, "Public mirror tier skipped: ${it.message}")
+                    errors.add("Mirrors: ${it.message}")
                 }
         }
 
-        // Tier 6: Official Audius open-audio MP3 API (zero bot checks, works on cloud emulators!)
-        if (candidates.isEmpty() && cleanQuery.isNotBlank()) {
-            runCatching { resolveViaAudiusSearch(cleanQuery) }
-                .onSuccess { res ->
-                    Log.i(TAG, "Resolved audio via Audius fallback for \"$cleanQuery\"")
-                    if (metaTitle.isBlank()) metaTitle = res.title
-                    if (metaUploader.isBlank()) metaUploader = res.uploader
-                    if (metaDuration <= 0L) metaDuration = res.durationSeconds
-                    if (metaThumb == null && res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
-                    candidates.addAll(res.candidates)
-                }
-                .onFailure {
-                    Log.w(TAG, "Audius fallback skipped: ${it.message}")
-                    errors.add("Audius: ${it.message}")
-                }
+        // Tier 6: SoundCloud progressive MP3/M4A match via NewPipeExtractor
+        if (candidates.isEmpty() && fallbackQueries.isNotEmpty()) {
+            for (fallbackQuery in fallbackQueries) {
+                if (candidates.isNotEmpty()) break
+                runCatching { resolveViaSoundCloudSearch(fallbackQuery) }
+                    .onSuccess { res ->
+                        Log.i(TAG, "Resolved audio via SoundCloud fallback for \"$fallbackQuery\"")
+                        if (metaTitle.isBlank()) metaTitle = res.title
+                        if (metaUploader.isBlank()) metaUploader = res.uploader
+                        if (metaDuration <= 0L) metaDuration = res.durationSeconds
+                        if (metaThumb == null && res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
+                        candidates.addAll(res.candidates)
+                    }
+                    .onFailure {
+                        Log.w(TAG, "SoundCloud fallback skipped for \"$fallbackQuery\": ${it.message}")
+                        errors.add("SoundCloud($fallbackQuery): ${it.message}")
+                    }
+            }
+        }
+
+        // Tier 7: Official Audius open-audio MP3 API
+        if (candidates.isEmpty() && fallbackQueries.isNotEmpty()) {
+            for (fallbackQuery in fallbackQueries) {
+                if (candidates.isNotEmpty()) break
+                runCatching { resolveViaAudiusSearch(fallbackQuery) }
+                    .onSuccess { res ->
+                        Log.i(TAG, "Resolved audio via Audius fallback for \"$fallbackQuery\"")
+                        if (metaTitle.isBlank()) metaTitle = res.title
+                        if (metaUploader.isBlank()) metaUploader = res.uploader
+                        if (metaDuration <= 0L) metaDuration = res.durationSeconds
+                        if (metaThumb == null && res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
+                        candidates.addAll(res.candidates)
+                    }
+                    .onFailure {
+                        Log.w(TAG, "Audius fallback skipped for \"$fallbackQuery\": ${it.message}")
+                        errors.add("Audius($fallbackQuery): ${it.message}")
+                    }
+            }
+        }
+
+        // Tier 8: Internet Archive Open Audio API
+        if (candidates.isEmpty() && fallbackQueries.isNotEmpty()) {
+            for (fallbackQuery in fallbackQueries.take(2)) {
+                if (candidates.isNotEmpty()) break
+                runCatching { resolveViaInternetArchiveSearch(fallbackQuery) }
+                    .onSuccess { res ->
+                        Log.i(TAG, "Resolved audio via Internet Archive fallback for \"$fallbackQuery\"")
+                        if (metaTitle.isBlank()) metaTitle = res.title
+                        if (metaUploader.isBlank()) metaUploader = res.uploader
+                        if (metaDuration <= 0L) metaDuration = res.durationSeconds
+                        if (metaThumb == null && res.thumbnailUrl != null) metaThumb = res.thumbnailUrl
+                        candidates.addAll(res.candidates)
+                    }
+                    .onFailure {
+                        Log.w(TAG, "Internet Archive fallback skipped for \"$fallbackQuery\": ${it.message}")
+                        errors.add("Archive($fallbackQuery): ${it.message}")
+                    }
+            }
         }
 
         val validHttpsCandidates = candidates
@@ -409,7 +461,7 @@ class YouTubeExtractorRepository(
 
         if (validHttpsCandidates.isEmpty()) {
             val friendlyMsg =
-                "Could not find an available audio stream on this network (YouTube blocked this IP and no fallback stream matched). Try searching with a shorter song title, switching off VPN/cloud emulator, or pasting a direct HTTPS audio link."
+                "YouTube blocked this network IP and no automatic web or fallback stream matched (1–5 min). Tap the globe icon to pick a link in the Web Browser."
             return@withContext Result.failure(IllegalStateException(friendlyMsg))
         }
 
@@ -433,13 +485,39 @@ class YouTubeExtractorRepository(
         title: String,
         artist: String
     ): List<YtAudioCandidate> = withContext(Dispatchers.IO) {
-        val cleanQuery = buildCleanAudioQuery(title, artist)
-        if (cleanQuery.isBlank()) return@withContext emptyList()
+        val queries = buildFallbackQueries(title, artist)
+        if (queries.isEmpty()) return@withContext emptyList()
         val recovered = mutableListOf<YtAudioCandidate>()
-        runCatching { resolveViaSoundCloudSearch(cleanQuery) }
-            .onSuccess { recovered.addAll(it.candidates) }
-        runCatching { resolveViaAudiusSearch(cleanQuery) }
-            .onSuccess { recovered.addAll(it.candidates) }
+        runCatching {
+            webAudioSearchResolver.resolveFirstMatchingAudio(
+                queries = queries,
+                fallbackTitle = title,
+                fallbackArtist = artist
+            )
+        }.onSuccess { res ->
+            if (res != null) recovered.addAll(res.candidates)
+        }
+        if (recovered.isEmpty()) {
+            for (query in queries) {
+                if (recovered.isNotEmpty()) break
+                runCatching { resolveViaSoundCloudSearch(query) }
+                    .onSuccess { recovered.addAll(it.candidates) }
+            }
+        }
+        if (recovered.isEmpty()) {
+            for (query in queries) {
+                if (recovered.isNotEmpty()) break
+                runCatching { resolveViaAudiusSearch(query) }
+                    .onSuccess { recovered.addAll(it.candidates) }
+            }
+        }
+        if (recovered.isEmpty()) {
+            for (query in queries.take(2)) {
+                if (recovered.isNotEmpty()) break
+                runCatching { resolveViaInternetArchiveSearch(query) }
+                    .onSuccess { recovered.addAll(it.candidates) }
+            }
+        }
         recovered
             .filter { it.streamUrl.toHttpUrlOrNull()?.isHttps == true }
             .distinctBy { it.streamUrl }
@@ -537,47 +615,59 @@ class YouTubeExtractorRepository(
         )
     }
 
-    private fun searchAudiusItems(query: String): List<YtSearchResult> {
+    private fun searchAudiusItemsWithHost(query: String): Pair<String, List<YtSearchResult>> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val request = Request.Builder()
-            .url("https://api.audius.co/v1/tracks/search?query=$encoded&app_name=PulseDeck&limit=10")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        okHttpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return emptyList()
-            val json = JSONObject(response.body?.string().orEmpty())
-            val data = json.optJSONArray("data") ?: return emptyList()
-            val results = mutableListOf<YtSearchResult>()
-            for (i in 0 until data.length()) {
-                val track = data.optJSONObject(i) ?: continue
-                val id = track.optString("id")
-                if (id.isBlank()) continue
-                val artwork = track.optJSONObject("artwork")
-                val thumb = artwork?.optString("480x480")?.takeIf { it.isNotBlank() }
-                    ?: artwork?.optString("150x150")?.takeIf { it.isNotBlank() }
-                val user = track.optJSONObject("user")
-                results.add(
-                    YtSearchResult(
-                        videoUrl = "$AUDIUS_TRACK_PREFIX$id",
-                        title = track.optString("title").ifBlank { "Audius Track" },
-                        uploader = user?.optString("name").orEmpty().ifBlank { "Audius Artist" },
-                        durationSeconds = track.optLong("duration", 0L),
-                        thumbnailUrl = thumb,
-                        viewCount = track.optLong("play_count", 0L)
-                    )
-                )
+        for (host in AUDIUS_HOSTS) {
+            val found = runCatching {
+                val request = Request.Builder()
+                    .url("$host/v1/tracks/search?query=$encoded&app_name=AfterLife&limit=10")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val json = JSONObject(response.body?.string().orEmpty())
+                    val data = json.optJSONArray("data") ?: return@use emptyList<YtSearchResult>()
+                    val results = mutableListOf<YtSearchResult>()
+                    for (i in 0 until data.length()) {
+                        val track = data.optJSONObject(i) ?: continue
+                        val id = track.optString("id")
+                        if (id.isBlank()) continue
+                        val artwork = track.optJSONObject("artwork")
+                        val thumb = artwork?.optString("480x480")?.takeIf { it.isNotBlank() }
+                            ?: artwork?.optString("150x150")?.takeIf { it.isNotBlank() }
+                        val user = track.optJSONObject("user")
+                        results.add(
+                            YtSearchResult(
+                                videoUrl = "$AUDIUS_TRACK_PREFIX$id",
+                                title = track.optString("title").ifBlank { "Audius Track" },
+                                uploader = user?.optString("name").orEmpty().ifBlank { "Audius Artist" },
+                                durationSeconds = track.optLong("duration", 0L),
+                                thumbnailUrl = thumb,
+                                viewCount = track.optLong("play_count", 0L)
+                            )
+                        )
+                    }
+                    results
+                }
+            }.getOrNull()
+            if (!found.isNullOrEmpty()) {
+                return host to found
             }
-            return results
         }
+        return AUDIUS_HOSTS.first() to emptyList()
+    }
+
+    private fun searchAudiusItems(query: String): List<YtSearchResult> {
+        return searchAudiusItemsWithHost(query).second
     }
 
     private fun resolveViaAudiusSearch(query: String): YtResolvedAudio {
-        val items = searchAudiusItems(query)
+        val (host, items) = searchAudiusItemsWithHost(query)
         val best = items.firstOrNull { it.durationSeconds >= 30 } ?: items.firstOrNull()
             ?: throw IllegalStateException("No Audius track matched $query")
         val trackId = best.videoUrl.removePrefix(AUDIUS_TRACK_PREFIX)
-        val streamUrl = "https://api.audius.co/v1/tracks/$trackId/stream?app_name=PulseDeck"
+        val streamUrl = "$host/v1/tracks/$trackId/stream?app_name=AfterLife"
         return YtResolvedAudio(
             videoUrl = best.videoUrl,
             title = best.title,
@@ -594,6 +684,147 @@ class YouTubeExtractorRepository(
                 )
             )
         )
+    }
+
+    private fun resolveViaInternetArchiveSearch(query: String): YtResolvedAudio {
+        val sanitized = query.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (sanitized.isBlank()) throw IllegalStateException("Empty Archive query")
+
+        val encodedQuery = URLEncoder.encode("$sanitized AND mediatype:audio", "UTF-8")
+        val searchUrl =
+            "https://archive.org/advancedsearch.php?q=$encodedQuery&fl[]=identifier&fl[]=title&fl[]=creator&rows=5&output=json"
+        val searchReq = Request.Builder()
+            .url(searchUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", OkHttpNewPipeDownloader.USER_AGENT)
+            .get()
+            .build()
+
+        val docs = okHttpClient.newCall(searchReq).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Archive search HTTP ${resp.code}")
+            val json = JSONObject(resp.body?.string().orEmpty())
+            val docsArr = json.optJSONObject("response")?.optJSONArray("docs")
+                ?: throw IllegalStateException("No Archive docs")
+            val list = mutableListOf<Triple<String, String, String>>()
+            for (i in 0 until docsArr.length()) {
+                val doc = docsArr.optJSONObject(i) ?: continue
+                val id = doc.optString("identifier").trim()
+                if (id.isBlank()) continue
+                val title = doc.optString("title").trim().ifBlank { sanitized }
+                val creator = doc.optString("creator").trim().ifBlank { "Internet Archive" }
+                list.add(Triple(id, title, creator))
+            }
+            list
+        }
+
+        for ((identifier, title, creator) in docs) {
+            val metaReq = Request.Builder()
+                .url("https://archive.org/metadata/${URLEncoder.encode(identifier, "UTF-8")}")
+                .header("Accept", "application/json")
+                .header("User-Agent", OkHttpNewPipeDownloader.USER_AGENT)
+                .get()
+                .build()
+
+            val candidate = runCatching {
+                okHttpClient.newCall(metaReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val metaJson = JSONObject(resp.body?.string().orEmpty())
+                    val files = metaJson.optJSONArray("files") ?: return@use null
+                    var bestFile: Pair<String, String>? = null
+                    var bestScore = -1
+                    var bestDuration = 0L
+                    for (i in 0 until files.length()) {
+                        val file = files.optJSONObject(i) ?: continue
+                        val name = file.optString("name").trim()
+                        if (name.isBlank()) continue
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext !in setOf("mp3", "m4a", "ogg")) continue
+                        val sizeBytes = file.optString("size").toLongOrNull() ?: 0L
+                        if (sizeBytes in 1L..150_000L || sizeBytes > 65_000_000L) continue
+                        val score = when (ext) {
+                            "mp3" -> 3
+                            "m4a" -> 2
+                            else -> 1
+                        }
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestFile = name to ext
+                            bestDuration = file.optString("length").toDoubleOrNull()?.toLong() ?: 0L
+                        }
+                    }
+                    val chosen = bestFile ?: return@use null
+                    val encodedPath = chosen.first.split('/').joinToString("/") { segment ->
+                        URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+                    }
+                    val streamUrl = "https://archive.org/download/$identifier/$encodedPath"
+                    YtResolvedAudio(
+                        videoUrl = "https://archive.org/details/$identifier",
+                        title = title,
+                        uploader = creator,
+                        durationSeconds = bestDuration,
+                        thumbnailUrl = "https://archive.org/services/img/$identifier",
+                        candidates = listOf(
+                            YtAudioCandidate(
+                                streamUrl = streamUrl,
+                                fileExtension = chosen.second,
+                                bitrateKbps = 192,
+                                userAgent = OkHttpNewPipeDownloader.USER_AGENT,
+                                sourceLabel = "Internet Archive"
+                            )
+                        )
+                    )
+                }
+            }.getOrNull()
+
+            if (candidate != null) return candidate
+        }
+        throw IllegalStateException("No playable Internet Archive audio found for $query")
+    }
+
+    private fun buildFallbackQueries(rawTitle: String, rawArtist: String): List<String> {
+        val cleanedTitle = rawTitle
+            .replace(
+                Regex(
+                    "\\([^)]*(official|video|audio|lyric|hd|4k|hq|visualizer|mv|remaster|live|from |feat|ft\\.|soundtrack|version|edit|radio)[^)]*\\)",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(
+                Regex(
+                    "\\[[^\\]]*(official|video|audio|lyric|hd|4k|hq|visualizer|mv|remaster|live|from |feat|ft\\.)[^\\]]*\\]",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(Regex("(?i)\\b(official music video|official video|official audio|lyric video|lyrics|full song|4k|hd)\\b"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val primaryArtist = rawArtist
+            .split(Regex("[,;&]|(?i)\\b(feat\\.?|ft\\.?|featuring|with)\\b"))
+            .firstOrNull()
+            .orEmpty()
+            .replace(Regex("(?i)\\b(topic|vevo|official|youtube)\\b"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val fullClean = buildCleanAudioQuery(rawTitle, rawArtist)
+        val queries = linkedSetOf<String>()
+        if (cleanedTitle.isNotBlank() && primaryArtist.isNotBlank() &&
+            !cleanedTitle.contains(primaryArtist, ignoreCase = true)
+        ) {
+            queries.add("$cleanedTitle $primaryArtist".take(80))
+        }
+        if (cleanedTitle.isNotBlank()) {
+            queries.add(cleanedTitle.take(80))
+        }
+        if (fullClean.isNotBlank()) {
+            queries.add(fullClean)
+        }
+        return queries.toList()
     }
 
     private fun buildCleanAudioQuery(rawTitle: String, rawArtist: String): String {
@@ -940,6 +1171,11 @@ class YouTubeExtractorRepository(
             "https://invidious.nerdvpn.de",
             "https://yewtu.be",
             "https://invidious.privacydev.net"
+        )
+        private val AUDIUS_HOSTS = listOf(
+            "https://api.audius.co",
+            "https://discoveryprovider.audius.co",
+            "https://discoveryprovider2.audius.co"
         )
     }
 }

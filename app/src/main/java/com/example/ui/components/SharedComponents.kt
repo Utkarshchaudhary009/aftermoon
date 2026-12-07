@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.DropdownMenu
@@ -66,6 +68,43 @@ import com.example.ui.theme.SlateMuted
 import java.io.File
 import java.util.Locale
 
+private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any {
+    val trimmedLocal = localPath?.trim().orEmpty()
+    if (trimmedLocal.isNotEmpty()) {
+        when {
+            trimmedLocal.startsWith("http://", ignoreCase = true) ||
+                trimmedLocal.startsWith("https://", ignoreCase = true) -> return trimmedLocal
+            trimmedLocal.startsWith("content://", ignoreCase = true) -> return Uri.parse(trimmedLocal)
+            trimmedLocal.startsWith("file://", ignoreCase = true) -> {
+                val path = Uri.parse(trimmedLocal).path
+                if (!path.isNullOrBlank() && File(path).exists()) return File(path)
+            }
+            else -> {
+                val file = File(trimmedLocal)
+                if (file.exists()) return file
+            }
+        }
+    }
+    val trimmedRemote = remoteUrl?.trim().orEmpty()
+    if (trimmedRemote.isNotEmpty()) return trimmedRemote
+    return R.drawable.img_default_album_art_1796642456981
+}
+
+private fun isUsableArtworkPath(path: String): Boolean {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return false
+    return when {
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true) -> true
+        trimmed.startsWith("file://", ignoreCase = true) -> {
+            val filePath = Uri.parse(trimmed).path
+            !filePath.isNullOrBlank() && File(filePath).exists()
+        }
+        else -> File(trimmed).exists()
+    }
+}
+
 @Composable
 fun AlbumArtwork(
     localPath: String? = null,
@@ -76,11 +115,7 @@ fun AlbumArtwork(
 ) {
     val context = LocalContext.current
     val model: Any = remember(localPath, remoteUrl) {
-        when {
-            !localPath.isNullOrBlank() && File(localPath).exists() -> File(localPath)
-            !remoteUrl.isNullOrBlank() -> remoteUrl
-            else -> R.drawable.img_default_album_art_1796642456981
-        }
+        resolveArtworkModel(localPath, remoteUrl)
     }
 
     Surface(
@@ -109,8 +144,8 @@ fun PlaylistMosaicArtwork(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 18.dp
 ) {
-    val validFiles = remember(coverPaths) {
-        coverPaths.filter { it.isNotBlank() && File(it).exists() }.take(4)
+    val validPaths = remember(coverPaths) {
+        coverPaths.filter(::isUsableArtworkPath).take(4)
     }
     Surface(
         modifier = modifier.aspectRatio(1f),
@@ -118,19 +153,19 @@ fun PlaylistMosaicArtwork(
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        if (validFiles.size >= 4) {
+        if (validPaths.size >= 4) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validFiles[0], Modifier.weight(1f).fillMaxSize())
-                    MosaicTile(validFiles[1], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[0], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[1], Modifier.weight(1f).fillMaxSize())
                 }
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validFiles[2], Modifier.weight(1f).fillMaxSize())
-                    MosaicTile(validFiles[3], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[2], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[3], Modifier.weight(1f).fillMaxSize())
                 }
             }
-        } else if (validFiles.isNotEmpty()) {
-            MosaicTile(validFiles.first(), Modifier.fillMaxSize())
+        } else if (validPaths.isNotEmpty()) {
+            MosaicTile(validPaths.first(), Modifier.fillMaxSize())
         } else {
             AsyncImage(
                 model = R.drawable.img_default_album_art_1796642456981,
@@ -144,8 +179,9 @@ fun PlaylistMosaicArtwork(
 
 @Composable
 private fun MosaicTile(path: String, modifier: Modifier) {
+    val model = remember(path) { resolveArtworkModel(path, null) }
     AsyncImage(
-        model = File(path),
+        model = model,
         placeholder = painterResource(R.drawable.img_default_album_art_1796642456981),
         error = painterResource(R.drawable.img_default_album_art_1796642456981),
         contentDescription = null,
@@ -229,6 +265,8 @@ fun TrackRowItem(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     trackNumber: Int? = null,
+    subtitleSuffix: String? = null,
+    onSearchLyrics: (() -> Unit)? = null,
     extraTrailingContent: (@Composable () -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -249,50 +287,49 @@ fun TrackRowItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Index / Equalizer (or subtle artwork if unnumbered)
             if (trackNumber != null) {
                 Box(
-                    modifier = Modifier.width(34.dp),
+                    modifier = Modifier.width(24.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    if (isCurrentTrack) {
-                        AnimatedEqualizerBars(
-                            isPlaying = isPlaying,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Text(
-                            text = String.format(Locale.US, "%02d", trackNumber),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    AlbumArtwork(
-                        localPath = track.coverArtPath,
-                        size = 46.dp,
-                        cornerRadius = 11.dp
-                    )
-                    if (isCurrentTrack) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(Color.Black.copy(alpha = 0.45f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                    Text(
+                        text = String.format(Locale.US, "%02d", trackNumber),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isCurrentTrack) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+
+            // Always show crisp album cover art with live equalizer overlay when playing
+            val artSize = if (trackNumber != null) 44.dp else 48.dp
+            Box(contentAlignment = Alignment.Center) {
+                AlbumArtwork(
+                    localPath = track.coverArtPath,
+                    size = artSize,
+                    cornerRadius = 11.dp
+                )
+                if (isCurrentTrack) {
+                    Box(
+                        modifier = Modifier
+                            .size(artSize)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color.Black.copy(alpha = 0.48f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
                     }
                 }
-                Spacer(Modifier.width(12.dp))
             }
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -309,6 +346,10 @@ fun TrackRowItem(
                     if (track.durationMs > 0L) {
                         append("  •  ")
                         append(formatDuration(track.durationMs))
+                    }
+                    if (!subtitleSuffix.isNullOrBlank()) {
+                        append("  •  ")
+                        append(subtitleSuffix)
                     }
                 }
                 Text(
@@ -376,6 +417,16 @@ fun TrackRowItem(
                                 onAddToPlaylist()
                             }
                         )
+                        if (onSearchLyrics != null) {
+                            DropdownMenuItem(
+                                text = { Text("Search / Add Lyrics") },
+                                leadingIcon = { Icon(Icons.Filled.Lyrics, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSearchLyrics()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Match iTunes Cover & Tags") },
                             leadingIcon = { Icon(Icons.Filled.Album, null) },

@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -51,7 +53,10 @@ fun DownloadsModalSheet(
     onCancel: (Long) -> Unit,
     onRetry: (DownloadTaskEntity) -> Unit,
     onDelete: (Long) -> Unit,
-    onClearCompleted: () -> Unit
+    onClearCompleted: () -> Unit,
+    onAddLyrics: (DownloadTaskEntity) -> Unit,
+    onOpenWebBrowser: () -> Unit,
+    onBrowseWebForTask: (DownloadTaskEntity) -> Unit
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -77,12 +82,22 @@ fun DownloadsModalSheet(
                     text = stringResource(R.string.downloads_title),
                     style = MaterialTheme.typography.titleLarge
                 )
-                if (tasks.any { it.status == DownloadStatus.COMPLETED }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
-                        onClick = onClearCompleted,
-                        modifier = Modifier.testTag("downloads_clear_done_btn")
+                        onClick = onOpenWebBrowser,
+                        modifier = Modifier.testTag("downloads_open_web_browser_btn")
                     ) {
-                        Text("Clear Done")
+                        Icon(Icons.Filled.Language, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Web")
+                    }
+                    if (tasks.any { it.status == DownloadStatus.COMPLETED }) {
+                        TextButton(
+                            onClick = onClearCompleted,
+                            modifier = Modifier.testTag("downloads_clear_done_btn")
+                        ) {
+                            Text("Clear Done")
+                        }
                     }
                 }
             }
@@ -104,7 +119,9 @@ fun DownloadsModalSheet(
                             task = task,
                             onCancel = { onCancel(task.id) },
                             onRetry = { onRetry(task) },
-                            onDelete = { onDelete(task.id) }
+                            onDelete = { onDelete(task.id) },
+                            onAddLyrics = { onAddLyrics(task) },
+                            onBrowseWeb = { onBrowseWebForTask(task) }
                         )
                     }
                 }
@@ -118,7 +135,9 @@ private fun DownloadTaskRow(
     task: DownloadTaskEntity,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onAddLyrics: () -> Unit,
+    onBrowseWeb: () -> Unit
 ) {
     val isActive = task.status in setOf(
         DownloadStatus.QUEUED,
@@ -155,7 +174,7 @@ private fun DownloadTaskRow(
                             DownloadStatus.QUEUED -> "Queued…"
                             DownloadStatus.RESOLVING -> "Finding exact studio match…"
                             DownloadStatus.DOWNLOADING -> "Downloading  •  ${task.progressPercent}%"
-                            DownloadStatus.TAGGING -> "Embedding cover art & tags…"
+                            DownloadStatus.TAGGING -> "Embedding cover art, tags & lyrics…"
                             DownloadStatus.COMPLETED -> "Saved to library"
                             DownloadStatus.FAILED -> task.errorMessage ?: "Download failed"
                             else -> "Processing…"
@@ -173,6 +192,17 @@ private fun DownloadTaskRow(
 
                 when {
                     isActive -> {
+                        IconButton(
+                            onClick = onAddLyrics,
+                            modifier = Modifier.testTag("download_lyrics_${task.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lyrics,
+                                contentDescription = stringResource(R.string.lyrics_search_google),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         IconButton(onClick = onCancel) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
@@ -184,7 +214,21 @@ private fun DownloadTaskRow(
                     }
 
                     task.status == DownloadStatus.FAILED -> {
-                        IconButton(onClick = onRetry) {
+                        IconButton(
+                            onClick = onBrowseWeb,
+                            modifier = Modifier.testTag("download_web_${task.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = "Find on web browser",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRetry,
+                            modifier = Modifier.testTag("download_retry_${task.id}")
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
                                 contentDescription = "Retry download",
@@ -192,7 +236,10 @@ private fun DownloadTaskRow(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        IconButton(onClick = onDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("download_delete_${task.id}")
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.DeleteOutline,
                                 contentDescription = "Remove",
@@ -203,12 +250,23 @@ private fun DownloadTaskRow(
                     }
 
                     task.status == DownloadStatus.COMPLETED -> {
+                        IconButton(
+                            onClick = onAddLyrics,
+                            modifier = Modifier.testTag("download_lyrics_${task.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lyrics,
+                                contentDescription = stringResource(R.string.lyrics_search_google),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = "Completed",
                             tint = CharcoalInk,
                             modifier = Modifier
-                                .padding(horizontal = 8.dp)
+                                .padding(end = 6.dp)
                                 .size(20.dp)
                         )
                     }

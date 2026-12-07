@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.playbackDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "pulsedeck_playback_prefs"
+    name = "afterlife_playback_prefs"
 )
 
 enum class RepeatModeState(val value: Int) {

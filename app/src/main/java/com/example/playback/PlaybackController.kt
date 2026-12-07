@@ -41,6 +41,8 @@ data class PlaybackUiState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
+    val isSmartShuffleActive: Boolean = false,
+    val activeSmartShufflePlaylistId: Long? = null,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val playbackSpeed: Float = 1.0f,
     val gaplessPlayback: Boolean = true,
@@ -66,6 +68,8 @@ class PlaybackController(
     private var sleepTimerJob: Job? = null
     private var crossfadeFadeInJob: Job? = null
     private var interTrackGapJob: Job? = null
+    private var codecRecoveryJob: Job? = null
+    private var codecRecoveryAttempts: Int = 0
     private var crossfadeTriggeredIndex: Int = -1
 
     private val queueTracks = mutableListOf<TrackEntity>()
@@ -85,6 +89,9 @@ class PlaybackController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                codecRecoveryAttempts = 0
+            }
             val buffering = playbackState == Player.STATE_BUFFERING
             val controller = mediaController
             val duration = controller?.duration?.takeIf { it > 0L }
@@ -100,6 +107,7 @@ class PlaybackController(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             crossfadeTriggeredIndex = -1
+            codecRecoveryAttempts = 0
             val controller = mediaController
             val state = _uiState.value
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
@@ -132,6 +140,37 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val isRecoverableCodecError = error.errorCode in setOf(
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+            ) || generateSequence<Throwable>(error) { it.cause }.any { cause ->
+                val msg = cause.message.orEmpty().lowercase()
+                msg.contains("reclaimed") ||
+                    msg.contains("resource manager") ||
+                    msg.contains("mediacodec")
+            }
+
+            val controller = mediaController
+            if (isRecoverableCodecError && controller != null && codecRecoveryAttempts < 2 && controller.mediaItemCount > 0) {
+                codecRecoveryAttempts++
+                val resumeIndex = controller.currentMediaItemIndex.coerceIn(0, controller.mediaItemCount - 1)
+                val resumePos = controller.currentPosition.coerceAtLeast(0L)
+                Log.w(TAG, "MediaCodec released by resource manager; recovering playback (attempt $codecRecoveryAttempts)")
+                codecRecoveryJob?.cancel()
+                codecRecoveryJob = scope.launch {
+                    delay(300L)
+                    if (isActive && mediaController === controller && controller.mediaItemCount > 0) {
+                        controller.seekTo(resumeIndex, resumePos)
+                        controller.prepare()
+                        controller.play()
+                    }
+                }
+                return
+            }
+
             Log.e(TAG, "Playback error: ${error.message}", error)
             _uiState.update {
                 it.copy(
@@ -218,11 +257,61 @@ class PlaybackController(
                     currentTrack = targetTrack,
                     durationMs = targetTrack.durationMs,
                     positionMs = 0L,
+                    isSmartShuffleActive = false,
+                    activeSmartShufflePlaylistId = null,
                     errorMessage = null
                 )
             }
             extractAccentColor(targetTrack.coverArtPath)
             repository.recordPlay(targetTrack.id)
+        }
+    }
+
+    /**
+     * Reorders [tracks] using [SmartShuffler] to prioritize unplayed and least-played songs,
+     * then plays the weighted sequence with ExoPlayer's uniform shuffle turned off so the
+     * smart priority order is strictly preserved.
+     */
+    fun playSmartShuffled(
+        tracks: List<TrackEntity>,
+        playlistId: Long? = null
+    ) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            val controller = connectToService() ?: return@launch
+            val smartOrdered = SmartShuffler.shufflePrioritizingLeastPlayed(tracks)
+
+            queueTracks.clear()
+            queueTracks.addAll(smartOrdered)
+
+            val mediaItems = withContext(Dispatchers.IO) {
+                smartOrdered.map { buildMediaItem(it) }
+            }
+
+            controller.shuffleModeEnabled = false
+            preferences.setShuffleEnabled(false)
+
+            resetAudioTransitionState(controller)
+            controller.setMediaItems(mediaItems, 0, 0L)
+            controller.prepare()
+            controller.play()
+
+            val firstTrack = smartOrdered.first()
+            _uiState.update {
+                it.copy(
+                    queue = queueTracks.toList(),
+                    currentIndex = 0,
+                    currentTrack = firstTrack,
+                    durationMs = firstTrack.durationMs,
+                    positionMs = 0L,
+                    shuffleEnabled = false,
+                    isSmartShuffleActive = true,
+                    activeSmartShufflePlaylistId = playlistId,
+                    errorMessage = null
+                )
+            }
+            extractAccentColor(firstTrack.coverArtPath)
+            repository.recordPlay(firstTrack.id)
         }
     }
 
@@ -286,7 +375,13 @@ class PlaybackController(
             val next = !controller.shuffleModeEnabled
             controller.shuffleModeEnabled = next
             preferences.setShuffleEnabled(next)
-            _uiState.update { it.copy(shuffleEnabled = next) }
+            _uiState.update {
+                it.copy(
+                    shuffleEnabled = next,
+                    isSmartShuffleActive = false,
+                    activeSmartShufflePlaylistId = null
+                )
+            }
         }
     }
 
@@ -491,7 +586,7 @@ class PlaybackController(
                         controller.volume = 1f
                     }
                 }
-                delay(if (crossfadeSec > 0) 120L else 350L)
+                delay(if (crossfadeSec > 0) 120L else 200L)
             }
         }
     }

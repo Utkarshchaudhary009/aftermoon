@@ -5,7 +5,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import com.example.PulseDeckApplication
+import com.example.AfterLifeApplication
 import com.example.data.local.TrackSourceType
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -36,7 +36,7 @@ class FirestoreSyncWorker(
 
         val uid = currentUser.uid
         val displayName = currentUser.displayName?.trim().orEmpty().ifBlank { "Listener" }
-        val app = applicationContext as? PulseDeckApplication ?: return Result.failure()
+        val app = applicationContext as? AfterLifeApplication ?: return Result.failure()
         val musicRepository = app.container.musicRepository
         val cloudSyncRepository = app.container.cloudSyncRepository
 

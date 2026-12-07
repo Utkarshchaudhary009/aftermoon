@@ -11,11 +11,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.TagOptionSingleton
+import org.jaudiotagger.tag.id3.AbstractID3v2Frame
+import org.jaudiotagger.tag.id3.AbstractID3v2Tag
+import org.jaudiotagger.tag.id3.framebody.FrameBodySYLT
 import org.jaudiotagger.tag.images.AndroidArtwork
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.charset.Charset
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.max
 
 data class ParsedAudioMetadata(
@@ -25,13 +31,14 @@ data class ParsedAudioMetadata(
     val genre: String,
     val releaseYear: String,
     val durationMs: Long,
-    val coverArtPath: String?
+    val coverArtPath: String?,
+    val lyrics: String? = null
 )
 
 /**
  * Two-tier native Android audio metadata parser & writer:
- * 1) Uses jaudiotagger-android to deeply parse ID3v1/v2, M4A/MP4 atoms, FLAC Vorbis comments,
- *    OGG, WAV, and Opus tags along with embedded album art.
+ * 1) Uses jaudiotagger-android to deeply parse ID3v1/v2 (including SYLT & USLT lyrics),
+ *    M4A/MP4 atoms, FLAC Vorbis comments, OGG, WAV, and Opus tags along with embedded album art.
  * 2) Falls back seamlessly to Android's MediaMetadataRetriever and intelligent filename heuristics
  *    for SAF content:// URIs or exotic formats.
  */
@@ -59,6 +66,8 @@ class LocalAudioMetadataParser(private val context: Context) {
         var year: String? = null
         var durationMs = 0L
         var coverBytes: ByteArray? = null
+        var lyrics: String? = null
+        var jaudiotaggerSucceeded = false
 
         // Tier 1: Parse with jaudiotagger-android using a temporary local copy for SAF URIs
         if (extension != null) {
@@ -68,6 +77,7 @@ class LocalAudioMetadataParser(private val context: Context) {
                     val audioFile = AudioFileIO.read(tempFile)
                     val tag = audioFile.tag
                     val header = audioFile.audioHeader
+                    jaudiotaggerSucceeded = true
                     if (header != null && header.trackLength > 0) {
                         durationMs = header.trackLength * 1000L
                     }
@@ -79,6 +89,7 @@ class LocalAudioMetadataParser(private val context: Context) {
                         genre = tag.getFirst(FieldKey.GENRE).cleanTag()
                         year = tag.getFirst(FieldKey.YEAR).cleanTag()?.take(4)
                         coverBytes = tag.firstArtwork?.binaryData
+                        lyrics = extractLyricsFromTag(tag)
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "jaudiotagger parse skipped for $displayName: ${e.message}")
@@ -88,8 +99,12 @@ class LocalAudioMetadataParser(private val context: Context) {
             }
         }
 
-        // Tier 2: Supplement any missing fields or cover art via MediaMetadataRetriever
-        if (title == null || artist == null || durationMs <= 0L || coverBytes == null) {
+        val shouldTryRetrieverCover = coverBytes == null &&
+            !jaudiotaggerSucceeded &&
+            extension in EMBEDDED_ART_RETRIEVER_EXTENSIONS
+
+        // Tier 2: Supplement any missing fields via MediaMetadataRetriever
+        if (title == null || artist == null || durationMs <= 0L || shouldTryRetrieverCover) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)
@@ -114,7 +129,7 @@ class LocalAudioMetadataParser(private val context: Context) {
                     durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull() ?: 0L
                 }
-                if (coverBytes == null) {
+                if (shouldTryRetrieverCover) {
                     coverBytes = retriever.embeddedPicture
                 }
             } catch (e: Exception) {
@@ -144,11 +159,15 @@ class LocalAudioMetadataParser(private val context: Context) {
             genre = genre ?: "",
             releaseYear = year ?: "",
             durationMs = durationMs,
-            coverArtPath = coverPath
+            coverArtPath = coverPath,
+            lyrics = lyrics
         )
     }
 
-    suspend fun parseFile(file: File): ParsedAudioMetadata = withContext(Dispatchers.IO) {
+    suspend fun parseFile(
+        file: File,
+        skipCoverExtraction: Boolean = false
+    ): ParsedAudioMetadata = withContext(Dispatchers.IO) {
         var title: String? = null
         var artist: String? = null
         var album: String? = null
@@ -156,27 +175,45 @@ class LocalAudioMetadataParser(private val context: Context) {
         var year: String? = null
         var durationMs = 0L
         var coverBytes: ByteArray? = null
+        var lyrics: String? = null
+        var jaudiotaggerSucceeded = false
+        val ext = file.extension.lowercase()
 
-        try {
-            val audioFile = AudioFileIO.read(file)
-            val tag = audioFile.tag
-            val header = audioFile.audioHeader
-            if (header != null && header.trackLength > 0) {
-                durationMs = header.trackLength * 1000L
+        if (ext in SUPPORTED_TAGGER_EXTENSIONS) {
+            try {
+                val audioFile = AudioFileIO.read(file)
+                val tag = audioFile.tag
+                val header = audioFile.audioHeader
+                jaudiotaggerSucceeded = true
+                if (header != null && header.trackLength > 0) {
+                    durationMs = header.trackLength * 1000L
+                }
+                if (tag != null) {
+                    title = tag.getFirst(FieldKey.TITLE).cleanTag()
+                    artist = tag.getFirst(FieldKey.ARTIST).cleanTag()
+                    album = tag.getFirst(FieldKey.ALBUM).cleanTag()
+                    genre = tag.getFirst(FieldKey.GENRE).cleanTag()
+                    year = tag.getFirst(FieldKey.YEAR).cleanTag()?.take(4)
+                    if (!skipCoverExtraction) {
+                        coverBytes = tag.firstArtwork?.binaryData
+                    }
+                    lyrics = extractLyricsFromTag(tag)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "jaudiotagger file parse failed for ${file.name}: ${e.message}")
             }
-            if (tag != null) {
-                title = tag.getFirst(FieldKey.TITLE).cleanTag()
-                artist = tag.getFirst(FieldKey.ARTIST).cleanTag()
-                album = tag.getFirst(FieldKey.ALBUM).cleanTag()
-                genre = tag.getFirst(FieldKey.GENRE).cleanTag()
-                year = tag.getFirst(FieldKey.YEAR).cleanTag()?.take(4)
-                coverBytes = tag.firstArtwork?.binaryData
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "jaudiotagger file parse failed for ${file.name}: ${e.message}")
         }
 
-        if (durationMs <= 0L || title == null || coverBytes == null) {
+        if (lyrics == null) {
+            lyrics = readSidecarLrc(file)
+        }
+
+        val shouldTryRetrieverCover = !skipCoverExtraction &&
+            coverBytes == null &&
+            !jaudiotaggerSucceeded &&
+            ext in EMBEDDED_ART_RETRIEVER_EXTENSIONS
+
+        if (durationMs <= 0L || title == null || shouldTryRetrieverCover) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(file.absolutePath)
@@ -193,7 +230,7 @@ class LocalAudioMetadataParser(private val context: Context) {
                 if (album == null) {
                     album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).cleanTag()
                 }
-                if (coverBytes == null) {
+                if (shouldTryRetrieverCover) {
                     coverBytes = retriever.embeddedPicture
                 }
             } catch (_: Exception) {
@@ -215,12 +252,50 @@ class LocalAudioMetadataParser(private val context: Context) {
             genre = genre ?: "",
             releaseYear = year ?: "",
             durationMs = durationMs,
-            coverArtPath = coverPath
+            coverArtPath = coverPath,
+            lyrics = lyrics
         )
     }
 
     /**
-     * Embeds official Spotify cover art & audio tags directly into a downloaded local audio file
+     * Lazily extracts embedded ID3 (SYLT / USLT), MP4 (©lyr), Vorbis LYRICS, or companion .lrc
+     * lyrics for tracks that were imported previously or modified externally.
+     */
+    suspend fun extractEmbeddedLyrics(audioUriString: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val uri = Uri.parse(audioUriString)
+            if (uri.scheme == "file") {
+                val path = uri.path ?: return@withContext null
+                val file = File(path)
+                if (!file.exists()) return@withContext null
+                val fromTag = runCatching {
+                    val audioFile = AudioFileIO.read(file)
+                    audioFile.tag?.let { extractLyricsFromTag(it) }
+                }.getOrNull()
+                return@withContext fromTag ?: readSidecarLrc(file)
+            }
+
+            val displayName = resolveDisplayName(uri) ?: uri.lastPathSegment ?: return@withContext null
+            val ext = displayName.substringAfterLast('.', "").lowercase()
+                .takeIf { it in SUPPORTED_TAGGER_EXTENSIONS } ?: "mp3"
+            val tempFile = copyUriToTempFile(uri, ext) ?: return@withContext null
+            try {
+                val audioFile = AudioFileIO.read(tempFile)
+                audioFile.tag?.let { extractLyricsFromTag(it) }
+            } catch (e: Exception) {
+                Log.w(TAG, "Lazy embedded lyrics parse skipped for $displayName: ${e.message}")
+                null
+            } finally {
+                tempFile.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed extracting embedded lyrics: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Embeds official cover art, audio tags, and optional lyrics directly into a local audio file
      * (MP3, M4A, FLAC, OGG). Non-fatal if container format doesn't support tag commits (e.g. WebM).
      */
     suspend fun embedMetadataAndCover(
@@ -229,7 +304,8 @@ class LocalAudioMetadataParser(private val context: Context) {
         artist: String,
         album: String,
         releaseYear: String,
-        coverImageFile: File?
+        coverImageFile: File?,
+        lyrics: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val ext = audioFile.extension.lowercase()
         if (ext !in WRITABLE_TAGGER_EXTENSIONS || !audioFile.exists()) {
@@ -242,6 +318,9 @@ class LocalAudioMetadataParser(private val context: Context) {
             tag.setField(FieldKey.ARTIST, artist)
             if (album.isNotBlank()) tag.setField(FieldKey.ALBUM, album)
             if (releaseYear.isNotBlank()) tag.setField(FieldKey.YEAR, releaseYear.take(4))
+            if (!lyrics.isNullOrBlank()) {
+                runCatching { tag.setField(FieldKey.LYRICS, lyrics.trim()) }
+            }
 
             if (coverImageFile != null && coverImageFile.exists()) {
                 val coverBytes = coverImageFile.readBytes()
@@ -249,7 +328,7 @@ class LocalAudioMetadataParser(private val context: Context) {
                     val artwork = AndroidArtwork().apply {
                         binaryData = coverBytes
                         mimeType = "image/jpeg"
-                        description = "Spotify Cover Art"
+                        description = "Album Cover Art"
                         isLinked = false
                         pictureType = 3 // Front cover
                     }
@@ -261,6 +340,30 @@ class LocalAudioMetadataParser(private val context: Context) {
             true
         } catch (e: Exception) {
             Log.w(TAG, "Embedding tags into ${audioFile.name} skipped: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Embeds or clears the LYRICS tag (ID3 USLT / MP4 ©lyr / Vorbis LYRICS) inside a writable local audio file.
+     */
+    suspend fun embedLyricsOnly(audioFile: File, lyrics: String?): Boolean = withContext(Dispatchers.IO) {
+        val ext = audioFile.extension.lowercase()
+        if (ext !in WRITABLE_TAGGER_EXTENSIONS || !audioFile.exists()) {
+            return@withContext false
+        }
+        try {
+            val taggedFile = AudioFileIO.read(audioFile)
+            val tag = taggedFile.tagOrCreateAndSetDefault
+            if (lyrics.isNullOrBlank()) {
+                tag.deleteField(FieldKey.LYRICS)
+            } else {
+                tag.setField(FieldKey.LYRICS, lyrics.trim())
+            }
+            taggedFile.commit()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Embedding lyrics into ${audioFile.name} skipped: ${e.message}")
             false
         }
     }
@@ -292,6 +395,113 @@ class LocalAudioMetadataParser(private val context: Context) {
             Log.w(TAG, "Failed saving cover image: ${e.message}")
             null
         }
+    }
+
+    /**
+     * Extracts lyrics from an audio tag, preferring synchronized ID3v2 SYLT frames (converted to LRC)
+     * before falling back to FieldKey.LYRICS (ID3 USLT, MP4 ©lyr, FLAC/Vorbis LYRICS).
+     */
+    private fun extractLyricsFromTag(tag: Tag): String? {
+        // 1. Check for ID3v2 SYLT synchronized lyrics frames first
+        if (tag is AbstractID3v2Tag) {
+            val syltLrc = runCatching { extractSyltAsLrc(tag) }.getOrNull()
+            if (!syltLrc.isNullOrBlank()) {
+                return syltLrc.take(MAX_LYRICS_CHARS)
+            }
+        }
+
+        // 2. Standard FieldKey.LYRICS (ID3v2 USLT, MP4 ©lyr, Vorbis/FLAC LYRICS)
+        // Note: Many local files store synced LRC timestamps directly inside USLT/LYRICS!
+        val raw = runCatching { tag.getFirst(FieldKey.LYRICS) }.getOrNull()
+        return raw?.cleanLyrics()
+    }
+
+    private fun extractSyltAsLrc(tag: AbstractID3v2Tag): String? {
+        val fields = tag.getFields("SYLT") ?: return null
+        for (field in fields) {
+            val frame = field as? AbstractID3v2Frame ?: continue
+            val body = frame.body as? FrameBodySYLT ?: continue
+            val data = body.lyrics ?: continue
+            if (data.isEmpty()) continue
+            // Timestamp format 2 = milliseconds per ID3v2 specification
+            if (body.timeStampFormat != 2) continue
+
+            val encoding = body.textEncoding.toInt()
+            val decoded = decodeSyltBytesToLrc(data, encoding)
+            if (!decoded.isNullOrBlank()) return decoded
+        }
+        return null
+    }
+
+    private fun decodeSyltBytesToLrc(bytes: ByteArray, textEncoding: Int): String? {
+        val isTwoByteNull = textEncoding == 1 || textEncoding == 2
+        val charset: Charset = when (textEncoding) {
+            1 -> Charsets.UTF_16
+            2 -> Charsets.UTF_16BE
+            3 -> Charsets.UTF_8
+            else -> Charsets.ISO_8859_1
+        }
+
+        val sb = StringBuilder()
+        var i = 0
+        while (i < bytes.size) {
+            val textStart = i
+            var nullPos = -1
+            if (isTwoByteNull) {
+                var j = i
+                while (j + 1 < bytes.size) {
+                    if (bytes[j].toInt() == 0 && bytes[j + 1].toInt() == 0) {
+                        nullPos = j
+                        break
+                    }
+                    j += 2
+                }
+                if (nullPos == -1) break
+                i = nullPos + 2
+            } else {
+                var j = i
+                while (j < bytes.size) {
+                    if (bytes[j].toInt() == 0) {
+                        nullPos = j
+                        break
+                    }
+                    j++
+                }
+                if (nullPos == -1) break
+                i = nullPos + 1
+            }
+
+            if (i + 4 > bytes.size) break
+            val timestampMs = ((bytes[i].toLong() and 0xFF) shl 24) or
+                ((bytes[i + 1].toLong() and 0xFF) shl 16) or
+                ((bytes[i + 2].toLong() and 0xFF) shl 8) or
+                (bytes[i + 3].toLong() and 0xFF)
+            i += 4
+
+            val segmentText = String(bytes, textStart, nullPos - textStart, charset)
+                .replace("\r\n", " ")
+                .replace('\n', ' ')
+                .replace("\u0000", "")
+                .trim()
+            if (segmentText.isNotEmpty()) {
+                val mins = (timestampMs / 60_000L).coerceAtLeast(0L)
+                val secs = ((timestampMs % 60_000L) / 1000L).coerceAtLeast(0L)
+                val centis = ((timestampMs % 1000L) / 10L).coerceAtLeast(0L)
+                sb.append(String.format(Locale.US, "[%02d:%02d.%02d]%s\n", mins, secs, centis, segmentText))
+            }
+        }
+        return sb.toString().trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun readSidecarLrc(audioFile: File): String? {
+        return runCatching {
+            val parent = audioFile.parentFile ?: return null
+            val baseName = audioFile.nameWithoutExtension
+            val lrcFile = File(parent, "$baseName.lrc")
+            if (lrcFile.exists() && lrcFile.isFile && lrcFile.length() in 1L..256_000L) {
+                lrcFile.readText(Charsets.UTF_8).cleanLyrics()
+            } else null
+        }.getOrNull()
     }
 
     private fun copyUriToTempFile(uri: Uri, extension: String): File? {
@@ -356,6 +566,16 @@ class LocalAudioMetadataParser(private val context: Context) {
         return trimmed.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
     }
 
+    private fun String?.cleanLyrics(): String? {
+        val normalized = this
+            ?.replace("\u0000", "")
+            ?.replace("\r\n", "\n")
+            ?.replace('\r', '\n')
+            ?.trim()
+            ?: return null
+        return normalized.takeIf { it.isNotBlank() }?.take(MAX_LYRICS_CHARS)
+    }
+
     private fun sha256Hex(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
@@ -363,7 +583,9 @@ class LocalAudioMetadataParser(private val context: Context) {
 
     companion object {
         private const val TAG = "LocalAudioMetadataParser"
+        private const val MAX_LYRICS_CHARS = 64_000
         private val SUPPORTED_TAGGER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg", "wav", "wma", "aac")
         private val WRITABLE_TAGGER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg")
+        private val EMBEDDED_ART_RETRIEVER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg")
     }
 }

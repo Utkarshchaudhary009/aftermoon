@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -44,8 +46,10 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -63,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +76,7 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
+import com.example.playback.SmartShuffler
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.PlaylistMosaicArtwork
 import com.example.ui.components.TrackRowItem
@@ -246,6 +252,7 @@ fun PlaylistDetailScreen(
     onRemoveTrackFromPlaylist: (Long, TrackEntity) -> Unit,
     onMoveTrack: (Long, Int, Int) -> Unit,
     onPlayTracks: (List<TrackEntity>, Int, Boolean?) -> Unit,
+    onSmartShuffle: (Long, List<TrackEntity>) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
@@ -254,6 +261,9 @@ fun PlaylistDetailScreen(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showAddTracksSheet by remember { mutableStateOf(false) }
+    val smartSummary = remember(tracks) { SmartShuffler.analyze(tracks) }
+    val isSmartShuffleActiveHere = playbackState.isSmartShuffleActive &&
+        playbackState.activeSmartShufflePlaylistId == playlist.id
 
     Column(
         modifier = Modifier
@@ -345,7 +355,8 @@ fun PlaylistDetailScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
                         onClick = { onPlayTracks(tracks, 0, false) },
@@ -356,15 +367,63 @@ fun PlaylistDetailScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.95f)
                             .height(50.dp)
                             .testTag("playlist_play_all_btn")
                     ) {
-                        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_play_all))
+                        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_play_all),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     FilledTonalButton(
+                        onClick = {
+                            if (tracks.isNotEmpty()) {
+                                onSmartShuffle(playlist.id, tracks)
+                            }
+                        },
+                        enabled = tracks.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (isSmartShuffleActiveHere) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
+                            contentColor = if (isSmartShuffleActiveHere) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(50.dp)
+                            .testTag("playlist_smart_shuffle_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (isSmartShuffleActiveHere) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_smart_shuffle),
+                            fontWeight = if (isSmartShuffleActiveHere) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalIconButton(
                         onClick = {
                             if (tracks.isNotEmpty()) {
                                 onPlayTracks(tracks, tracks.indices.random(), true)
@@ -372,21 +431,75 @@ fun PlaylistDetailScreen(
                         },
                         enabled = tracks.isNotEmpty(),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             contentColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
+                            .size(50.dp)
                             .testTag("playlist_shuffle_btn")
                     ) {
-                        Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_shuffle))
+                        Icon(
+                            imageVector = Icons.Filled.Shuffle,
+                            contentDescription = stringResource(R.string.cd_standard_shuffle),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+
+                if (tracks.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        onClick = { onSmartShuffle(playlist.id, tracks) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSmartShuffleActiveHere) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f)
+                        },
+                        border = if (isSmartShuffleActiveHere) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .testTag("playlist_smart_shuffle_info_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = when {
+                                    isSmartShuffleActiveHere ->
+                                        "Smart Shuffle active  •  Prioritizing less-played songs (tap to re-mix)"
+                                    smartSummary.unplayedCount > 0 ->
+                                        "Smart Shuffle boosts ${smartSummary.unplayedCount} unplayed & least-played tracks first"
+                                    else ->
+                                        "Smart Shuffle prioritizes least-played songs for fresher sessions"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSmartShuffleActiveHere) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
             }
 
             if (tracks.isEmpty()) {
@@ -423,11 +536,17 @@ fun PlaylistDetailScreen(
                 }
             } else {
                 itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+                    val playLabel = when (track.playCount) {
+                        0 -> "Unplayed"
+                        1 -> "1 play"
+                        else -> "${track.playCount} plays"
+                    }
                     TrackRowItem(
                         track = track,
                         isCurrentTrack = playbackState.currentTrack?.id == track.id,
                         isPlaying = playbackState.isPlaying,
                         trackNumber = index + 1,
+                        subtitleSuffix = playLabel,
                         onClick = { onPlayTracks(tracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = {},

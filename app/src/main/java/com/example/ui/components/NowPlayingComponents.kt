@@ -1,6 +1,10 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,9 +38,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -57,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
+import com.example.data.lyrics.LyricsParser
 import com.example.playback.PlaybackUiState
 import com.example.ui.theme.AlabasterCanvas
 import com.example.ui.theme.CharcoalElevated
@@ -288,6 +296,7 @@ fun AudioWaveformSeekBar(
 @Composable
 fun FullScreenNowPlayingSheet(
     playbackState: PlaybackUiState,
+    isFetchingLyrics: Boolean,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -299,16 +308,39 @@ fun FullScreenNowPlayingSheet(
     onChangeSpeed: (Float) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onEnsureEmbeddedLyrics: (TrackEntity) -> Unit,
+    onAutoFetchLyrics: (TrackEntity) -> Unit,
+    onOpenLyricsBrowser: (TrackEntity) -> Unit,
+    onSaveManualLyrics: (TrackEntity, String?) -> Unit,
     onJumpToQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit
 ) {
     val track = playbackState.currentTrack ?: return
-    BackHandler(onBack = onDismiss)
 
+    var showLyricsView by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showMoreOptionsSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
+    var showEditLyricsDialog by remember { mutableStateOf(false) }
+
+    BackHandler {
+        if (showLyricsView) {
+            showLyricsView = false
+        } else {
+            onDismiss()
+        }
+    }
+
+    LaunchedEffect(track.id) {
+        if (track.lyrics.isNullOrBlank()) {
+            onEnsureEmbeddedLyrics(track)
+        }
+    }
+
+    val parsedLyrics = remember(track.id, track.lyrics) {
+        LyricsParser.parse(track.lyrics)
+    }
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableFloatStateOf(0f) }
@@ -341,7 +373,7 @@ fun FullScreenNowPlayingSheet(
                 .padding(horizontal = 24.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Minimal Header: Collapse • Now Playing • Queue
+            // Minimal Header: Collapse • Now Playing / Lyrics • Lyrics Toggle & Queue
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -360,48 +392,90 @@ fun FullScreenNowPlayingSheet(
                 }
 
                 Text(
-                    text = stringResource(R.string.now_playing),
+                    text = stringResource(if (showLyricsView) R.string.lyrics_title else R.string.now_playing),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                IconButton(
-                    onClick = { showQueueSheet = true },
-                    modifier = Modifier.testTag("now_playing_queue")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = stringResource(R.string.up_next_queue),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(24.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showLyricsView = !showLyricsView },
+                        modifier = Modifier.testTag("now_playing_lyrics_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lyrics,
+                            contentDescription = stringResource(R.string.cd_lyrics),
+                            tint = if (showLyricsView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { showQueueSheet = true },
+                        modifier = Modifier.testTag("now_playing_queue")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = stringResource(R.string.up_next_queue),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.weight(0.55f))
+            Spacer(Modifier.weight(0.35f))
 
-            // Airy Rounded-Square Hero Artwork
-            Box(
+            // Smooth crossfade between Airy Hero Artwork and Synchronized Lyrics Viewport
+            AnimatedContent(
+                targetState = showLyricsView,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "artwork_lyrics_switcher",
                 modifier = Modifier
-                    .fillMaxWidth(0.84f)
-                    .aspectRatio(1f)
-                    .shadow(
-                        elevation = 22.dp,
-                        shape = RoundedCornerShape(24.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.16f),
-                        spotColor = Color.Black.copy(alpha = 0.18f)
-                    )
-            ) {
-                AlbumArtwork(
-                    localPath = track.coverArtPath,
-                    size = 340.dp,
-                    cornerRadius = 24.dp,
-                    modifier = Modifier.fillMaxSize()
-                )
+                    .fillMaxWidth()
+                    .weight(4.2f)
+            ) { lyricsVisible ->
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (lyricsVisible) {
+                        SyncedLyricsView(
+                            track = track,
+                            positionMs = displayedPositionMs,
+                            isFetchingLyrics = isFetchingLyrics,
+                            onSeekTo = onSeekTo,
+                            onAutoFetchLyrics = { onAutoFetchLyrics(track) },
+                            onOpenGoogleBrowser = { onOpenLyricsBrowser(track) },
+                            onOpenEditLyrics = { showEditLyricsDialog = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.84f)
+                                .aspectRatio(1f)
+                                .shadow(
+                                    elevation = 22.dp,
+                                    shape = RoundedCornerShape(24.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                                    spotColor = Color.Black.copy(alpha = 0.18f)
+                                )
+                                .clip(RoundedCornerShape(24.dp))
+                                .clickable { showLyricsView = true }
+                        ) {
+                            AlbumArtwork(
+                                localPath = track.coverArtPath,
+                                size = 340.dp,
+                                cornerRadius = 24.dp,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.weight(0.65f))
+            Spacer(Modifier.weight(0.35f))
 
             // Centered Title & Artist flanked by Heart (left) and More (right)
             Row(
@@ -613,7 +687,66 @@ fun FullScreenNowPlayingSheet(
                 }
             }
 
-            Spacer(Modifier.weight(0.45f))
+            Spacer(Modifier.height(22.dp))
+
+            // Subtle, immediately discoverable Lyrics pill with live synced 1-line preview
+            val activePreviewLine = if (parsedLyrics.isSynced) {
+                val idx = LyricsParser.findActiveLineIndex(parsedLyrics.lines, displayedPositionMs)
+                parsedLyrics.lines.getOrNull(idx)?.text
+                    ?: parsedLyrics.lines.firstOrNull()?.text
+            } else {
+                parsedLyrics.lines.firstOrNull { it.text.isNotBlank() }?.text
+            }
+
+            Surface(
+                onClick = { showLyricsView = !showLyricsView },
+                shape = RoundedCornerShape(14.dp),
+                color = if (showLyricsView) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("now_playing_lyrics_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lyrics,
+                        contentDescription = null,
+                        tint = if (showLyricsView) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = when {
+                            showLyricsView -> "Show Album Cover"
+                            !activePreviewLine.isNullOrBlank() -> activePreviewLine
+                            else -> "Lyrics  •  Tap to fetch or search Google"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (showLyricsView) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(0.25f))
         }
     }
 
@@ -670,6 +803,16 @@ fun FullScreenNowPlayingSheet(
                     modifier = Modifier.testTag("now_playing_timer")
                 )
                 MinimalOptionRow(
+                    icon = Icons.Filled.Public,
+                    title = "Search Lyrics on Google",
+                    trailing = "",
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        onOpenLyricsBrowser(track)
+                    },
+                    modifier = Modifier.testTag("now_playing_search_lyrics")
+                )
+                MinimalOptionRow(
                     icon = Icons.Filled.Album,
                     title = "Match iTunes Cover & Tags",
                     trailing = "",
@@ -682,6 +825,22 @@ fun FullScreenNowPlayingSheet(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showEditLyricsDialog) {
+        EditLyricsDialog(
+            trackTitle = track.title,
+            initialLyrics = track.lyrics.orEmpty(),
+            onDismiss = { showEditLyricsDialog = false },
+            onSave = { updatedLyrics ->
+                showEditLyricsDialog = false
+                onSaveManualLyrics(track, updatedLyrics)
+            },
+            onClear = {
+                showEditLyricsDialog = false
+                onSaveManualLyrics(track, null)
+            }
+        )
     }
 
     if (showQueueSheet) {

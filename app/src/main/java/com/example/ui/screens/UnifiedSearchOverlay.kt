@@ -29,9 +29,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,10 +88,13 @@ fun UnifiedSearchOverlay(
     onAddToQueue: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onSearchLyrics: (TrackEntity) -> Unit,
     onEditMetadata: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
     onDownloadItunesTrack: (SpotifyTrackItem) -> Unit,
     onOpenDownloadsSheet: () -> Unit,
+    onOpenWebBrowser: (String) -> Unit,
+    onOpenWebBrowserForTrack: (SpotifyTrackItem) -> Unit,
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     BackHandler(onBack = onClose)
@@ -208,11 +214,30 @@ fun UnifiedSearchOverlay(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Matches your offline library and Apple iTunes together. Tap Download to save the exact song with cover art.",
+                        text = "Matches your offline library and Apple iTunes together. Tap Download to save the exact song with cover art, or browse sites directly.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(Modifier.height(22.dp))
+                    FilledTonalButton(
+                        onClick = {
+                            keyboard?.hide()
+                            onOpenWebBrowser("")
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("search_open_web_browser_btn")
+                    ) {
+                        Icon(Icons.Filled.Language, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_browse_web))
+                    }
                 }
             }
         } else {
@@ -250,11 +275,60 @@ fun UnifiedSearchOverlay(
                             onAddToQueue = { onAddToQueue(track) },
                             onAddToPlaylist = { onAddToPlaylist(track) },
                             onMatchSpotifyCover = { onMatchSpotifyCover(track) },
+                            onSearchLyrics = { onSearchLyrics(track) },
                             onEditMetadata = { onEditMetadata(track) },
                             onDelete = { onDeleteTrack(track) }
                         )
                     }
                     item { Spacer(Modifier.height(10.dp)) }
+                }
+
+                // Quick Web Sites Search Row (Google MP3 / Archive / Music Sites)
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                keyboard?.hide()
+                                onOpenWebBrowser(query.trim())
+                            }
+                            .testTag("search_web_for_query_row")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Browse web sites for \"${query.trim()}\"",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Open in-app browser to download directly from sites",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Section 2: Apple iTunes Online Results -> One-tap Exact Download
@@ -367,6 +441,10 @@ fun UnifiedSearchOverlay(
                                         keyboard?.hide()
                                         onDownloadItunesTrack(song)
                                     },
+                                    onBrowseWeb = {
+                                        keyboard?.hide()
+                                        onOpenWebBrowserForTrack(song)
+                                    },
                                     onOpenDownloads = onOpenDownloadsSheet
                                 )
                             }
@@ -387,6 +465,7 @@ private fun ItunesOnlineSongRow(
     isFailed: Boolean,
     onPlaySaved: (TrackEntity) -> Unit,
     onDownload: () -> Unit,
+    onBrowseWeb: () -> Unit,
     onOpenDownloads: () -> Unit
 ) {
     Row(
@@ -438,6 +517,23 @@ private fun ItunesOnlineSongRow(
         }
 
         Spacer(Modifier.width(8.dp))
+
+        if (savedTrack == null && !isDownloading) {
+            IconButton(
+                onClick = onBrowseWeb,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("itunes_web_${song.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = "Search web sites for ${song.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+        }
 
         when {
             savedTrack != null -> {

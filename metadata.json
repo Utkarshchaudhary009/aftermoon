@@ -1,5 +1,5 @@
 {
-  "name": "AfterLife player",
+  "name": "afterlife",
   "description": "Minimalist offline-first Android music player with local audio scanning, metadata parsing, custom playlists, iTunes discovery with 600px cover art, and Media3 background playback.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

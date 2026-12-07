@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +97,7 @@ fun LibraryScreen(
     onAddToQueue: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onSearchLyrics: (TrackEntity) -> Unit,
     onEditMetadata: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
@@ -140,12 +143,24 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = stringResource(R.string.library_title),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.afterlife_app_icon),
+                    contentDescription = stringResource(R.string.app_name),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                )
+                Text(
+                    text = stringResource(R.string.library_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
@@ -466,13 +481,13 @@ fun LibraryScreen(
                         track = track,
                         isCurrentTrack = playbackState.currentTrack?.id == track.id,
                         isPlaying = playbackState.isPlaying,
-                        trackNumber = index + 1,
                         onClick = { onPlayTrackAt(tracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = { onPlayNext(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onMatchSpotifyCover = { onMatchSpotifyCover(track) },
+                        onSearchLyrics = { onSearchLyrics(track) },
                         onEditMetadata = { onEditMetadata(track) },
                         onDelete = { onDeleteTrack(track) }
                     )

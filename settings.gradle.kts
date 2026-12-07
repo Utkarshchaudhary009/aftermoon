@@ -23,6 +23,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AfterLife player"
+rootProject.name = "afterlife"
 
 include(":app")

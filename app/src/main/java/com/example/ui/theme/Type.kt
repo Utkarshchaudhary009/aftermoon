@@ -23,7 +23,7 @@ val DmSans = FontFamily(
     Font(R.font.dm_sans, FontWeight.Bold)
 )
 
-val PulseDeckTypography = Typography(
+val AfterLifeTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = PlusJakartaSans,
         fontWeight = FontWeight.ExtraBold,
