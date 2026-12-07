@@ -1,0 +1,173 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TrackDao {
+    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    fun observeAllTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: Long): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE audioUri = :audioUri LIMIT 1")
+    suspend fun getTrackByUri(audioUri: String): TrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrack(track: TrackEntity): Long
+
+    @Update
+    suspend fun updateTrack(track: TrackEntity)
+
+    @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
+    suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
+
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
+    suspend fun recordPlay(trackId: Long, playedAt: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            releaseYear = :releaseYear,
+            coverArtPath = COALESCE(:coverArtPath, coverArtPath),
+            spotifyTrackId = COALESCE(:spotifyTrackId, spotifyTrackId),
+            spotifyAlbumId = COALESCE(:spotifyAlbumId, spotifyAlbumId),
+            spotifyArtistId = COALESCE(:spotifyArtistId, spotifyArtistId)
+        WHERE id = :trackId
+        """
+    )
+    suspend fun updateMetadata(
+        trackId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        releaseYear: String,
+        coverArtPath: String?,
+        spotifyTrackId: String?,
+        spotifyAlbumId: String?,
+        spotifyArtistId: String?
+    )
+
+    @Query("DELETE FROM tracks WHERE id = :trackId")
+    suspend fun deleteTrackById(trackId: Long)
+}
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
+    fun observeAllPlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?>
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.playlistId = :playlistId
+        ORDER BY pt.sortOrder ASC
+        """
+    )
+    fun observeTracksForPlaylist(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, sortOrder ASC")
+    fun observeAllCrossRefs(): Flow<List<PlaylistTrackCrossRef>>
+
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getMaxSortOrder(playlistId: Long): Int
+
+    @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY sortOrder ASC")
+    suspend fun getCrossRefsForPlaylist(playlistId: Long): List<PlaylistTrackCrossRef>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Update
+    suspend fun updatePlaylist(playlist: PlaylistEntity)
+
+    @Query("UPDATE playlists SET name = :name, description = :description, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun renamePlaylist(
+        playlistId: Long,
+        name: String,
+        description: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylistById(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCrossRef(ref: PlaylistTrackCrossRef)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    @Query("UPDATE playlist_tracks SET sortOrder = :sortOrder WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun updateTrackSortOrder(playlistId: Long, trackId: Long, sortOrder: Int)
+
+    @Query("UPDATE playlists SET updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun touchPlaylist(playlistId: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Transaction
+    suspend fun reorderTrack(playlistId: Long, fromIndex: Int, toIndex: Int) {
+        val refs = getCrossRefsForPlaylist(playlistId).toMutableList()
+        if (fromIndex !in refs.indices || toIndex !in refs.indices || fromIndex == toIndex) return
+        val moved = refs.removeAt(fromIndex)
+        refs.add(toIndex, moved)
+        refs.forEachIndexed { index, ref ->
+            updateTrackSortOrder(playlistId, ref.trackId, index)
+        }
+        touchPlaylist(playlistId)
+    }
+}
+
+@Dao
+interface DownloadTaskDao {
+    @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
+    fun observeAllTasks(): Flow<List<DownloadTaskEntity>>
+
+    @Query("SELECT * FROM download_tasks WHERE id = :taskId LIMIT 1")
+    suspend fun getTaskById(taskId: Long): DownloadTaskEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTask(task: DownloadTaskEntity): Long
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET status = :status,
+            progressPercent = :progressPercent,
+            bytesDownloaded = :bytesDownloaded,
+            totalBytes = :totalBytes,
+            spotifyCoverUrl = COALESCE(:spotifyCoverUrl, spotifyCoverUrl),
+            outputFilePath = COALESCE(:outputFilePath, outputFilePath),
+            errorMessage = :errorMessage
+        WHERE id = :taskId
+        """
+    )
+    suspend fun updateTaskState(
+        taskId: Long,
+        status: String,
+        progressPercent: Int,
+        bytesDownloaded: Long = 0L,
+        totalBytes: Long = 0L,
+        spotifyCoverUrl: String? = null,
+        outputFilePath: String? = null,
+        errorMessage: String? = null
+    )
+
+    @Query("DELETE FROM download_tasks WHERE id = :taskId")
+    suspend fun deleteTask(taskId: Long)
+
+    @Query("DELETE FROM download_tasks WHERE status = :completedStatus")
+    suspend fun clearCompleted(completedStatus: String = DownloadStatus.COMPLETED)
+}

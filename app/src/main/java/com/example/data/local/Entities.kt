@@ -1,0 +1,108 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+object TrackSourceType {
+    const val LOCAL_IMPORT = "LOCAL_IMPORT"
+    const val YT_DOWNLOAD = "YT_DOWNLOAD"
+}
+
+object DownloadStatus {
+    const val QUEUED = "QUEUED"
+    const val RESOLVING = "RESOLVING"
+    const val DOWNLOADING = "DOWNLOADING"
+    const val TAGGING = "TAGGING"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
+}
+
+@Entity(
+    tableName = "tracks",
+    indices = [Index(value = ["audioUri"], unique = true)]
+)
+data class TrackEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val genre: String = "",
+    val releaseYear: String = "",
+    val durationMs: Long = 0L,
+    val audioUri: String,
+    val coverArtPath: String? = null,
+    val sourceType: String = TrackSourceType.LOCAL_IMPORT,
+    val spotifyTrackId: String? = null,
+    val spotifyAlbumId: String? = null,
+    val spotifyArtistId: String? = null,
+    val isFavorite: Boolean = false,
+    val playCount: Int = 0,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastPlayedAt: Long? = null
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "playlist_tracks",
+    primaryKeys = ["playlistId", "trackId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = TrackEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["trackId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["playlistId"]),
+        Index(value = ["trackId"])
+    ]
+)
+data class PlaylistTrackCrossRef(
+    val playlistId: Long,
+    val trackId: Long,
+    val sortOrder: Int,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "download_tasks")
+data class DownloadTaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val sourceUrl: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val releaseYear: String = "",
+    val spotifyTrackId: String? = null,
+    val spotifyCoverUrl: String? = null,
+    val ytThumbnailUrl: String? = null,
+    val status: String = DownloadStatus.QUEUED,
+    val progressPercent: Int = 0,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val outputFilePath: String? = null,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class PlaylistSummary(
+    val playlist: PlaylistEntity,
+    val trackCount: Int,
+    val coverPaths: List<String>
+)
