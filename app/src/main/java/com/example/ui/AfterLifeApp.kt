@@ -544,7 +544,7 @@ fun AfterLifeApp(
     }
 
     matchingTrack?.let { track ->
-        MatchSpotifyCoverSheet(
+        MatchItunesCoverSheet(
             track = track,
             matchState = spotifyMatchResults,
             onSearch = viewModel::searchSpotifyMatches,
