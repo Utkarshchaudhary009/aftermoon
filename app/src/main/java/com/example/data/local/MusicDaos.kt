@@ -13,6 +13,12 @@ interface TrackDao {
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    suspend fun getAllTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT audioUri FROM tracks")
+    suspend fun getAllAudioUris(): List<String>
+
     @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
     suspend fun getTrackById(trackId: Long): TrackEntity?
 
@@ -66,6 +72,9 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
     fun observeAllPlaylists(): Flow<List<PlaylistEntity>>
 
+    @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity>
+
     @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
     fun observePlaylist(playlistId: Long): Flow<PlaylistEntity?>
 
@@ -78,6 +87,16 @@ interface PlaylistDao {
         """
     )
     fun observeTracksForPlaylist(playlistId: Long): Flow<List<TrackEntity>>
+
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_tracks pt ON t.id = pt.trackId
+        WHERE pt.playlistId = :playlistId
+        ORDER BY pt.sortOrder ASC
+        """
+    )
+    suspend fun getTracksForPlaylistOnce(playlistId: Long): List<TrackEntity>
 
     @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, sortOrder ASC")
     fun observeAllCrossRefs(): Flow<List<PlaylistTrackCrossRef>>

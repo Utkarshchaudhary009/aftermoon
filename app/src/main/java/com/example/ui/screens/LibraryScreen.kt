@@ -3,8 +3,6 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,11 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -42,8 +36,6 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +55,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -82,17 +78,17 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     filter: LibraryFilter,
     isImporting: Boolean,
+    isSignedIn: Boolean,
+    userDisplayName: String,
     activeDownloadCount: Int,
     failedDownloadCount: Int,
     playbackState: PlaybackUiState,
     onFilterChange: (LibraryFilter) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenDownloadsSheet: () -> Unit,
-    onOpenCloudSync: () -> Unit,
-    onImportFiles: (List<android.net.Uri>) -> Unit,
-    onImportFolder: (android.net.Uri?) -> Unit,
+    onOpenSettings: () -> Unit,
+    onTriggerDeviceScan: () -> Unit,
     onScanDeviceAudio: () -> Unit,
-    onAudioPermissionDenied: () -> Unit,
     onPlayTrackAt: (List<TrackEntity>, Int, Boolean?) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onPlayNext: (TrackEntity) -> Unit,
@@ -109,36 +105,12 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     var hasAutoScanned by rememberSaveable { mutableStateOf(false) }
-    var overflowMenuOpen by remember { mutableStateOf(false) }
 
-    val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-        onResult = { uris -> onImportFiles(uris) }
-    )
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-        onResult = { uri -> onImportFolder(uri) }
-    )
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { granted ->
-            if (granted) onScanDeviceAudio() else onAudioPermissionDenied()
-        }
-    )
-
-    val triggerDeviceScan: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_MEDIA_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                onScanDeviceAudio()
-            } else {
-                audioPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
-            }
+    val avatarInitial = remember(isSignedIn, userDisplayName) {
+        if (isSignedIn) {
+            userDisplayName.trim().firstOrNull()?.uppercaseChar()?.toString()
         } else {
-            folderPicker.launch(null)
+            null
         }
     }
 
@@ -234,60 +206,23 @@ fun LibraryScreen(
                     )
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { overflowMenuOpen = true },
-                        modifier = Modifier.testTag("topbar_more_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreVert,
-                            contentDescription = stringResource(R.string.cd_more_options),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = overflowMenuOpen,
-                        onDismissRequest = { overflowMenuOpen = false },
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_scan_device)) },
-                            leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
-                            onClick = {
-                                overflowMenuOpen = false
-                                triggerDeviceScan()
-                            },
-                            modifier = Modifier.testTag("menu_scan_device")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_import_files)) },
-                            leadingIcon = { Icon(Icons.Filled.AudioFile, contentDescription = null) },
-                            onClick = {
-                                overflowMenuOpen = false
-                                filePicker.launch(arrayOf("audio/*"))
-                            },
-                            modifier = Modifier.testTag("menu_import_files")
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_import_folder)) },
-                            leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
-                            onClick = {
-                                overflowMenuOpen = false
-                                folderPicker.launch(null)
-                            },
-                            modifier = Modifier.testTag("menu_import_folder")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Cloud Sync & Account") },
-                            leadingIcon = { Icon(Icons.Filled.CloudDone, contentDescription = null) },
-                            onClick = {
-                                overflowMenuOpen = false
-                                onOpenCloudSync()
-                            },
-                            modifier = Modifier.testTag("menu_cloud_sync")
-                        )
-                    }
+                val settingsCd = stringResource(R.string.cd_settings)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .semantics {
+                            contentDescription = settingsCd
+                            role = Role.Button
+                        }
+                        .clickable(onClick = onOpenSettings)
+                        .testTag("topbar_settings_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GradientAvatarCircle(
+                        size = 32.dp,
+                        initial = avatarInitial
+                    )
                 }
             }
         }
@@ -420,7 +355,7 @@ fun LibraryScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
-                        onClick = triggerDeviceScan,
+                        onClick = onTriggerDeviceScan,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -451,7 +386,7 @@ fun LibraryScreen(
                 Text(
                     text = when (filter) {
                         LibraryFilter.FAVORITES -> "No favorite songs yet.\nTap the heart icon on any track."
-                        LibraryFilter.LOCAL -> "No local audio files imported yet.\nUse the menu above to scan your phone."
+                        LibraryFilter.LOCAL -> "No local audio files imported yet.\nOpen Settings to scan your phone."
                         else -> "No songs found."
                     },
                     style = MaterialTheme.typography.bodyLarge,

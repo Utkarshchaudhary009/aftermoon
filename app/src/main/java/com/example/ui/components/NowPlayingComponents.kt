@@ -82,9 +82,9 @@ import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
 import com.example.ui.theme.AlabasterCanvas
+import com.example.ui.theme.CharcoalElevated
 import com.example.ui.theme.CharcoalInk
 import com.example.ui.theme.SlateMuted
-import com.example.ui.theme.WaveformInactive
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -114,7 +114,7 @@ fun MiniPlayerBar(
             .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
             .clickable(onClick = onExpand),
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        color = CharcoalInk,
+        color = CharcoalElevated,
         shadowElevation = 10.dp
     ) {
         Column(
@@ -225,7 +225,7 @@ fun AudioWaveformSeekBar(
 
     var latestDragProgress by remember { mutableFloatStateOf(progress) }
     val activeColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = WaveformInactive
+    val inactiveColor = MaterialTheme.colorScheme.outlineVariant
 
     Canvas(
         modifier = modifier

@@ -7,15 +7,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.AppThemeMode
+import com.example.data.local.PlaybackSettings
 import com.example.playback.PlaybackService
 import com.example.ui.PulseDeckApp
-import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.authStateFlow
 import com.example.ui.theme.PulseDeckTheme
 import com.example.ui.viewmodel.PulseDeckViewModel
@@ -37,35 +44,76 @@ class MainActivity : ComponentActivity() {
         val appContainer = (application as PulseDeckApplication).container
 
         setContent {
-            PulseDeckTheme {
+            val appSettings by appContainer.playbackPreferences.settingsFlow
+                .collectAsStateWithLifecycle(initialValue = PlaybackSettings())
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (appSettings.themeMode) {
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+                AppThemeMode.SYSTEM -> systemDark
+            }
+
+            LaunchedEffect(isDarkTheme) {
+                val barStyle = if (isDarkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+
+            PulseDeckTheme(themeMode = appSettings.themeMode) {
                 val auth = Firebase.auth
+                val scope = rememberCoroutineScope()
+                val credentialManager = remember { CredentialManager.create(this@MainActivity) }
                 val currentUser by auth.authStateFlow()
                     .collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
-                val user = currentUser
-                if (user == null) {
-                    AuthScreen(onAuthSuccess = { /* AuthStateListener updates automatically */ })
-                } else {
-                    val uid = user.uid
-                    key(uid) {
-                        val vm: PulseDeckViewModel = viewModel(
-                            key = uid,
-                            factory = PulseDeckViewModel.factory(
-                                container = appContainer,
-                                currentUserId = uid,
-                                currentUserDisplayName = user.displayName ?: "Listener"
-                            )
-                        )
-                        PulseDeckApp(
-                            viewModel = vm,
-                            userDisplayName = user.displayName ?: "Listener",
-                            userEmail = user.email,
-                            openNowPlayingOnLaunch = openNowPlayingRequested
+                // Non-blocking silent check for returning Google users — never blocks local SQLite playback
+                LaunchedEffect(Unit) {
+                    if (auth.currentUser == null) {
+                        attemptAutoSignIn(
+                            context = this@MainActivity,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = { /* AuthStateListener updates automatically */ },
+                            onUnauthenticated = { /* Stay in fast local Room SQLite mode */ },
+                            scope = scope
                         )
                     }
                 }
+
+                // Key by signed-in UID (or "local_guest") so signing in/out cleanly scopes Firestore listeners
+                val sessionKey = currentUser?.uid ?: "local_guest"
+                key(sessionKey) {
+                    val vm: PulseDeckViewModel = viewModel(
+                        key = sessionKey,
+                        factory = PulseDeckViewModel.factory(
+                            container = appContainer,
+                            currentUserId = currentUser?.uid,
+                            currentUserDisplayName = currentUser?.displayName ?: "Listener"
+                        )
+                    )
+                    PulseDeckApp(
+                        viewModel = vm,
+                        isSignedIn = currentUser != null,
+                        userDisplayName = currentUser?.displayName ?: "Local Mode",
+                        userEmail = currentUser?.email,
+                        openNowPlayingOnLaunch = openNowPlayingRequested
+                    )
+                }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as? PulseDeckApplication)
+            ?.container
+            ?.localMediaWatcher
+            ?.ensureWatching(runCatchUpScan = true)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -67,6 +67,13 @@ class MusicRepository(
     fun observePlaylistTracks(playlistId: Long): Flow<List<TrackEntity>> =
         playlistDao.observeTracksForPlaylist(playlistId)
 
+    suspend fun getAllTracksOnce(): List<TrackEntity> = trackDao.getAllTracksOnce()
+
+    suspend fun getAllPlaylistsOnce(): List<PlaylistEntity> = playlistDao.getAllPlaylistsOnce()
+
+    suspend fun getTracksForPlaylistOnce(playlistId: Long): List<TrackEntity> =
+        playlistDao.getTracksForPlaylistOnce(playlistId)
+
     suspend fun getTrackById(trackId: Long): TrackEntity? = trackDao.getTrackById(trackId)
 
     suspend fun importLocalAudioUris(uris: List<Uri>): ImportResult = withContext(Dispatchers.IO) {
@@ -134,10 +141,14 @@ class MusicRepository(
      * Automatically scans all MP3 and audio files indexed across device storage via
      * Android MediaStore.Audio.Media — no manual folder selection required.
      */
-    suspend fun scanDeviceMediaStoreAudio(): ImportResult = withContext(Dispatchers.IO) {
+    suspend fun scanDeviceMediaStoreAudio(
+        addedAfterEpochSeconds: Long? = null
+    ): ImportResult = withContext(Dispatchers.IO) {
         var imported = 0
         var skipped = 0
         var failed = 0
+
+        val existingUris = trackDao.getAllAudioUris().toHashSet()
 
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -150,8 +161,15 @@ class MusicRepository(
             MediaStore.Audio.Media.DISPLAY_NAME
         )
 
-        val selection = "${MediaStore.Audio.Media.DURATION} >= ?"
-        val selectionArgs = arrayOf("5000")
+        val selection: String
+        val selectionArgs: Array<String>
+        if (addedAfterEpochSeconds != null && addedAfterEpochSeconds > 0L) {
+            selection = "${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.DATE_ADDED} >= ?"
+            selectionArgs = arrayOf("5000", addedAfterEpochSeconds.toString())
+        } else {
+            selection = "${MediaStore.Audio.Media.DURATION} >= ?"
+            selectionArgs = arrayOf("5000")
+        }
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         val cursor = try {
@@ -184,10 +202,11 @@ class MusicRepository(
                         mediaId
                     )
                     val uriString = contentUri.toString()
-                    if (trackDao.getTrackByUri(uriString) != null) {
+                    if (uriString in existingUris) {
                         skipped++
                         continue
                     }
+                    existingUris.add(uriString)
 
                     val displayName = if (displayNameCol >= 0) c.getString(displayNameCol).orEmpty() else ""
                     val msTitle = if (titleCol >= 0) c.getString(titleCol).orEmpty().trim() else ""

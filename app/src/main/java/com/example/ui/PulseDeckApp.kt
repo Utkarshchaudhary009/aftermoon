@@ -8,7 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -40,7 +42,6 @@ import com.example.data.local.DownloadStatus
 import com.example.data.local.TrackEntity
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AddTrackToPlaylistSheet
-import com.example.ui.components.CloudSyncSheet
 import com.example.ui.components.DownloadsModalSheet
 import com.example.ui.components.EditTrackMetadataDialog
 import com.example.ui.components.FullScreenNowPlayingSheet
@@ -48,12 +49,14 @@ import com.example.ui.components.MatchSpotifyCoverSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlaylistDetailScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UnifiedSearchOverlay
 import com.example.ui.viewmodel.PulseDeckViewModel
 
 @Composable
 fun PulseDeckApp(
     viewModel: PulseDeckViewModel,
+    isSignedIn: Boolean,
     userDisplayName: String,
     userEmail: String?,
     openNowPlayingOnLaunch: Boolean = false
@@ -82,6 +85,7 @@ fun PulseDeckApp(
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
 
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
 
     val matchingTrack by viewModel.matchingTrack.collectAsStateWithLifecycle()
     val spotifyMatchResults by viewModel.spotifyMatchResults.collectAsStateWithLifecycle()
@@ -91,10 +95,40 @@ fun PulseDeckApp(
 
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var isDownloadsSheetOpen by rememberSaveable { mutableStateOf(false) }
-    var isCloudSyncSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(openNowPlayingOnLaunch) }
     var trackForPlaylistSheet by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForEditDialog by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris -> viewModel.importLocalFiles(uris) }
+    )
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+        onResult = { uri -> viewModel.importLocalFolder(uri) }
+    )
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted ->
+            if (granted) viewModel.scanDeviceAudio() else viewModel.notifyAudioPermissionDenied()
+        }
+    )
+    val triggerDeviceScan: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                viewModel.scanDeviceAudio()
+            } else {
+                audioPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+            }
+        } else {
+            folderPicker.launch(null)
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -195,17 +229,17 @@ fun PulseDeckApp(
                         playlists = playlists,
                         filter = libraryFilter,
                         isImporting = isImporting,
+                        isSignedIn = isSignedIn,
+                        userDisplayName = userDisplayName,
                         activeDownloadCount = activeDownloadCount,
                         failedDownloadCount = failedDownloadCount,
                         playbackState = playbackState,
                         onFilterChange = viewModel::setLibraryFilter,
                         onOpenSearch = { isSearchOpen = true },
                         onOpenDownloadsSheet = { isDownloadsSheetOpen = true },
-                        onOpenCloudSync = { isCloudSyncSheetOpen = true },
-                        onImportFiles = viewModel::importLocalFiles,
-                        onImportFolder = viewModel::importLocalFolder,
+                        onOpenSettings = { isSettingsOpen = true },
+                        onTriggerDeviceScan = triggerDeviceScan,
                         onScanDeviceAudio = viewModel::scanDeviceAudio,
-                        onAudioPermissionDenied = viewModel::notifyAudioPermissionDenied,
                         onPlayTrackAt = { list, idx, shuffle ->
                             ensureNotificationPermission()
                             viewModel.playbackController.playTracks(list, idx, shuffle)
@@ -295,6 +329,54 @@ fun PulseDeckApp(
         }
 
         AnimatedVisibility(
+            visible = isSettingsOpen,
+            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut()
+        ) {
+            SettingsScreen(
+                isSignedIn = isSignedIn,
+                userDisplayName = userDisplayName,
+                userEmail = userEmail,
+                profileState = cloudProfileState,
+                cloudPlaylistsState = cloudPlaylistsState,
+                cloudTracksState = cloudTracksState,
+                localTracks = allTracks,
+                localPlaylistCount = playlists.size,
+                isSyncing = isCloudSyncing,
+                themeMode = appSettings.themeMode,
+                sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
+                gaplessPlayback = playbackState.gaplessPlayback,
+                crossfadeSeconds = playbackState.crossfadeSeconds,
+                onBack = { isSettingsOpen = false },
+                onSyncNow = viewModel::syncLibraryToCloud,
+                onRestoreCloudTrack = { cloudTrack ->
+                    viewModel.restoreCloudTrack(cloudTrack)
+                    isSettingsOpen = false
+                    isDownloadsSheetOpen = true
+                },
+                onSignOut = {
+                    signOutUser(credentialManager = credentialManager, scope = scope)
+                },
+                onThemeModeChange = viewModel::setThemeMode,
+                onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
+                onGaplessPlaybackChange = viewModel::setGaplessPlayback,
+                onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
+                onScanDeviceAudio = {
+                    isSettingsOpen = false
+                    triggerDeviceScan()
+                },
+                onImportFiles = {
+                    isSettingsOpen = false
+                    filePicker.launch(arrayOf("audio/*"))
+                },
+                onImportFolder = {
+                    isSettingsOpen = false
+                    folderPicker.launch(null)
+                }
+            )
+        }
+
+        AnimatedVisibility(
             visible = nowPlayingExpanded && playbackState.currentTrack != null,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it })
@@ -331,29 +413,6 @@ fun PulseDeckApp(
             onRetry = viewModel::retryDownload,
             onDelete = viewModel::deleteDownloadTask,
             onClearCompleted = viewModel::clearCompletedDownloads
-        )
-    }
-
-    if (isCloudSyncSheetOpen) {
-        CloudSyncSheet(
-            userDisplayName = userDisplayName,
-            userEmail = userEmail,
-            profileState = cloudProfileState,
-            cloudPlaylistsState = cloudPlaylistsState,
-            cloudTracksState = cloudTracksState,
-            localTracks = allTracks,
-            isSyncing = isCloudSyncing,
-            onSyncNow = viewModel::syncLibraryToCloud,
-            onRestoreCloudTrack = { cloudTrack ->
-                viewModel.restoreCloudTrack(cloudTrack)
-                isCloudSyncSheetOpen = false
-                isDownloadsSheetOpen = true
-            },
-            onSignOut = {
-                isCloudSyncSheetOpen = false
-                signOutUser(credentialManager = credentialManager, scope = scope)
-            },
-            onDismiss = { isCloudSyncSheetOpen = false }
         )
     }
 

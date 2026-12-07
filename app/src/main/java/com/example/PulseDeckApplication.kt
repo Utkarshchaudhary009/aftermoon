@@ -7,6 +7,8 @@ import com.example.data.local.PlaybackPreferences
 import com.example.data.local.PulseDeckDatabase
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.example.data.spotify.SpotifyRepository
+import com.example.data.sync.LocalMediaWatcher
+import com.example.data.sync.LocalSyncService
 import com.example.data.youtube.YouTubeExtractorRepository
 import com.example.playback.PlaybackController
 import com.squareup.moshi.Moshi
@@ -54,6 +56,8 @@ class AppContainer(application: Application) {
         repository = musicRepository,
         preferences = playbackPreferences
     )
+    val localSyncService: LocalSyncService = LocalSyncService(context)
+    val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
 }
 
 class PulseDeckApplication : Application() {
@@ -63,5 +67,7 @@ class PulseDeckApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.localSyncService.start()
+        container.localMediaWatcher.ensureWatching(runCatchUpScan = false)
     }
 }

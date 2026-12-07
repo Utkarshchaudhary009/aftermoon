@@ -43,6 +43,8 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val playbackSpeed: Float = 1.0f,
+    val gaplessPlayback: Boolean = true,
+    val crossfadeSeconds: Int = 0,
     val sleepTimerRemainingMs: Long? = null,
     val accentColorArgb: Int = DEFAULT_ACCENT_ARGB,
     val errorMessage: String? = null
@@ -62,6 +64,9 @@ class PlaybackController(
     private var mediaController: MediaController? = null
     private var positionTickerJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var crossfadeFadeInJob: Job? = null
+    private var interTrackGapJob: Job? = null
+    private var crossfadeTriggeredIndex: Int = -1
 
     private val queueTracks = mutableListOf<TrackEntity>()
 
@@ -94,6 +99,26 @@ class PlaybackController(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            crossfadeTriggeredIndex = -1
+            val controller = mediaController
+            val state = _uiState.value
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                state.crossfadeSeconds == 0 &&
+                !state.gaplessPlayback &&
+                controller != null &&
+                controller.isPlaying
+            ) {
+                interTrackGapJob?.cancel()
+                interTrackGapJob = scope.launch {
+                    controller.pause()
+                    delay(550L)
+                    if (isActive && mediaController === controller) {
+                        controller.play()
+                    }
+                }
+            } else if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                resetAudioTransitionState(controller)
+            }
             syncCurrentTrackFromPlayer(recordPlay = true)
         }
 
@@ -142,6 +167,8 @@ class PlaybackController(
                     shuffleEnabled = controller.shuffleModeEnabled,
                     repeatMode = controller.repeatMode.toRepeatModeState(),
                     playbackSpeed = savedSettings.playbackSpeed,
+                    gaplessPlayback = savedSettings.gaplessPlayback,
+                    crossfadeSeconds = savedSettings.crossfadeSeconds,
                     isPlaying = controller.isPlaying
                 )
             }
@@ -178,6 +205,7 @@ class PlaybackController(
                 preferences.setShuffleEnabled(shuffle)
             }
 
+            resetAudioTransitionState(controller)
             controller.setMediaItems(mediaItems, safeIndex, 0L)
             controller.prepare()
             controller.play()
@@ -216,6 +244,7 @@ class PlaybackController(
     fun skipToNext() {
         scope.launch {
             val controller = connectToService() ?: return@launch
+            resetAudioTransitionState(controller)
             if (controller.hasNextMediaItem()) {
                 controller.seekToNextMediaItem()
                 controller.play()
@@ -229,6 +258,7 @@ class PlaybackController(
     fun skipToPrevious() {
         scope.launch {
             val controller = connectToService() ?: return@launch
+            resetAudioTransitionState(controller)
             if (controller.currentPosition > 3500L) {
                 controller.seekTo(0L)
             } else if (controller.hasPreviousMediaItem()) {
@@ -243,6 +273,7 @@ class PlaybackController(
     fun seekTo(positionMs: Long) {
         scope.launch {
             val controller = connectToService() ?: return@launch
+            resetAudioTransitionState(controller)
             val target = positionMs.coerceAtLeast(0L)
             controller.seekTo(target)
             _uiState.update { it.copy(positionMs = target) }
@@ -276,6 +307,24 @@ class PlaybackController(
             controller.setPlaybackSpeed(clamped)
             preferences.setPlaybackSpeed(clamped)
             _uiState.update { it.copy(playbackSpeed = clamped) }
+        }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        scope.launch {
+            preferences.setGaplessPlayback(enabled)
+            _uiState.update { it.copy(gaplessPlayback = enabled) }
+        }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        scope.launch {
+            val clamped = seconds.coerceIn(0, 12)
+            preferences.setCrossfadeSeconds(clamped)
+            _uiState.update { it.copy(crossfadeSeconds = clamped) }
+            if (clamped == 0) {
+                resetAudioTransitionState(mediaController)
+            }
         }
     }
 
@@ -411,15 +460,66 @@ class PlaybackController(
         positionTickerJob = scope.launch {
             while (isActive) {
                 val controller = mediaController
+                val crossfadeSec = _uiState.value.crossfadeSeconds
                 if (controller != null && controller.isPlaying) {
                     val pos = controller.currentPosition.coerceAtLeast(0L)
                     val dur = controller.duration.takeIf { it > 0L }
                         ?: _uiState.value.currentTrack?.durationMs ?: 0L
                     _uiState.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    val crossfadeMs = crossfadeSec * 1000L
+                    if (crossfadeMs > 0L &&
+                        dur > crossfadeMs * 2L &&
+                        controller.hasNextMediaItem() &&
+                        controller.repeatMode != Player.REPEAT_MODE_ONE
+                    ) {
+                        val remainingMs = dur - pos
+                        if (remainingMs in 1L..crossfadeMs) {
+                            val volumeLevel = (remainingMs.toFloat() / crossfadeMs.toFloat()).coerceIn(0.08f, 1f)
+                            controller.volume = volumeLevel
+                            val currentIdx = controller.currentMediaItemIndex
+                            if (remainingMs <= 260L && crossfadeTriggeredIndex != currentIdx) {
+                                crossfadeTriggeredIndex = currentIdx
+                                controller.seekToNextMediaItem()
+                                controller.play()
+                                startCrossfadeFadeIn(controller, (crossfadeMs / 2L).coerceIn(600L, 2400L))
+                            }
+                        } else if (crossfadeFadeInJob?.isActive != true && controller.volume < 0.99f) {
+                            controller.volume = 1f
+                        }
+                    } else if (crossfadeFadeInJob?.isActive != true && controller.volume < 0.99f) {
+                        controller.volume = 1f
+                    }
                 }
-                delay(400L)
+                delay(if (crossfadeSec > 0) 120L else 350L)
             }
         }
+    }
+
+    private fun startCrossfadeFadeIn(controller: MediaController, fadeDurationMs: Long) {
+        crossfadeFadeInJob?.cancel()
+        crossfadeFadeInJob = scope.launch {
+            val steps = 16
+            val stepDelay = (fadeDurationMs / steps).coerceAtLeast(40L)
+            for (step in 1..steps) {
+                if (!isActive || mediaController !== controller) break
+                val fraction = 0.12f + 0.88f * (step.toFloat() / steps.toFloat())
+                controller.volume = fraction.coerceIn(0.12f, 1f)
+                delay(stepDelay)
+            }
+            if (isActive && mediaController === controller) {
+                controller.volume = 1f
+            }
+        }
+    }
+
+    private fun resetAudioTransitionState(controller: MediaController?) {
+        crossfadeFadeInJob?.cancel()
+        crossfadeFadeInJob = null
+        interTrackGapJob?.cancel()
+        interTrackGapJob = null
+        crossfadeTriggeredIndex = -1
+        controller?.volume = 1f
     }
 
     private fun stopPositionTicker() {

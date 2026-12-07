@@ -1,11 +1,14 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AppThemeMode
 
 private val AfterLifeLightColorScheme = lightColorScheme(
     primary = CharcoalInk,
@@ -37,6 +40,36 @@ private val AfterLifeLightColorScheme = lightColorScheme(
     onErrorContainer = MinimalCoralError
 )
 
+private val AfterLifeDarkColorScheme = darkColorScheme(
+    primary = AlabasterInk,
+    onPrimary = ObsidianCanvas,
+    primaryContainer = ObsidianSurfaceContainer,
+    onPrimaryContainer = AlabasterInk,
+    secondary = AlabasterInkMuted,
+    onSecondary = ObsidianCanvas,
+    secondaryContainer = ObsidianSurfaceHigh,
+    onSecondaryContainer = AlabasterInk,
+    tertiary = ObsidianSlateSecondary,
+    onTertiary = ObsidianCanvas,
+    background = ObsidianCanvas,
+    onBackground = AlabasterInk,
+    surface = ObsidianSurface,
+    onSurface = AlabasterInk,
+    surfaceVariant = ObsidianSurfaceContainer,
+    onSurfaceVariant = ObsidianSlateSecondary,
+    surfaceContainerLowest = ObsidianCanvas,
+    surfaceContainerLow = ObsidianSurfaceLow,
+    surfaceContainer = ObsidianSurfaceContainer,
+    surfaceContainerHigh = ObsidianSurfaceHigh,
+    surfaceContainerHighest = ObsidianSurfaceHighest,
+    outline = ObsidianOutlineStrong,
+    outlineVariant = ObsidianOutline,
+    error = DarkCoralError,
+    onError = ObsidianCanvas,
+    errorContainer = DarkCoralContainer,
+    onErrorContainer = DarkCoralError
+)
+
 val PulseDeckShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
@@ -47,10 +80,16 @@ val PulseDeckShapes = Shapes(
 
 @Composable
 fun PulseDeckTheme(
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
+    val isDark = when (themeMode) {
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
     MaterialTheme(
-        colorScheme = AfterLifeLightColorScheme,
+        colorScheme = if (isDark) AfterLifeDarkColorScheme else AfterLifeLightColorScheme,
         typography = PulseDeckTypography,
         shapes = PulseDeckShapes,
         content = content

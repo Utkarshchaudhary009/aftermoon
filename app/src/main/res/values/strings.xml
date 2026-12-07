@@ -44,4 +44,18 @@
     <string name="cd_album_art">Album cover art</string>
     <string name="cd_close">Close</string>
     <string name="cd_more_options">More options</string>
+    <string name="cd_settings">Open Settings</string>
+    <string name="cd_back">Navigate back</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_playback">Playback</string>
+    <string name="settings_sleep_timer">Sleep Timer</string>
+    <string name="settings_gapless">Gapless Playback</string>
+    <string name="settings_gapless_subtitle">Eliminate silence between consecutive tracks</string>
+    <string name="settings_crossfade">Crossfade</string>
+    <string name="settings_crossfade_subtitle">Smoothly fade between songs</string>
+    <string name="settings_local_music">Local Music</string>
 </resources>

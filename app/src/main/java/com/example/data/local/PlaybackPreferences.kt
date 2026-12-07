@@ -32,12 +32,25 @@ enum class RepeatModeState(val value: Int) {
     }
 }
 
+enum class AppThemeMode(val value: Int) {
+    LIGHT(0),
+    DARK(1),
+    SYSTEM(2);
+
+    companion object {
+        fun fromInt(value: Int): AppThemeMode = entries.firstOrNull { it.value == value } ?: LIGHT
+    }
+}
+
 data class PlaybackSettings(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
     val playbackSpeed: Float = 1.0f,
     val lastTrackId: Long = -1L,
-    val lastPositionMs: Long = 0L
+    val lastPositionMs: Long = 0L,
+    val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val gaplessPlayback: Boolean = true,
+    val crossfadeSeconds: Int = 0
 )
 
 class PlaybackPreferences(private val context: Context) {
@@ -48,6 +61,9 @@ class PlaybackPreferences(private val context: Context) {
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val LAST_TRACK_ID = longPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        val THEME_MODE = intPreferencesKey("theme_mode")
+        val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
+        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -56,7 +72,10 @@ class PlaybackPreferences(private val context: Context) {
             repeatMode = RepeatModeState.fromInt(prefs[Keys.REPEAT_MODE] ?: 0),
             playbackSpeed = prefs[Keys.PLAYBACK_SPEED] ?: 1.0f,
             lastTrackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
-            lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L
+            lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
+            themeMode = AppThemeMode.fromInt(prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.value),
+            gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
+            crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12)
         )
     }
 
@@ -77,5 +96,17 @@ class PlaybackPreferences(private val context: Context) {
             it[Keys.LAST_TRACK_ID] = trackId
             it[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
         }
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.playbackDataStore.edit { it[Keys.THEME_MODE] = mode.value }
+    }
+
+    suspend fun setGaplessPlayback(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.GAPLESS_PLAYBACK] = enabled }
+    }
+
+    suspend fun setCrossfadeSeconds(seconds: Int) {
+        context.playbackDataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
     }
 }

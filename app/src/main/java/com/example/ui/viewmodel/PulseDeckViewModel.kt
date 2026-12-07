@@ -9,7 +9,9 @@ import com.example.AppContainer
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudUserProfile
+import com.example.data.local.AppThemeMode
 import com.example.data.local.DownloadTaskEntity
+import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
@@ -51,7 +53,7 @@ sealed interface UiLoadState<out T> {
 @OptIn(ExperimentalCoroutinesApi::class)
 class PulseDeckViewModel(
     private val container: AppContainer,
-    private val currentUserId: String,
+    private val currentUserId: String?,
     private val currentUserDisplayName: String
 ) : ViewModel() {
 
@@ -59,10 +61,17 @@ class PulseDeckViewModel(
     private val spotifyRepository = container.spotifyRepository
     private val downloadManager = container.downloadManager
     private val cloudSyncRepository = container.cloudSyncRepository
+    private val localSyncService = container.localSyncService
+    private val localMediaWatcher = container.localMediaWatcher
+    private val playbackPreferences = container.playbackPreferences
     val playbackController = container.playbackController
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.uiState
 
+    val appSettings: StateFlow<PlaybackSettings> = playbackPreferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PlaybackSettings())
+
+    // Fast, offline-first local SQLite (Room) streams — always active with or without login
     val allTracks: StateFlow<List<TrackEntity>> = musicRepository.allTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -72,52 +81,65 @@ class PulseDeckViewModel(
     val downloadTasks: StateFlow<List<DownloadTaskEntity>> = musicRepository.allDownloadTasks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    // --- Real-Time Firestore Cloud Sync Streams (Two-Tier Flow Error Unwrapping) ---
+    // --- Real-Time Firestore Cloud Sync Streams (Strictly Gated: Never queried when signed out) ---
 
     val cloudProfileState: StateFlow<UiLoadState<CloudUserProfile?>> =
-        cloudSyncRepository.observeUserProfile(currentUserId)
-            .map<CloudUserProfile?, UiLoadState<CloudUserProfile?>> { UiLoadState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cloud profile", rootError)
-                emit(UiLoadState.Error(rootError.message ?: "Failed to sync profile"))
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        if (currentUserId.isNullOrBlank()) {
+            MutableStateFlow(UiLoadState.Idle)
+        } else {
+            cloudSyncRepository.observeUserProfile(currentUserId)
+                .map<CloudUserProfile?, UiLoadState<CloudUserProfile?>> { UiLoadState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud profile", rootError)
+                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync profile"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        }
 
     val cloudPlaylistsState: StateFlow<UiLoadState<List<CloudPlaylist>>> =
-        cloudSyncRepository.observeCloudPlaylists(currentUserId)
-            .map<List<CloudPlaylist>, UiLoadState<List<CloudPlaylist>>> { UiLoadState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cloud playlists", rootError)
-                emit(UiLoadState.Error(rootError.message ?: "Failed to sync playlists"))
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        if (currentUserId.isNullOrBlank()) {
+            MutableStateFlow(UiLoadState.Idle)
+        } else {
+            cloudSyncRepository.observeCloudPlaylists(currentUserId)
+                .map<List<CloudPlaylist>, UiLoadState<List<CloudPlaylist>>> { UiLoadState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud playlists", rootError)
+                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync playlists"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        }
 
     val cloudTracksState: StateFlow<UiLoadState<List<CloudSavedTrack>>> =
-        cloudSyncRepository.observeCloudSavedTracks(currentUserId)
-            .map<List<CloudSavedTrack>, UiLoadState<List<CloudSavedTrack>>> { UiLoadState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cloud saved tracks", rootError)
-                emit(UiLoadState.Error(rootError.message ?: "Failed to sync saved tracks"))
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        if (currentUserId.isNullOrBlank()) {
+            MutableStateFlow(UiLoadState.Idle)
+        } else {
+            cloudSyncRepository.observeCloudSavedTracks(currentUserId)
+                .map<List<CloudSavedTrack>, UiLoadState<List<CloudSavedTrack>>> { UiLoadState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud saved tracks", rootError)
+                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync saved tracks"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+        }
 
-    private val _isCloudSyncing = MutableStateFlow(false)
-    val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
+    val isCloudSyncing: StateFlow<Boolean> = localSyncService.syncStatus
+        .map { it.isSyncing }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     private val _libraryFilter = MutableStateFlow(LibraryFilter.ALL)
     val libraryFilter: StateFlow<LibraryFilter> = _libraryFilter.asStateFlow()
@@ -150,7 +172,7 @@ class PulseDeckViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    // Unified Search (local library + Apple iTunes online catalog together)
+    // Unified Search (local SQLite library + Apple iTunes online catalog together)
     private val _unifiedSearchQuery = MutableStateFlow("")
     val unifiedSearchQuery: StateFlow<String> = _unifiedSearchQuery.asStateFlow()
 
@@ -189,9 +211,11 @@ class PulseDeckViewModel(
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     init {
-        if (currentUserId.isNotBlank()) {
-            viewModelScope.launch {
-                cloudSyncRepository.ensureUserProfile(currentUserId, currentUserDisplayName)
+        viewModelScope.launch {
+            localMediaWatcher.newlyDetectedTracks.collect { count ->
+                if (count > 0) {
+                    showSnackbar("Detected $count new song(s) added on your phone")
+                }
             }
         }
     }
@@ -204,66 +228,35 @@ class PulseDeckViewModel(
         _snackbarMessage.value = message
     }
 
-    // --- Cloud Sync Actions ---
+    // --- App & Playback Settings ---
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            playbackPreferences.setThemeMode(mode)
+        }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        playbackController.setGaplessPlayback(enabled)
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        playbackController.setCrossfadeSeconds(seconds)
+    }
+
+    // --- Cloud Sync Actions (Managed by LocalSyncService + WorkManager) ---
 
     fun recordTrackPlay() {
+        val uid = currentUserId ?: return
         viewModelScope.launch {
-            cloudSyncRepository.incrementTotalPlays(currentUserId)
+            cloudSyncRepository.incrementTotalPlays(uid)
         }
     }
 
     fun syncLibraryToCloud() {
-        if (_isCloudSyncing.value) return
-        viewModelScope.launch {
-            _isCloudSyncing.value = true
-            var syncedCount = 0
-            var failedCount = 0
-
-            val playlistsSnapshot = playlistSummaries.value
-            for (summary in playlistsSnapshot) {
-                val tracksInPlaylist = runCatching {
-                    musicRepository.observePlaylistTracks(summary.playlist.id).first()
-                }.getOrDefault(emptyList())
-                val keys = tracksInPlaylist.map {
-                    "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
-                }
-                val res = cloudSyncRepository.upsertCloudPlaylist(
-                    userId = currentUserId,
-                    playlistDocId = "pl_${summary.playlist.id}",
-                    name = summary.playlist.name,
-                    description = summary.playlist.description,
-                    trackKeys = keys
-                )
-                if (res.isSuccess) syncedCount++ else failedCount++
-            }
-
-            val tracksToBackup = allTracks.value.filter {
-                it.isFavorite || it.sourceType == TrackSourceType.YT_DOWNLOAD || !it.spotifyTrackId.isNullOrBlank()
-            }
-            for (track in tracksToBackup) {
-                val res = cloudSyncRepository.upsertCloudSavedTrack(
-                    userId = currentUserId,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    releaseYear = track.releaseYear,
-                    durationMs = track.durationMs,
-                    coverUrl = null,
-                    itunesTrackId = track.spotifyTrackId,
-                    favorite = track.isFavorite
-                )
-                if (res.isSuccess) syncedCount++ else failedCount++
-            }
-
-            _isCloudSyncing.value = false
-            showSnackbar(
-                if (failedCount == 0) {
-                    "Backed up $syncedCount item(s) to Firebase Cloud"
-                } else {
-                    "Synced $syncedCount item(s) ($failedCount failed)"
-                }
-            )
-        }
+        if (currentUserId.isNullOrBlank()) return
+        localSyncService.triggerManualSync()
+        showSnackbar("Background sync started to Firebase Cloud")
     }
 
     fun restoreCloudTrack(cloudTrack: CloudSavedTrack) {
@@ -285,7 +278,7 @@ class PulseDeckViewModel(
         showSnackbar("Restoring \"${cloudTrack.title}\" to your phone")
     }
 
-    // --- Library & Filter Actions ---
+    // --- Library & Filter Actions (Local SQLite First) ---
 
     fun setLibraryFilter(filter: LibraryFilter) {
         _libraryFilter.value = filter
@@ -333,6 +326,8 @@ class PulseDeckViewModel(
     }
 
     fun scanDeviceAudio() {
+        // Ensure both live ContentObserver and background WorkManager MediaStore watcher are armed
+        localMediaWatcher.ensureWatching(runCatchUpScan = false)
         viewModelScope.launch {
             _isImporting.value = true
             val result = musicRepository.scanDeviceMediaStoreAudio()
@@ -358,8 +353,9 @@ class PulseDeckViewModel(
             musicRepository.toggleFavorite(track)
             val newFavorite = !track.isFavorite
             playbackController.onTrackUpdated(track.copy(isFavorite = newFavorite))
+            val uid = currentUserId ?: return@launch
             cloudSyncRepository.upsertCloudSavedTrack(
-                userId = currentUserId,
+                userId = uid,
                 title = track.title,
                 artist = track.artist,
                 album = track.album,
@@ -402,7 +398,7 @@ class PulseDeckViewModel(
         }
     }
 
-    // --- Playlist Actions (Auto-Synced to Firestore) ---
+    // --- Playlist Actions (Local SQLite First + Auto-Sync When Signed In) ---
 
     fun openPlaylist(playlistId: Long?) {
         _selectedPlaylistId.value = playlistId
@@ -412,13 +408,15 @@ class PulseDeckViewModel(
         if (name.isBlank()) return
         viewModelScope.launch {
             val newId = musicRepository.createPlaylist(name, description)
-            cloudSyncRepository.upsertCloudPlaylist(
-                userId = currentUserId,
-                playlistDocId = "pl_$newId",
-                name = name,
-                description = description,
-                trackKeys = emptyList()
-            )
+            currentUserId?.let { uid ->
+                cloudSyncRepository.upsertCloudPlaylist(
+                    userId = uid,
+                    playlistDocId = "pl_$newId",
+                    name = name,
+                    description = description,
+                    trackKeys = emptyList()
+                )
+            }
             showSnackbar("Created playlist \"${name.trim()}\"")
         }
     }
@@ -428,13 +426,15 @@ class PulseDeckViewModel(
         viewModelScope.launch {
             val playlistId = musicRepository.createPlaylist(name, "")
             musicRepository.addTrackToPlaylist(playlistId, track.id)
-            cloudSyncRepository.upsertCloudPlaylist(
-                userId = currentUserId,
-                playlistDocId = "pl_$playlistId",
-                name = name,
-                description = null,
-                trackKeys = listOf("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}")
-            )
+            currentUserId?.let { uid ->
+                cloudSyncRepository.upsertCloudPlaylist(
+                    userId = uid,
+                    playlistDocId = "pl_$playlistId",
+                    name = name,
+                    description = null,
+                    trackKeys = listOf("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}")
+                )
+            }
             showSnackbar("Added \"${track.title}\" to \"${name.trim()}\"")
         }
     }
@@ -443,7 +443,7 @@ class PulseDeckViewModel(
         if (name.isBlank()) return
         viewModelScope.launch {
             musicRepository.renamePlaylist(playlistId, name, description)
-            syncSinglePlaylistToCloud(playlistId, name, description)
+            syncSinglePlaylistToCloudIfSignedIn(playlistId, name, description)
             showSnackbar("Updated playlist \"${name.trim()}\"")
         }
     }
@@ -454,7 +454,9 @@ class PulseDeckViewModel(
                 _selectedPlaylistId.value = null
             }
             musicRepository.deletePlaylist(playlist.id)
-            cloudSyncRepository.deleteCloudPlaylist(currentUserId, "pl_${playlist.id}")
+            currentUserId?.let { uid ->
+                cloudSyncRepository.deleteCloudPlaylist(uid, "pl_${playlist.id}")
+            }
             showSnackbar("Deleted playlist \"${playlist.name}\"")
         }
     }
@@ -462,7 +464,7 @@ class PulseDeckViewModel(
     fun addTrackToPlaylist(playlistId: Long, playlistName: String, track: TrackEntity) {
         viewModelScope.launch {
             musicRepository.addTrackToPlaylist(playlistId, track.id)
-            syncSinglePlaylistToCloud(playlistId, playlistName, null)
+            syncSinglePlaylistToCloudIfSignedIn(playlistId, playlistName, null)
             showSnackbar("Added \"${track.title}\" to $playlistName")
         }
     }
@@ -472,7 +474,7 @@ class PulseDeckViewModel(
             musicRepository.removeTrackFromPlaylist(playlistId, track.id)
             val pl = musicRepository.observePlaylist(playlistId).first()
             if (pl != null) {
-                syncSinglePlaylistToCloud(playlistId, pl.name, pl.description)
+                syncSinglePlaylistToCloudIfSignedIn(playlistId, pl.name, pl.description)
             }
             showSnackbar("Removed \"${track.title}\" from playlist")
         }
@@ -483,16 +485,17 @@ class PulseDeckViewModel(
             musicRepository.reorderPlaylistTrack(playlistId, fromIndex, toIndex)
             val pl = musicRepository.observePlaylist(playlistId).first()
             if (pl != null) {
-                syncSinglePlaylistToCloud(playlistId, pl.name, pl.description)
+                syncSinglePlaylistToCloudIfSignedIn(playlistId, pl.name, pl.description)
             }
         }
     }
 
-    private suspend fun syncSinglePlaylistToCloud(
+    private suspend fun syncSinglePlaylistToCloudIfSignedIn(
         playlistId: Long,
         name: String,
         description: String?
     ) {
+        val uid = currentUserId ?: return
         val tracksInPlaylist = runCatching {
             musicRepository.observePlaylistTracks(playlistId).first()
         }.getOrDefault(emptyList())
@@ -500,7 +503,7 @@ class PulseDeckViewModel(
             "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
         }
         cloudSyncRepository.upsertCloudPlaylist(
-            userId = currentUserId,
+            userId = uid,
             playlistDocId = "pl_$playlistId",
             name = name,
             description = description,
@@ -508,7 +511,7 @@ class PulseDeckViewModel(
         )
     }
 
-    // --- Unified Search (Local + Apple iTunes) ---
+    // --- Unified Search (Local SQLite + Apple iTunes) ---
 
     fun setUnifiedSearchQuery(query: String) {
         _unifiedSearchQuery.value = query
@@ -602,22 +605,24 @@ class PulseDeckViewModel(
         }
     }
 
-    // --- Exact-Match Offline Downloads + Automatic Cloud Catalog Backup ---
+    // --- Exact-Match Offline Downloads + Optional Cloud Backup ---
 
     fun downloadFromItunesTrack(track: SpotifyTrackItem) {
         downloadManager.enqueueFromSpotifyTrack(track)
-        viewModelScope.launch {
-            cloudSyncRepository.upsertCloudSavedTrack(
-                userId = currentUserId,
-                title = track.title,
-                artist = track.artists,
-                album = track.albumName,
-                releaseYear = track.releaseYear,
-                durationMs = track.durationMs,
-                coverUrl = track.coverUrl,
-                itunesTrackId = track.id,
-                favorite = false
-            )
+        currentUserId?.let { uid ->
+            viewModelScope.launch {
+                cloudSyncRepository.upsertCloudSavedTrack(
+                    userId = uid,
+                    title = track.title,
+                    artist = track.artists,
+                    album = track.albumName,
+                    releaseYear = track.releaseYear,
+                    durationMs = track.durationMs,
+                    coverUrl = track.coverUrl,
+                    itunesTrackId = track.id,
+                    favorite = false
+                )
+            }
         }
         showSnackbar("Downloading \"${track.title}\" by ${track.artists}")
     }
@@ -643,7 +648,7 @@ class PulseDeckViewModel(
 
         fun factory(
             container: AppContainer,
-            currentUserId: String,
+            currentUserId: String?,
             currentUserDisplayName: String
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
