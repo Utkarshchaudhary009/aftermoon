@@ -17,6 +17,7 @@ import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.example.data.artist.ArtistImageInfo
+import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.spotify.SpotifyTrackItem
 import com.example.playback.PlaybackUiState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -87,9 +88,10 @@ class AfterLifeViewModel(
     private val musicRepository = container.musicRepository
     private val spotifyRepository = container.spotifyRepository
     private val artistImageRepository = container.artistImageRepository
+    private val recommendationRepository = container.recommendationRepository
     private val downloadManager = container.downloadManager
     private val lyricsRepository = container.lyricsRepository
-    private val cloudSyncRepository = container.cloudSyncRepository
+    private val cloudSyncRepository by lazy { container.cloudSyncRepository }
     private val localSyncService = container.localSyncService
     private val localMediaWatcher = container.localMediaWatcher
     private val playbackPreferences = container.playbackPreferences
@@ -216,6 +218,10 @@ class AfterLifeViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val suggestedPlaylists: StateFlow<List<SuggestedPlaylist>> = allTracks
+        .map { tracks -> recommendationRepository.buildSuggestedPlaylists(tracks) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _selectedArtistName = MutableStateFlow<String?>(null)
     val selectedArtistName: StateFlow<String?> = _selectedArtistName.asStateFlow()
 
@@ -306,6 +312,12 @@ class AfterLifeViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _homeFeedState =
+        MutableStateFlow<UiLoadState<List<SpotifyTrackItem>>>(UiLoadState.Idle)
+    val homeFeedState: StateFlow<UiLoadState<List<SpotifyTrackItem>>> = _homeFeedState.asStateFlow()
+    private var homeFeedJob: Job? = null
+    private var homeFeedKey: String = ""
+
     init {
         viewModelScope.launch {
             runCatching { musicRepository.repairMissingLocalCovers() }
@@ -317,6 +329,41 @@ class AfterLifeViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            allTracks.collect { tracks ->
+                val key = tracks.joinToString("|") {
+                    "${it.id}:${it.playCount}:${it.isFavorite}"
+                }
+                if (key == homeFeedKey) return@collect
+                homeFeedKey = key
+                loadHomeFeed(tracks)
+            }
+        }
+    }
+
+    fun refreshHomeFeed() {
+        homeFeedJob?.cancel()
+        homeFeedJob = viewModelScope.launch {
+            loadHomeFeed(allTracks.value, forceLoading = true)
+        }
+    }
+
+    private suspend fun loadHomeFeed(
+        tracks: List<TrackEntity>,
+        forceLoading: Boolean = false
+    ) {
+        if (tracks.isEmpty()) {
+            _homeFeedState.value = UiLoadState.Success(emptyList())
+            return
+        }
+        if (forceLoading || _homeFeedState.value !is UiLoadState.Success) {
+            _homeFeedState.value = UiLoadState.Loading
+        }
+        val result = runCatching { recommendationRepository.recommendTracks(tracks) }
+        _homeFeedState.value = result.fold(
+            onSuccess = { UiLoadState.Success(it) },
+            onFailure = { UiLoadState.Error(it.message ?: "Could not refresh your feed") }
+        )
     }
 
     fun smartShufflePlaylist(playlistId: Long, tracks: List<TrackEntity>) {

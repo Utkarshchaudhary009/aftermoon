@@ -22,7 +22,7 @@ class FirestoreSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val currentUser = Firebase.auth.currentUser
+        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
         if (currentUser == null) {
             Log.d(TAG, "Skipping Firestore sync: user is in local-only mode.")
             return Result.success(

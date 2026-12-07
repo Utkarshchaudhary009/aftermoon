@@ -81,5 +81,11 @@ jobs:
                  --target "$GITHUB_SHA" \
                  --title "After Life — latest build" \
                  --notes "Automatically built from commit $GITHUB_SHA. Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)."
+          gh release edit latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "After Life — latest build" \
+            --notes "Automatically built from commit $GITHUB_SHA. Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)."
           gh release upload latest dist/AfterLife.apk \
             --repo "$GITHUB_REPOSITORY" --clobber
+          gh release delete-asset latest PulseDeck.apk \
+            --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true

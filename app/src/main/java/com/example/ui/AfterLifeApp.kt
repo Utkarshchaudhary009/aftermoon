@@ -79,6 +79,8 @@ fun AfterLifeApp(
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
     val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
+    val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
+    val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
     val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
     val selectedArtistTracks by viewModel.selectedArtistTracks.collectAsStateWithLifecycle()
     val artistImageState by viewModel.artistImageState.collectAsStateWithLifecycle()
@@ -252,6 +254,9 @@ fun AfterLifeApp(
                         playlists = playlists,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
+                        homeFeedState = homeFeedState,
+                        suggestedPlaylists = suggestedPlaylists,
+                        downloadTasks = downloadTasks,
                         filter = libraryFilter,
                         isImporting = isImporting,
                         isSignedIn = isSignedIn,
@@ -260,6 +265,8 @@ fun AfterLifeApp(
                         failedDownloadCount = failedDownloadCount,
                         playbackState = playbackState,
                         onFilterChange = viewModel::setLibraryFilter,
+                        onRefreshHomeFeed = viewModel::refreshHomeFeed,
+                        onDownloadItunesTrack = viewModel::downloadFromItunesTrack,
                         onOpenSearch = { isSearchOpen = true },
                         onOpenDownloadsSheet = { isDownloadsSheetOpen = true },
                         onOpenSettings = { isSettingsOpen = true },

@@ -71,13 +71,18 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.local.PlaylistEntity
+import com.example.data.discovery.SuggestedPlaylist
+import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
+import com.example.data.spotify.SpotifyTrackItem
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.HomeForYouSection
 import com.example.ui.components.TrackRowItem
 import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.LibraryFilter
+import com.example.ui.viewmodel.UiLoadState
 
 @Composable
 fun LibraryScreen(
@@ -86,6 +91,9 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
+    homeFeedState: UiLoadState<List<SpotifyTrackItem>>,
+    suggestedPlaylists: List<SuggestedPlaylist>,
+    downloadTasks: List<DownloadTaskEntity>,
     filter: LibraryFilter,
     isImporting: Boolean,
     isSignedIn: Boolean,
@@ -94,6 +102,8 @@ fun LibraryScreen(
     failedDownloadCount: Int,
     playbackState: PlaybackUiState,
     onFilterChange: (LibraryFilter) -> Unit,
+    onRefreshHomeFeed: () -> Unit,
+    onDownloadItunesTrack: (SpotifyTrackItem) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenDownloadsSheet: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -439,6 +449,27 @@ fun LibraryScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (filter == LibraryFilter.ALL) {
+                    item {
+                        HomeForYouSection(
+                            feedState = homeFeedState,
+                            suggestedPlaylists = suggestedPlaylists,
+                            artists = artists,
+                            artistAvatarUrls = artistAvatarUrls,
+                            downloadTasks = downloadTasks,
+                            onRefresh = onRefreshHomeFeed,
+                            onResolveArtistAvatar = onResolveArtistAvatar,
+                            onOpenArtist = onOpenArtist,
+                            onOpenArtists = { onFilterChange(LibraryFilter.ARTISTS) },
+                            onOpenFavorites = { onFilterChange(LibraryFilter.FAVORITES) },
+                            onPlaySuggestedPlaylist = { playlistTracks, index ->
+                                onPlayTrackAt(playlistTracks, index, false)
+                            },
+                            onDownloadTrack = onDownloadItunesTrack
+                        )
+                    }
+                }
+
                 // Compact Play / Shuffle Row (zero bulky hero card)
                 item {
                     Row(

@@ -40,7 +40,7 @@ data class LocalSyncStatus(
  */
 class LocalSyncService(
     private val context: Context,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val workManager: WorkManager by lazy { WorkManager.getInstance(context) }
@@ -54,18 +54,20 @@ class LocalSyncService(
     @Volatile
     private var started = false
 
-    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        val newUid = firebaseAuth.currentUser?.uid
-        val previousUid = lastObservedUid
-        lastObservedUid = newUid
+    private val authStateListener = auth?.let {
+        FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val newUid = firebaseAuth.currentUser?.uid
+            val previousUid = lastObservedUid
+            lastObservedUid = newUid
 
-        if (newUid != null && newUid != previousUid) {
-            Log.d(TAG, "Login detected for user=$newUid; triggering background Firestore sync.")
-            enqueueBackgroundSync(reason = REASON_LOGIN, expedited = false)
-        } else if (newUid == null && previousUid != null) {
-            Log.d(TAG, "Sign-out detected; cancelling pending cloud sync jobs.")
-            workManager.cancelUniqueWork(UNIQUE_SYNC_WORK_NAME)
-            _syncStatus.value = LocalSyncStatus()
+            if (newUid != null && newUid != previousUid) {
+                Log.d(TAG, "Login detected for user=$newUid; triggering background Firestore sync.")
+                enqueueBackgroundSync(reason = REASON_LOGIN, expedited = false)
+            } else if (newUid == null && previousUid != null) {
+                Log.d(TAG, "Sign-out detected; cancelling pending cloud sync jobs.")
+                workManager.cancelUniqueWork(UNIQUE_SYNC_WORK_NAME)
+                _syncStatus.value = LocalSyncStatus()
+            }
         }
     }
 
@@ -73,16 +75,17 @@ class LocalSyncService(
         if (started) return
         started = true
         observeWorkState()
-        auth.addAuthStateListener(authStateListener)
+        val listener = authStateListener ?: return
+        auth?.addAuthStateListener(listener)
     }
 
     fun triggerManualSync() {
-        if (auth.currentUser == null) return
+        if (auth?.currentUser == null) return
         enqueueBackgroundSync(reason = REASON_MANUAL, expedited = true)
     }
 
     fun scheduleSyncAfterLocalChange() {
-        if (auth.currentUser == null) return
+        if (auth?.currentUser == null) return
         enqueueBackgroundSync(reason = REASON_LOCAL_CHANGE, expedited = false, initialDelaySeconds = 4L)
     }
 

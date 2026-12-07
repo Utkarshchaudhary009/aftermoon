@@ -28,6 +28,7 @@ import com.example.ui.theme.AfterLifeTheme
 import com.example.ui.viewmodel.AfterLifeViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.flowOf
 
 class MainActivity : ComponentActivity() {
 
@@ -66,15 +67,15 @@ class MainActivity : ComponentActivity() {
             }
 
             AfterLifeTheme(themeMode = appSettings.themeMode) {
-                val auth = Firebase.auth
+                val auth = remember { runCatching { Firebase.auth }.getOrNull() }
                 val scope = rememberCoroutineScope()
                 val credentialManager = remember { CredentialManager.create(this@MainActivity) }
-                val currentUser by auth.authStateFlow()
-                    .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+                val currentUser by (auth?.authStateFlow() ?: flowOf(null))
+                    .collectAsStateWithLifecycle(initialValue = auth?.currentUser)
 
                 // Non-blocking silent check for returning Google users — never blocks local SQLite playback
                 LaunchedEffect(Unit) {
-                    if (auth.currentUser == null) {
+                    if (auth != null && auth.currentUser == null) {
                         attemptAutoSignIn(
                             context = this@MainActivity,
                             credentialManager = credentialManager,
