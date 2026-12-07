@@ -219,7 +219,7 @@ fun EditTrackMetadataDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MatchSpotifyCoverSheet(
+fun MatchItunesCoverSheet(
     track: TrackEntity,
     matchState: UiLoadState<List<SpotifyTrackItem>>,
     onSearch: (String) -> Unit,
@@ -247,11 +247,11 @@ fun MatchSpotifyCoverSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Match Cover Art & Tags",
+                text = "Match iTunes Cover & Tags",
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Choose a matching release to apply its cover art and update the track metadata for \"${track.title}\".",
+                text = "Choose an official iTunes match to apply its cover art and update the metadata for \"${track.title}\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
@@ -271,7 +271,7 @@ fun MatchSpotifyCoverSheet(
                     keyboardActions = KeyboardActions(onSearch = { onSearch(searchText) }),
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("match_spotify_input")
+                        .testTag("match_itunes_input")
                 )
                 Button(onClick = { onSearch(searchText) }) {
                     Text("Search")
@@ -304,7 +304,7 @@ fun MatchSpotifyCoverSheet(
                 is UiLoadState.Success -> {
                     if (matchState.data.isEmpty()) {
                         Text(
-                            text = "No matching tracks found for that query.",
+                            text = "No iTunes tracks found for that query.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 20.dp)
@@ -351,7 +351,7 @@ fun MatchSpotifyCoverSheet(
                                         }
                                         Icon(
                                             Icons.Filled.Check,
-                                            contentDescription = "Apply cover art",
+                                            contentDescription = "Apply iTunes cover art",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
