@@ -247,11 +247,11 @@ fun MatchSpotifyCoverSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Match iTunes Cover & Tags",
+                text = "Match Cover Art & Tags",
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Select an official iTunes match to download its 600x600 cover art and embed tags into \"${track.title}\".",
+                text = "Choose a matching release to apply its cover art and update the track metadata for \"${track.title}\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
