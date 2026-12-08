@@ -17,6 +17,8 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.PlaylistTrackCrossRef
 import com.example.data.local.AfterLifeDatabase
+import com.example.data.local.LocalAudioFilterRules
+import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackDao
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
@@ -24,19 +26,23 @@ import com.example.data.metadata.LocalAudioMetadataParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 
 data class ImportResult(
     val importedCount: Int,
     val skippedCount: Int,
-    val failedCount: Int
+    val failedCount: Int,
+    val filteredCount: Int = 0,
+    val removedCount: Int = 0
 )
 
 class MusicRepository(
     private val context: Context,
     database: AfterLifeDatabase,
-    val metadataParser: LocalAudioMetadataParser
+    val metadataParser: LocalAudioMetadataParser,
+    private val playbackPreferences: PlaybackPreferences? = null
 ) {
     private val trackDao: TrackDao = database.trackDao()
     private val playlistDao: PlaylistDao = database.playlistDao()
@@ -80,10 +86,18 @@ class MusicRepository(
 
     suspend fun getTrackById(trackId: Long): TrackEntity? = trackDao.getTrackById(trackId)
 
-    suspend fun importLocalAudioUris(uris: List<Uri>): ImportResult = withContext(Dispatchers.IO) {
+    suspend fun importLocalAudioUris(
+        uris: List<Uri>,
+        applyRecordingFilter: Boolean = false
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val prefs = playbackPreferences?.settingsFlow?.first()
+        val filterRecordings = applyRecordingFilter && (prefs?.filterLocalRecordings ?: true)
+        val minDurationSec = if (applyRecordingFilter) (prefs?.minTrackDurationSeconds ?: 30) else 0
+
         var imported = 0
         var skipped = 0
         var failed = 0
+        var filtered = 0
 
         for (uri in uris) {
             try {
@@ -102,7 +116,33 @@ class MusicRepository(
                     continue
                 }
 
+                val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                val docName = runCatching { DocumentFile.fromSingleUri(context, uri)?.name }.getOrNull()
+                if (!LocalAudioFilterRules.isSupportedAudioFile(docName ?: uri.lastPathSegment, mimeType)) {
+                    filtered++
+                    continue
+                }
+
                 val parsed = metadataParser.parseUri(uri)
+
+                if (filterRecordings && LocalAudioFilterRules.isLikelyLocalRecording(
+                        displayName = docName ?: uri.lastPathSegment,
+                        relativePath = uriString,
+                        title = parsed.title,
+                        artist = parsed.artist,
+                        album = parsed.album,
+                        mimeType = mimeType
+                    )
+                ) {
+                    filtered++
+                    continue
+                }
+
+                if (minDurationSec > 0 && !LocalAudioFilterRules.meetsMinimumDuration(parsed.durationMs, minDurationSec)) {
+                    filtered++
+                    continue
+                }
+
                 trackDao.insertTrack(
                     TrackEntity(
                         title = parsed.title,
@@ -122,7 +162,12 @@ class MusicRepository(
                 failed++
             }
         }
-        ImportResult(imported, skipped, failed)
+        ImportResult(
+            importedCount = imported,
+            skippedCount = skipped,
+            failedCount = failed,
+            filteredCount = filtered
+        )
     }
 
     suspend fun importLocalFolder(treeUri: Uri): ImportResult = withContext(Dispatchers.IO) {
@@ -137,25 +182,42 @@ class MusicRepository(
         val rootDir = DocumentFile.fromTreeUri(context, treeUri)
             ?: return@withContext ImportResult(0, 0, 1)
 
+        val prefs = playbackPreferences?.settingsFlow?.first()
+        val filterRecordings = prefs?.filterLocalRecordings ?: true
+
         val audioUris = mutableListOf<Uri>()
-        collectAudioDocumentUris(rootDir, audioUris, maxDepth = 4)
-        importLocalAudioUris(audioUris)
+        collectAudioDocumentUris(
+            dir = rootDir,
+            out = audioUris,
+            maxDepth = 4,
+            skipRecorderFolders = filterRecordings
+        )
+        importLocalAudioUris(audioUris, applyRecordingFilter = true)
     }
 
     /**
-     * Automatically scans all MP3 and audio files indexed across device storage via
-     * Android MediaStore.Audio.Media — no manual folder selection required.
+     * Automatically scans supported music files (FLAC, WAV, AIFF, OPUS, M4A, MP3, OGG, AAC, etc.)
+     * indexed across device storage via Android MediaStore.Audio.Media while skipping local
+     * voice/call recordings and safely removing previously imported recordings from the library.
      */
     suspend fun scanDeviceMediaStoreAudio(
-        addedAfterEpochSeconds: Long? = null
+        addedAfterEpochSeconds: Long? = null,
+        filterLocalRecordingsOverride: Boolean? = null,
+        minDurationSecondsOverride: Int? = null
     ): ImportResult = withContext(Dispatchers.IO) {
+        val prefs = playbackPreferences?.settingsFlow?.first()
+        val filterRecordings = filterLocalRecordingsOverride ?: prefs?.filterLocalRecordings ?: true
+        val minDurationSec = minDurationSecondsOverride ?: prefs?.minTrackDurationSeconds ?: 30
+        val minDurationMs = (minDurationSec * 1000L).coerceAtLeast(5000L)
+
         var imported = 0
         var skipped = 0
         var failed = 0
+        var filtered = 0
 
         val existingUris = trackDao.getAllAudioUris().toHashSet()
 
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
@@ -163,24 +225,39 @@ class MusicRepository(
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.YEAR,
-            MediaStore.Audio.Media.DISPLAY_NAME
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.IS_MUSIC,
+            MediaStore.Audio.Media.IS_RINGTONE,
+            MediaStore.Audio.Media.IS_ALARM,
+            MediaStore.Audio.Media.IS_NOTIFICATION
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            projectionList.add(MediaStore.Audio.Media.DATA)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            projectionList.add(MediaStore.Audio.Media.IS_RECORDING)
+        }
 
         val selection: String
         val selectionArgs: Array<String>
+        val effectiveQueryMinMs = if (minDurationSec <= 0) 1000L else minDurationMs
         if (addedAfterEpochSeconds != null && addedAfterEpochSeconds > 0L) {
             selection = "${MediaStore.Audio.Media.DURATION} >= ? AND ${MediaStore.Audio.Media.DATE_ADDED} >= ?"
-            selectionArgs = arrayOf("5000", addedAfterEpochSeconds.toString())
+            selectionArgs = arrayOf(effectiveQueryMinMs.toString(), addedAfterEpochSeconds.toString())
         } else {
             selection = "${MediaStore.Audio.Media.DURATION} >= ?"
-            selectionArgs = arrayOf("5000")
+            selectionArgs = arrayOf(effectiveQueryMinMs.toString())
         }
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
 
         val cursor = try {
             context.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
+                projectionList.toTypedArray(),
                 selection,
                 selectionArgs,
                 sortOrder
@@ -198,6 +275,22 @@ class MusicRepository(
             val durationCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val yearCol = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
             val displayNameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val mimeTypeCol = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val isMusicCol = c.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
+            val isRingtoneCol = c.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
+            val isAlarmCol = c.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
+            val isNotificationCol = c.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
+            val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            }
+            val isRecordingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                c.getColumnIndex(MediaStore.Audio.Media.IS_RECORDING)
+            } else {
+                -1
+            }
 
             while (c.moveToNext()) {
                 try {
@@ -207,19 +300,50 @@ class MusicRepository(
                         mediaId
                     )
                     val uriString = contentUri.toString()
-                    if (uriString in existingUris) {
-                        skipped++
-                        continue
-                    }
-                    existingUris.add(uriString)
 
                     val displayName = if (displayNameCol >= 0) c.getString(displayNameCol).orEmpty() else ""
+                    val mimeType = if (mimeTypeCol >= 0) c.getString(mimeTypeCol).orEmpty() else ""
+                    val relativePath = if (pathCol >= 0) c.getString(pathCol).orEmpty() else ""
                     val msTitle = if (titleCol >= 0) c.getString(titleCol).orEmpty().trim() else ""
                     val msArtist = if (artistCol >= 0) c.getString(artistCol).orEmpty().trim() else ""
                     val msAlbum = if (albumCol >= 0) c.getString(albumCol).orEmpty().trim() else ""
                     val msAlbumId = if (albumIdCol >= 0) c.getLong(albumIdCol) else 0L
                     val msDuration = if (durationCol >= 0) c.getLong(durationCol) else 0L
                     val msYear = if (yearCol >= 0) c.getInt(yearCol).takeIf { it > 0 }?.toString().orEmpty() else ""
+                    val isMusic = isMusicCol >= 0 && c.getInt(isMusicCol) != 0
+                    val isRingtone = isRingtoneCol >= 0 && c.getInt(isRingtoneCol) != 0
+                    val isAlarm = isAlarmCol >= 0 && c.getInt(isAlarmCol) != 0
+                    val isNotification = isNotificationCol >= 0 && c.getInt(isNotificationCol) != 0
+                    val isRecording = isRecordingCol >= 0 && c.getInt(isRecordingCol) != 0
+
+                    if (!LocalAudioFilterRules.isSupportedAudioFile(displayName, mimeType)) {
+                        filtered++
+                        continue
+                    }
+
+                    if (filterRecordings && LocalAudioFilterRules.isLikelyLocalRecording(
+                            displayName = displayName,
+                            relativePath = relativePath,
+                            title = msTitle,
+                            artist = msArtist,
+                            album = msAlbum,
+                            mimeType = mimeType,
+                            isRecordingFlag = isRecording,
+                            isRingtoneFlag = isRingtone,
+                            isAlarmFlag = isAlarm,
+                            isNotificationFlag = isNotification,
+                            isMusicFlag = isMusic
+                        )
+                    ) {
+                        filtered++
+                        continue
+                    }
+
+                    if (uriString in existingUris) {
+                        skipped++
+                        continue
+                    }
+                    existingUris.add(uriString)
 
                     val parsed = runCatching { metadataParser.parseUri(contentUri) }.getOrNull()
 
@@ -244,6 +368,11 @@ class MusicRepository(
                     val finalYear = parsed?.releaseYear?.takeIf { it.isNotBlank() } ?: msYear
                     val finalDuration = (parsed?.durationMs ?: 0L).takeIf { it > 0L } ?: msDuration
 
+                    if (minDurationSec > 0 && !LocalAudioFilterRules.meetsMinimumDuration(finalDuration, minDurationSec)) {
+                        filtered++
+                        continue
+                    }
+
                     trackDao.insertTrack(
                         TrackEntity(
                             title = finalTitle,
@@ -265,19 +394,180 @@ class MusicRepository(
             }
         }
 
-        ImportResult(imported, skipped, failed)
+        val removedExisting = if (filterRecordings || minDurationSec > 0) {
+            cleanupLocalRecordings(
+                filterRecordings = filterRecordings,
+                minDurationSeconds = minDurationSec
+            )
+        } else {
+            0
+        }
+
+        ImportResult(
+            importedCount = imported,
+            skippedCount = skipped,
+            failedCount = failed,
+            filteredCount = filtered,
+            removedCount = removedExisting
+        )
+    }
+
+    /**
+     * Safely removes already-imported local voice memos, call recordings, and short clips
+     * from the afterlife Room library only — never deletes any audio files from phone storage
+     * and never touches downloaded songs.
+     */
+    suspend fun cleanupLocalRecordings(
+        filterRecordings: Boolean = true,
+        minDurationSeconds: Int = 30
+    ): Int = withContext(Dispatchers.IO) {
+        if (!filterRecordings && minDurationSeconds <= 0) return@withContext 0
+
+        val localTracks = trackDao.getAllTracksOnce()
+            .filter { it.sourceType == TrackSourceType.LOCAL_IMPORT }
+        if (localTracks.isEmpty()) return@withContext 0
+
+        val mediaStoreByUri = queryMediaStoreAudioSignals()
+        var removedCount = 0
+
+        for (track in localTracks) {
+            val msSignal = mediaStoreByUri[track.audioUri]
+            val effectiveDurationMs = track.durationMs.takeIf { it > 0L } ?: (msSignal?.durationMs ?: 0L)
+
+            val shouldRemoveForDuration = minDurationSeconds > 0 &&
+                !LocalAudioFilterRules.meetsMinimumDuration(effectiveDurationMs, minDurationSeconds)
+
+            val shouldRemoveAsRecording = filterRecordings && (
+                LocalAudioFilterRules.isLikelyLocalRecording(
+                    displayName = msSignal?.displayName ?: runCatching { Uri.parse(track.audioUri).lastPathSegment }.getOrNull(),
+                    relativePath = msSignal?.relativePath ?: track.audioUri,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    mimeType = msSignal?.mimeType,
+                    isRecordingFlag = msSignal?.isRecording == true,
+                    isRingtoneFlag = msSignal?.isRingtone == true,
+                    isAlarmFlag = msSignal?.isAlarm == true,
+                    isNotificationFlag = msSignal?.isNotification == true,
+                    isMusicFlag = msSignal?.isMusic == true
+                )
+            )
+
+            if (shouldRemoveForDuration || shouldRemoveAsRecording) {
+                trackDao.deleteTrackById(track.id)
+                removedCount++
+            }
+        }
+
+        removedCount
+    }
+
+    private data class MediaStoreAudioSignal(
+        val displayName: String,
+        val relativePath: String,
+        val mimeType: String,
+        val durationMs: Long,
+        val isMusic: Boolean,
+        val isRecording: Boolean,
+        val isRingtone: Boolean,
+        val isAlarm: Boolean,
+        val isNotification: Boolean
+    )
+
+    private fun queryMediaStoreAudioSignals(): Map<String, MediaStoreAudioSignal> {
+        val result = mutableMapOf<String, MediaStoreAudioSignal>()
+        val projectionList = mutableListOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.IS_MUSIC,
+            MediaStore.Audio.Media.IS_RINGTONE,
+            MediaStore.Audio.Media.IS_ALARM,
+            MediaStore.Audio.Media.IS_NOTIFICATION
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.Audio.Media.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            projectionList.add(MediaStore.Audio.Media.DATA)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            projectionList.add(MediaStore.Audio.Media.IS_RECORDING)
+        }
+
+        val cursor = try {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projectionList.toTypedArray(),
+                null,
+                null,
+                null
+            )
+        } catch (_: SecurityException) {
+            null
+        } ?: return result
+
+        cursor.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val displayNameCol = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val mimeTypeCol = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val durationCol = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val isMusicCol = c.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
+            val isRingtoneCol = c.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
+            val isAlarmCol = c.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
+            val isNotificationCol = c.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
+            val pathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            }
+            val isRecordingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                c.getColumnIndex(MediaStore.Audio.Media.IS_RECORDING)
+            } else {
+                -1
+            }
+
+            while (c.moveToNext()) {
+                val id = c.getLong(idCol)
+                val uriString = ContentUris.withAppendedId(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    id
+                ).toString()
+                result[uriString] = MediaStoreAudioSignal(
+                    displayName = if (displayNameCol >= 0) c.getString(displayNameCol).orEmpty() else "",
+                    relativePath = if (pathCol >= 0) c.getString(pathCol).orEmpty() else "",
+                    mimeType = if (mimeTypeCol >= 0) c.getString(mimeTypeCol).orEmpty() else "",
+                    durationMs = if (durationCol >= 0) c.getLong(durationCol) else 0L,
+                    isMusic = isMusicCol >= 0 && c.getInt(isMusicCol) != 0,
+                    isRecording = isRecordingCol >= 0 && c.getInt(isRecordingCol) != 0,
+                    isRingtone = isRingtoneCol >= 0 && c.getInt(isRingtoneCol) != 0,
+                    isAlarm = isAlarmCol >= 0 && c.getInt(isAlarmCol) != 0,
+                    isNotification = isNotificationCol >= 0 && c.getInt(isNotificationCol) != 0
+                )
+            }
+        }
+        return result
     }
 
     private suspend fun extractMediaStoreAlbumArt(contentUri: Uri, albumId: Long): String? {
+        val albumKey = if (albumId > 0L) "ms_album_$albumId" else null
+        if (albumKey != null) {
+            metadataParser.hasCachedCover(albumKey)?.let { return it }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val thumbPath = runCatching {
-                val bitmap = context.contentResolver.loadThumbnail(contentUri, Size(512, 512), null)
-                val out = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                bitmap.recycle()
-                val bytes = out.toByteArray()
+                val bitmap = context.contentResolver.loadThumbnail(contentUri, Size(320, 320), null)
+                val bytes = try {
+                    val out = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                    out.toByteArray()
+                } finally {
+                    bitmap.recycle()
+                }
                 if (bytes.isNotEmpty()) {
-                    val key = if (albumId > 0L) "ms_album_$albumId" else "ms_uri_${contentUri.hashCode()}"
+                    val key = albumKey ?: "ms_uri_${contentUri.hashCode()}"
                     metadataParser.saveCoverBytes(bytes, key = key)
                 } else {
                     null
@@ -348,16 +638,23 @@ class MusicRepository(
     private fun collectAudioDocumentUris(
         dir: DocumentFile,
         out: MutableList<Uri>,
-        maxDepth: Int
+        maxDepth: Int,
+        skipRecorderFolders: Boolean
     ) {
         if (maxDepth < 0) return
+        if (skipRecorderFolders && LocalAudioFilterRules.isRecorderDirectoryPath(dir.name ?: dir.uri.toString())) {
+            return
+        }
         for (child in dir.listFiles()) {
             if (child.isDirectory) {
-                collectAudioDocumentUris(child, out, maxDepth - 1)
+                collectAudioDocumentUris(
+                    dir = child,
+                    out = out,
+                    maxDepth = maxDepth - 1,
+                    skipRecorderFolders = skipRecorderFolders
+                )
             } else if (child.isFile) {
-                val mime = child.type.orEmpty()
-                val ext = child.name.orEmpty().substringAfterLast('.', "").lowercase()
-                if (mime.startsWith("audio/") || ext in AUDIO_FILE_EXTENSIONS) {
+                if (LocalAudioFilterRules.isSupportedAudioFile(child.name, child.type)) {
                     out.add(child.uri)
                 }
             }
@@ -435,6 +732,10 @@ class MusicRepository(
 
     suspend fun toggleFavorite(track: TrackEntity) {
         trackDao.setFavorite(track.id, !track.isFavorite)
+    }
+
+    suspend fun setFavorite(trackId: Long, isFavorite: Boolean) {
+        trackDao.setFavorite(trackId, isFavorite)
     }
 
     suspend fun recordPlay(trackId: Long) {
@@ -527,8 +828,6 @@ class MusicRepository(
     }
 
     companion object {
-        private val AUDIO_FILE_EXTENSIONS = setOf(
-            "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "webm", "wma", "amr"
-        )
+        private val AUDIO_FILE_EXTENSIONS = LocalAudioFilterRules.SUPPORTED_MUSIC_EXTENSIONS
     }
 }

@@ -70,15 +70,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
-import com.example.data.local.PlaylistEntity
+import com.example.data.api.OnlineTrack
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.local.DownloadTaskEntity
+import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.data.spotify.SpotifyTrackItem
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.ArtworkTier
 import com.example.ui.components.HomeForYouSection
+import com.example.ui.components.ShimmerSurface
+import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
 import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.LibraryFilter
@@ -91,7 +94,7 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
-    homeFeedState: UiLoadState<List<SpotifyTrackItem>>,
+    homeFeedState: UiLoadState<List<OnlineTrack>>,
     suggestedPlaylists: List<SuggestedPlaylist>,
     downloadTasks: List<DownloadTaskEntity>,
     filter: LibraryFilter,
@@ -103,7 +106,8 @@ fun LibraryScreen(
     playbackState: PlaybackUiState,
     onFilterChange: (LibraryFilter) -> Unit,
     onRefreshHomeFeed: () -> Unit,
-    onDownloadItunesTrack: (SpotifyTrackItem) -> Unit,
+    onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
+    onDownloadOnlineTrack: (OnlineTrack) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenDownloadsSheet: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -119,6 +123,7 @@ fun LibraryScreen(
     onEditMetadata: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
+    onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onRenamePlaylist: (Long, String, String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
@@ -184,53 +189,6 @@ fun LibraryScreen(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = onOpenDownloadsSheet,
-                    modifier = Modifier.testTag("topbar_downloads_btn")
-                ) {
-                    if (activeDownloadCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(containerColor = MaterialTheme.colorScheme.primary) {
-                                    Text(
-                                        text = activeDownloadCount.toString(),
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = stringResource(R.string.downloads_title),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                    } else if (failedDownloadCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.error)
-                                )
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = stringResource(R.string.downloads_title),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = stringResource(R.string.downloads_title),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                IconButton(
                     onClick = onOpenSearch,
                     modifier = Modifier.testTag("topbar_search_btn")
                 ) {
@@ -262,9 +220,11 @@ fun LibraryScreen(
             }
         }
 
-        // Single Horizontal Filter Strip: All · Playlists · Favorites · Local
+        // Single Horizontal Filter Strip: All · Recent · Fresh · Playlists · Artists · Favorites · Local
         val chips = listOf(
             LibraryFilter.ALL to R.string.filter_all,
+            LibraryFilter.RECENT to R.string.filter_recent,
+            LibraryFilter.FRESH to R.string.filter_fresh,
             LibraryFilter.PLAYLISTS to R.string.filter_playlists,
             LibraryFilter.ARTISTS to R.string.filter_artists,
             LibraryFilter.FAVORITES to R.string.filter_favorites,
@@ -277,10 +237,10 @@ fun LibraryScreen(
             items(chips) { (itemFilter, labelRes) ->
                 val selected = filter == itemFilter
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = CircleShape,
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(CircleShape)
                         .clickable { onFilterChange(itemFilter) }
                         .testTag("filter_chip_${itemFilter.name.lowercase()}")
                 ) {
@@ -288,37 +248,32 @@ fun LibraryScreen(
                         text = stringResource(labelRes),
                         style = MaterialTheme.typography.labelLarge,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
             }
         }
 
-        // Subtle Scanning / Importing Banner
-        AnimatedVisibility(visible = isImporting) {
-            Surface(
+        // Subtle Shimmering Scanning Banner (only when tracks already exist; empty library shows full skeleton below)
+        AnimatedVisibility(visible = isImporting && allTracksCount > 0) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Scanning songs & artwork…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                ShimmerSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp),
+                    shape = CircleShape
+                )
+                TrackListSkeleton(
+                    count = 2,
+                    artworkSize = 44.dp,
+                    artworkCornerRadius = 10.dp,
+                    horizontalPadding = 4.dp
+                )
             }
         }
 
@@ -331,6 +286,13 @@ fun LibraryScreen(
                 onRenamePlaylist = onRenamePlaylist,
                 onDeletePlaylist = onDeletePlaylist,
                 bottomInsetPadding = bottomInsetPadding
+            )
+        } else if (allTracksCount == 0 && isImporting) {
+            TrackListSkeleton(
+                count = 7,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                artworkSize = 48.dp,
+                artworkCornerRadius = 11.dp
             )
         } else if (allTracksCount == 0) {
             // Serene First-Launch Empty State
@@ -387,7 +349,7 @@ fun LibraryScreen(
                     ) {
                         Icon(Icons.Filled.Search, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Find & Download Music")
+                        Text("Find Music")
                     }
                     Spacer(Modifier.height(10.dp))
                     FilledTonalButton(
@@ -429,6 +391,8 @@ fun LibraryScreen(
             ) {
                 Text(
                     text = when (filter) {
+                        LibraryFilter.RECENT -> "No recently listened songs yet.\nPlay a few tracks and your history will show up here."
+                        LibraryFilter.FRESH -> "No fresh songs yet.\nNewly saved songs will appear here automatically."
                         LibraryFilter.FAVORITES -> "No favorite songs yet.\nTap the heart icon on any track."
                         LibraryFilter.LOCAL -> "No local audio files imported yet.\nOpen Settings to scan your phone."
                         else -> "No songs found."
@@ -457,15 +421,13 @@ fun LibraryScreen(
                             artists = artists,
                             artistAvatarUrls = artistAvatarUrls,
                             downloadTasks = downloadTasks,
+                            playbackState = playbackState,
                             onRefresh = onRefreshHomeFeed,
                             onResolveArtistAvatar = onResolveArtistAvatar,
                             onOpenArtist = onOpenArtist,
-                            onOpenArtists = { onFilterChange(LibraryFilter.ARTISTS) },
-                            onOpenFavorites = { onFilterChange(LibraryFilter.FAVORITES) },
-                            onPlaySuggestedPlaylist = { playlistTracks, index ->
-                                onPlayTrackAt(playlistTracks, index, false)
-                            },
-                            onDownloadTrack = onDownloadItunesTrack
+                            onOpenSuggestedMix = onOpenSuggestedMix,
+                            onStreamTrack = onStreamOnlineTrack,
+                            onDownloadTrack = onDownloadOnlineTrack
                         )
                     }
                 }
@@ -538,6 +500,7 @@ fun LibraryScreen(
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onMatchSpotifyCover = { onMatchSpotifyCover(track) },
                         onSearchLyrics = { onSearchLyrics(track) },
+                        onGoToArtist = { onOpenArtist(track.artist) },
                         onEditMetadata = { onEditMetadata(track) },
                         onDelete = { onDeleteTrack(track) }
                     )
@@ -608,7 +571,8 @@ private fun ArtistGridSection(
                     localPath = if (remoteImageUrl.isNullOrBlank()) artist.fallbackCoverPath else null,
                     remoteUrl = remoteImageUrl,
                     size = 86.dp,
-                    cornerRadius = 43.dp
+                    cornerRadius = 43.dp,
+                    tier = ArtworkTier.PORTRAIT
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(

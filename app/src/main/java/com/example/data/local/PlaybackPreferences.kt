@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,7 +36,8 @@ enum class RepeatModeState(val value: Int) {
 enum class AppThemeMode(val value: Int) {
     LIGHT(0),
     DARK(1),
-    SYSTEM(2);
+    SYSTEM(2),
+    AMOLED(3);
 
     companion object {
         fun fromInt(value: Int): AppThemeMode = entries.firstOrNull { it.value == value } ?: LIGHT
@@ -50,7 +52,10 @@ data class PlaybackSettings(
     val lastPositionMs: Long = 0L,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
     val gaplessPlayback: Boolean = true,
-    val crossfadeSeconds: Int = 0
+    val crossfadeSeconds: Int = 0,
+    val filterLocalRecordings: Boolean = true,
+    val minTrackDurationSeconds: Int = 30,
+    val recentSearches: List<String> = emptyList()
 )
 
 class PlaybackPreferences(private val context: Context) {
@@ -64,9 +69,18 @@ class PlaybackPreferences(private val context: Context) {
         val THEME_MODE = intPreferencesKey("theme_mode")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+        val FILTER_LOCAL_RECORDINGS = booleanPreferencesKey("filter_local_recordings")
+        val MIN_TRACK_DURATION_SECONDS = intPreferencesKey("min_track_duration_seconds")
+        val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
+        val rawRecent = prefs[Keys.RECENT_SEARCHES].orEmpty()
+        val parsedRecent = if (rawRecent.isBlank()) {
+            emptyList()
+        } else {
+            rawRecent.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_RECENT_SEARCHES)
+        }
         PlaybackSettings(
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
             repeatMode = RepeatModeState.fromInt(prefs[Keys.REPEAT_MODE] ?: 0),
@@ -75,7 +89,10 @@ class PlaybackPreferences(private val context: Context) {
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
             themeMode = AppThemeMode.fromInt(prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.value),
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
-            crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12)
+            crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
+            filterLocalRecordings = prefs[Keys.FILTER_LOCAL_RECORDINGS] ?: true,
+            minTrackDurationSeconds = (prefs[Keys.MIN_TRACK_DURATION_SECONDS] ?: 30).coerceIn(0, 120),
+            recentSearches = parsedRecent
         )
     }
 
@@ -108,5 +125,46 @@ class PlaybackPreferences(private val context: Context) {
 
     suspend fun setCrossfadeSeconds(seconds: Int) {
         context.playbackDataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
+    }
+
+    suspend fun setFilterLocalRecordings(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.FILTER_LOCAL_RECORDINGS] = enabled }
+    }
+
+    suspend fun setMinTrackDurationSeconds(seconds: Int) {
+        context.playbackDataStore.edit { it[Keys.MIN_TRACK_DURATION_SECONDS] = seconds.coerceIn(0, 120) }
+    }
+
+    suspend fun addRecentSearch(query: String) {
+        val cleaned = query.replace("\n", " ").trim()
+        if (cleaned.length < 2) return
+        context.playbackDataStore.edit { prefs ->
+            val current = prefs[Keys.RECENT_SEARCHES]
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(cleaned, ignoreCase = true) }
+            val updated = (listOf(cleaned) + current).take(MAX_RECENT_SEARCHES)
+            prefs[Keys.RECENT_SEARCHES] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun removeRecentSearch(query: String) {
+        context.playbackDataStore.edit { prefs ->
+            val updated = prefs[Keys.RECENT_SEARCHES]
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(query.trim(), ignoreCase = true) }
+            prefs[Keys.RECENT_SEARCHES] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.playbackDataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
+    }
+
+    companion object {
+        private const val MAX_RECENT_SEARCHES = 6
     }
 }

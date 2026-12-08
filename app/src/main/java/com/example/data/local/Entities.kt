@@ -8,6 +8,7 @@ import androidx.room.PrimaryKey
 object TrackSourceType {
     const val LOCAL_IMPORT = "LOCAL_IMPORT"
     const val YT_DOWNLOAD = "YT_DOWNLOAD"
+    const val ONLINE_STREAM = "ONLINE_STREAM"
 }
 
 object DownloadStatus {

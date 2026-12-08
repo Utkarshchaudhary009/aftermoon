@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,17 +9,21 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,16 +37,18 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +58,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -61,9 +71,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.local.TrackEntity
+import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
 import java.io.File
 import java.util.Locale
@@ -105,18 +119,71 @@ private fun isUsableArtworkPath(path: String): Boolean {
     }
 }
 
+/**
+ * Resolution tiers for the progressive low-memory cover-art engine.
+ * Keeps off-screen and list artwork tiny in RGB_565 (~32–50 KB each) while progressively
+ * upgrading active hero artwork from the cached thumbnail on demand.
+ */
+enum class ArtworkTier(val maxPx: Int) {
+    MOSAIC_TILE(96),
+    THUMBNAIL(128),
+    PORTRAIT(160),
+    HERO(512)
+}
+
 @Composable
 fun AlbumArtwork(
     localPath: String? = null,
     remoteUrl: String? = null,
     size: Dp = 56.dp,
     cornerRadius: Dp = 14.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tier: ArtworkTier = ArtworkTier.THUMBNAIL
 ) {
     val context = LocalContext.current
     val model: Any = remember(localPath, remoteUrl) {
         resolveArtworkModel(localPath, remoteUrl)
     }
+    val modelKey = remember(localPath, remoteUrl) {
+        localPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: remoteUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "default_art"
+    }
+    val request = remember(context, model, modelKey, tier, remoteUrl) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(tier.maxPx, tier.maxPx)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .memoryCacheKey("${modelKey}_${tier.name}")
+            .apply {
+                when (tier) {
+                    ArtworkTier.HERO -> {
+                        val previewTier = if (!remoteUrl.isNullOrBlank()) {
+                            ArtworkTier.PORTRAIT
+                        } else {
+                            ArtworkTier.THUMBNAIL
+                        }
+                        placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
+                        // Stream hero into view without evicting thumbnails from the tiny RAM cache
+                        memoryCachePolicy(CachePolicy.READ_ONLY)
+                        crossfade(160)
+                    }
+                    ArtworkTier.MOSAIC_TILE -> {
+                        crossfade(false)
+                    }
+                    ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
+                        crossfade(120)
+                    }
+                }
+            }
+            .build()
+    }
+
+    val isRemoteLoad = remember(localPath, remoteUrl) {
+        localPath.isNullOrBlank() && !remoteUrl.isNullOrBlank()
+    }
+    var isImageLoading by remember(modelKey) { mutableStateOf(isRemoteLoad) }
 
     Surface(
         modifier = modifier.size(size),
@@ -124,17 +191,25 @@ fun AlbumArtwork(
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(model)
-                .crossfade(true)
-                .build(),
-            placeholder = painterResource(R.drawable.img_default_album_art_1796642456981),
-            error = painterResource(R.drawable.img_default_album_art_1796642456981),
-            contentDescription = stringResource(R.string.cd_album_art),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (isImageLoading) {
+                ShimmerSurface(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(cornerRadius)
+                )
+            }
+            AsyncImage(
+                model = request,
+                placeholder = if (isRemoteLoad) null else painterResource(R.drawable.img_default_album_art_1796642456981),
+                error = painterResource(R.drawable.img_default_album_art_1796642456981),
+                contentDescription = stringResource(R.string.cd_album_art),
+                contentScale = ContentScale.Crop,
+                onLoading = { isImageLoading = true },
+                onSuccess = { isImageLoading = false },
+                onError = { isImageLoading = false },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -144,6 +219,7 @@ fun PlaylistMosaicArtwork(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 18.dp
 ) {
+    val context = LocalContext.current
     val validPaths = remember(coverPaths) {
         coverPaths.filter(::isUsableArtworkPath).take(4)
     }
@@ -165,10 +241,20 @@ fun PlaylistMosaicArtwork(
                 }
             }
         } else if (validPaths.isNotEmpty()) {
-            MosaicTile(validPaths.first(), Modifier.fillMaxSize())
+            MosaicTile(validPaths.first(), Modifier.fillMaxSize(), maxPx = ArtworkTier.THUMBNAIL.maxPx)
         } else {
+            val defaultRequest = remember(context) {
+                ImageRequest.Builder(context)
+                    .data(R.drawable.img_default_album_art_1796642456981)
+                    .size(ArtworkTier.THUMBNAIL.maxPx, ArtworkTier.THUMBNAIL.maxPx)
+                    .precision(Precision.INEXACT)
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .memoryCacheKey("default_mosaic_art")
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = R.drawable.img_default_album_art_1796642456981,
+                model = defaultRequest,
                 contentDescription = stringResource(R.string.cd_album_art),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -178,10 +264,25 @@ fun PlaylistMosaicArtwork(
 }
 
 @Composable
-private fun MosaicTile(path: String, modifier: Modifier) {
+private fun MosaicTile(
+    path: String,
+    modifier: Modifier,
+    maxPx: Int = ArtworkTier.MOSAIC_TILE.maxPx
+) {
+    val context = LocalContext.current
     val model = remember(path) { resolveArtworkModel(path, null) }
+    val request = remember(context, model, path, maxPx) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(maxPx, maxPx)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .memoryCacheKey("${path}_MOSAIC_${maxPx}")
+            .crossfade(false)
+            .build()
+    }
     AsyncImage(
-        model = model,
+        model = request,
         placeholder = painterResource(R.drawable.img_default_album_art_1796642456981),
         error = painterResource(R.drawable.img_default_album_art_1796642456981),
         contentDescription = null,
@@ -250,6 +351,7 @@ fun AnimatedEqualizerBars(
  * Center: crisp song title + single muted "Artist • 4:21" line (zero noisy badges).
  * Right: minimal horizontal ellipsis (...) opening actions cleanly.
  */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TrackRowItem(
     track: TrackEntity,
@@ -267,16 +369,28 @@ fun TrackRowItem(
     trackNumber: Int? = null,
     subtitleSuffix: String? = null,
     onSearchLyrics: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
     extraTrailingContent: (@Composable () -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("track_row_${track.id}")
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = if (extraTrailingContent == null) {
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuExpanded = true
+                    }
+                } else {
+                    null
+                }
+            ),
         shape = RoundedCornerShape(14.dp),
         color = if (isCurrentTrack) {
             MaterialTheme.colorScheme.surfaceContainer
@@ -297,7 +411,7 @@ fun TrackRowItem(
                 ) {
                     Text(
                         text = String.format(Locale.US, "%02d", trackNumber),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MonoNumericStyle,
                         fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
                         color = if (isCurrentTrack) {
                             MaterialTheme.colorScheme.primary
@@ -364,99 +478,184 @@ fun TrackRowItem(
             if (extraTrailingContent != null) {
                 extraTrailingContent()
             } else {
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("track_menu_${track.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreHoriz,
-                            contentDescription = stringResource(R.string.cd_more_options),
-                            tint = SlateMuted
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (track.isFavorite) "Remove Favorite" else "Favorite") },
-                            leadingIcon = {
-                                Icon(
-                                    if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    null
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleFavorite()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Play Next") },
-                            leadingIcon = { Icon(Icons.Filled.PlayArrow, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayNext()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Add to Queue") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToQueue()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Add to Playlist") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist()
-                            }
-                        )
-                        if (onSearchLyrics != null) {
-                            DropdownMenuItem(
-                                text = { Text("Search / Add Lyrics") },
-                                leadingIcon = { Icon(Icons.Filled.Lyrics, null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onSearchLyrics()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Match iTunes Cover & Tags") },
-                            leadingIcon = { Icon(Icons.Filled.Album, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onMatchSpotifyCover()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Edit Track Info") },
-                            leadingIcon = { Icon(Icons.Filled.Edit, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onEditMetadata()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Remove Track", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(Icons.Filled.DeleteOutline, null, tint = MaterialTheme.colorScheme.error)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
-                            }
-                        )
-                    }
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("track_menu_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreHoriz,
+                        contentDescription = stringResource(R.string.cd_more_options),
+                        tint = SlateMuted
+                    )
                 }
             }
         }
+    }
+
+    if (menuExpanded && extraTrailingContent == null) {
+        ModalBottomSheet(
+            onDismissRequest = { menuExpanded = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = { WindowInsets(0) }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AlbumArtwork(
+                        localPath = track.coverArtPath,
+                        size = 48.dp,
+                        cornerRadius = 12.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(track.artist)
+                                if (track.album.isNotBlank()) {
+                                    append("  •  ")
+                                    append(track.album)
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(6.dp))
+
+                TrackSheetActionRow(
+                    icon = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    label = if (track.isFavorite) "Remove Favorite" else "Favorite",
+                    tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    onClick = {
+                        menuExpanded = false
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite()
+                    }
+                )
+                TrackSheetActionRow(
+                    icon = Icons.Filled.PlayArrow,
+                    label = "Play Next",
+                    onClick = {
+                        menuExpanded = false
+                        onPlayNext()
+                    }
+                )
+                TrackSheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = "Add to Queue",
+                    onClick = {
+                        menuExpanded = false
+                        onAddToQueue()
+                    }
+                )
+                TrackSheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    label = "Add to Playlist",
+                    onClick = {
+                        menuExpanded = false
+                        onAddToPlaylist()
+                    }
+                )
+                if (onGoToArtist != null &&
+                    track.artist.isNotBlank() &&
+                    !track.artist.equals("Unknown Artist", ignoreCase = true)
+                ) {
+                    TrackSheetActionRow(
+                        icon = Icons.Filled.Person,
+                        label = stringResource(R.string.artist_go_to),
+                        onClick = {
+                            menuExpanded = false
+                            onGoToArtist()
+                        }
+                    )
+                }
+                TrackSheetActionRow(
+                    icon = Icons.Filled.Album,
+                    label = "Fix Cover Art",
+                    onClick = {
+                        menuExpanded = false
+                        onMatchSpotifyCover()
+                    }
+                )
+                TrackSheetActionRow(
+                    icon = Icons.Filled.Edit,
+                    label = "Edit Info",
+                    onClick = {
+                        menuExpanded = false
+                        onEditMetadata()
+                    }
+                )
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+
+                TrackSheetActionRow(
+                    icon = Icons.Filled.DeleteOutline,
+                    label = "Delete",
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    }
+                )
+
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackSheetActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleMedium,
+            color = tint
+        )
     }
 }
 

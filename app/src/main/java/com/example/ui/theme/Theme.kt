@@ -70,6 +70,36 @@ private val AfterLifeDarkColorScheme = darkColorScheme(
     onErrorContainer = DarkCoralError
 )
 
+private val AfterLifeAmoledColorScheme = darkColorScheme(
+    primary = AlabasterInk,
+    onPrimary = AmoledCanvas,
+    primaryContainer = AmoledSurfaceContainer,
+    onPrimaryContainer = AlabasterInk,
+    secondary = AlabasterInkMuted,
+    onSecondary = AmoledCanvas,
+    secondaryContainer = AmoledSurfaceHigh,
+    onSecondaryContainer = AlabasterInk,
+    tertiary = ObsidianSlateSecondary,
+    onTertiary = AmoledCanvas,
+    background = AmoledCanvas,
+    onBackground = AlabasterInk,
+    surface = AmoledSurface,
+    onSurface = AlabasterInk,
+    surfaceVariant = AmoledSurfaceContainer,
+    onSurfaceVariant = ObsidianSlateSecondary,
+    surfaceContainerLowest = AmoledCanvas,
+    surfaceContainerLow = AmoledSurfaceLow,
+    surfaceContainer = AmoledSurfaceContainer,
+    surfaceContainerHigh = AmoledSurfaceHigh,
+    surfaceContainerHighest = AmoledSurfaceHighest,
+    outline = AmoledOutlineStrong,
+    outlineVariant = AmoledOutline,
+    error = DarkCoralError,
+    onError = AmoledCanvas,
+    errorContainer = DarkCoralContainer,
+    onErrorContainer = DarkCoralError
+)
+
 val AfterLifeShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
@@ -83,13 +113,14 @@ fun AfterLifeTheme(
     themeMode: AppThemeMode = AppThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    val colorScheme = when (themeMode) {
+        AppThemeMode.LIGHT -> AfterLifeLightColorScheme
+        AppThemeMode.DARK -> AfterLifeDarkColorScheme
+        AppThemeMode.AMOLED -> AfterLifeAmoledColorScheme
+        AppThemeMode.SYSTEM -> if (isSystemInDarkTheme()) AfterLifeDarkColorScheme else AfterLifeLightColorScheme
     }
     MaterialTheme(
-        colorScheme = if (isDark) AfterLifeDarkColorScheme else AfterLifeLightColorScheme,
+        colorScheme = colorScheme,
         typography = AfterLifeTypography,
         shapes = AfterLifeShapes,
         content = content

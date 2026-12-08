@@ -5,9 +5,12 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
+import com.example.AfterLifeApplication
 import com.example.AppContainer
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
+import com.example.data.cloud.CloudSyncRepository
 import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.DownloadTaskEntity
@@ -16,14 +19,26 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
-import com.example.data.artist.ArtistImageInfo
+import com.example.data.api.ArtistProfileData
+import com.example.data.api.OnlineAlbum
+import com.example.data.api.OnlinePlaylist
+import com.example.data.api.OnlineTrack
+import com.example.data.api.SearchCatalogResults
 import com.example.data.discovery.SuggestedPlaylist
-import com.example.data.spotify.SpotifyTrackItem
+import com.example.data.lyrics.LyricsParser
+import com.example.data.sync.LocalSyncStatus
 import com.example.playback.PlaybackUiState
+import com.example.ui.components.formatByteSize
+import com.example.ui.theme.ArtworkSwatchCache
+import com.example.util.AppMemorySnapshot
+import com.example.util.MemoryMonitor
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,15 +46,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class LibraryFilter {
     ALL,
+    RECENT,
+    FRESH,
     PLAYLISTS,
     ARTISTS,
     FAVORITES,
@@ -85,8 +107,9 @@ class AfterLifeViewModel(
     private val currentUserDisplayName: String
 ) : ViewModel() {
 
+    private val appContext = container.appContext
     private val musicRepository = container.musicRepository
-    private val spotifyRepository = container.spotifyRepository
+    private val apiRepository = container.afterLifeApiRepository
     private val artistImageRepository = container.artistImageRepository
     private val recommendationRepository = container.recommendationRepository
     private val downloadManager = container.downloadManager
@@ -168,6 +191,8 @@ class AfterLifeViewModel(
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
         }
 
+    val cloudSyncStatus: StateFlow<LocalSyncStatus> = localSyncService.syncStatus
+
     val isCloudSyncing: StateFlow<Boolean> = localSyncService.syncStatus
         .map { it.isSyncing }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
@@ -181,10 +206,16 @@ class AfterLifeViewModel(
     ) { tracks, filter ->
         when (filter) {
             LibraryFilter.ALL -> tracks
+            LibraryFilter.RECENT -> tracks
+                .filter { it.lastPlayedAt != null || it.playCount > 0 }
+                .sortedByDescending { it.lastPlayedAt ?: 0L }
+            LibraryFilter.FRESH -> tracks
+                .filter { it.sourceType == TrackSourceType.YT_DOWNLOAD }
+                .sortedByDescending { it.addedAt }
             LibraryFilter.PLAYLISTS -> tracks
             LibraryFilter.ARTISTS -> tracks
-            LibraryFilter.LOCAL -> tracks.filter { it.sourceType == TrackSourceType.LOCAL_IMPORT }
             LibraryFilter.FAVORITES -> tracks.filter { it.isFavorite }
+            LibraryFilter.LOCAL -> tracks.filter { it.sourceType == TrackSourceType.LOCAL_IMPORT }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -232,8 +263,14 @@ class AfterLifeViewModel(
         if (name.isNullOrBlank()) {
             emptyList()
         } else {
+            val target = name.trim()
             tracks
-                .filter { it.artist.trim().equals(name, ignoreCase = true) }
+                .filter { track ->
+                    val raw = track.artist.trim()
+                    raw.equals(target, ignoreCase = true) ||
+                        raw.split(",", "&", "feat.", "ft.", "featuring", "×", ignoreCase = true)
+                            .any { part -> part.trim().equals(target, ignoreCase = true) }
+                }
                 .sortedWith(
                     compareBy<TrackEntity> { it.album.trim().lowercase() }
                         .thenBy { it.title.trim().lowercase() }
@@ -241,22 +278,49 @@ class AfterLifeViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    private val _artistImageState =
-        MutableStateFlow<UiLoadState<ArtistImageInfo?>>(UiLoadState.Idle)
-    val artistImageState: StateFlow<UiLoadState<ArtistImageInfo?>> =
-        _artistImageState.asStateFlow()
+    private val artistBackStack = ArrayDeque<String>()
+
+    private val _artistProfileState =
+        MutableStateFlow<UiLoadState<ArtistProfileData>>(UiLoadState.Idle)
+    val artistProfileState: StateFlow<UiLoadState<ArtistProfileData>> =
+        _artistProfileState.asStateFlow()
+
+    private val _selectedAlbum = MutableStateFlow<OnlineAlbum?>(null)
+    val selectedAlbum: StateFlow<OnlineAlbum?> = _selectedAlbum.asStateFlow()
+
+    private val _albumTracksState =
+        MutableStateFlow<UiLoadState<List<OnlineTrack>>>(UiLoadState.Idle)
+    val albumTracksState: StateFlow<UiLoadState<List<OnlineTrack>>> =
+        _albumTracksState.asStateFlow()
 
     private val _artistAvatarUrls = MutableStateFlow<Map<String, String>>(emptyMap())
     val artistAvatarUrls: StateFlow<Map<String, String>> = _artistAvatarUrls.asStateFlow()
 
-    private var artistImageJob: Job? = null
+    private var artistProfileJob: Job? = null
+    private var albumTracksJob: Job? = null
     private val artistAvatarJobs = mutableMapOf<String, Job>()
+    private val attemptedArtistAvatars = mutableSetOf<String>()
+    private val artistAvatarSemaphore = Semaphore(permits = 2)
+
+    private val _imageCacheSizeLabel = MutableStateFlow("0 KB")
+    val imageCacheSizeLabel: StateFlow<String> = _imageCacheSizeLabel.asStateFlow()
+
+    private val _memorySnapshot = MutableStateFlow(AppMemorySnapshot())
+    val memorySnapshot: StateFlow<AppMemorySnapshot> = _memorySnapshot.asStateFlow()
 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     private val _selectedPlaylistId = MutableStateFlow<Long?>(null)
     val selectedPlaylistId: StateFlow<Long?> = _selectedPlaylistId.asStateFlow()
+
+    private val _selectedSuggestedPlaylistId = MutableStateFlow<String?>(null)
+    val selectedSuggestedPlaylist: StateFlow<SuggestedPlaylist?> = combine(
+        suggestedPlaylists,
+        _selectedSuggestedPlaylistId
+    ) { mixes, selectedId ->
+        if (selectedId == null) null else mixes.firstOrNull { it.id == selectedId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     val selectedPlaylist: StateFlow<PlaylistEntity?> = _selectedPlaylistId
         .flatMapLatest { id -> if (id == null) flowOf(null) else musicRepository.observePlaylist(id) }
@@ -268,7 +332,7 @@ class AfterLifeViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    // Unified Search (local SQLite library + Apple iTunes online catalog together)
+    // Unified Search (local SQLite library + Afterlife OpenAPI catalog together)
     private val _unifiedSearchQuery = MutableStateFlow("")
     val unifiedSearchQuery: StateFlow<String> = _unifiedSearchQuery.asStateFlow()
 
@@ -288,9 +352,36 @@ class AfterLifeViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val localPlaylistSearchMatches: StateFlow<List<PlaylistSummary>> = combine(
+        playlistSummaries,
+        _unifiedSearchQuery
+    ) { summaries, query ->
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            summaries.filter {
+                it.playlist.name.lowercase().contains(q) ||
+                    it.playlist.description.lowercase().contains(q)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val localArtistSearchMatches: StateFlow<List<ArtistSummary>> = combine(
+        libraryArtists,
+        _unifiedSearchQuery
+    ) { artists, query ->
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            artists.filter { it.name.lowercase().contains(q) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _onlineSearchState =
-        MutableStateFlow<UiLoadState<List<SpotifyTrackItem>>>(UiLoadState.Idle)
-    val onlineSearchState: StateFlow<UiLoadState<List<SpotifyTrackItem>>> =
+        MutableStateFlow<UiLoadState<SearchCatalogResults>>(UiLoadState.Idle)
+    val onlineSearchState: StateFlow<UiLoadState<SearchCatalogResults>> =
         _onlineSearchState.asStateFlow()
 
     private var onlineSearchJob: Job? = null
@@ -298,10 +389,10 @@ class AfterLifeViewModel(
     private val _matchingTrack = MutableStateFlow<TrackEntity?>(null)
     val matchingTrack: StateFlow<TrackEntity?> = _matchingTrack.asStateFlow()
 
-    private val _spotifyMatchResults =
-        MutableStateFlow<UiLoadState<List<SpotifyTrackItem>>>(UiLoadState.Idle)
-    val spotifyMatchResults: StateFlow<UiLoadState<List<SpotifyTrackItem>>> =
-        _spotifyMatchResults.asStateFlow()
+    private val _coverMatchResults =
+        MutableStateFlow<UiLoadState<List<OnlineTrack>>>(UiLoadState.Idle)
+    val coverMatchResults: StateFlow<UiLoadState<List<OnlineTrack>>> =
+        _coverMatchResults.asStateFlow()
 
     private val _lyricsBrowserTarget = MutableStateFlow<LyricsTarget?>(null)
     val lyricsBrowserTarget: StateFlow<LyricsTarget?> = _lyricsBrowserTarget.asStateFlow()
@@ -313,10 +404,16 @@ class AfterLifeViewModel(
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private val _homeFeedState =
-        MutableStateFlow<UiLoadState<List<SpotifyTrackItem>>>(UiLoadState.Idle)
-    val homeFeedState: StateFlow<UiLoadState<List<SpotifyTrackItem>>> = _homeFeedState.asStateFlow()
+        MutableStateFlow<UiLoadState<List<OnlineTrack>>>(UiLoadState.Idle)
+    val homeFeedState: StateFlow<UiLoadState<List<OnlineTrack>>> = _homeFeedState.asStateFlow()
     private var homeFeedJob: Job? = null
     private var homeFeedKey: String = ""
+
+    // Maps synthetic negative IDs of directly-streamed online tracks back to their OnlineTrack metadata
+    private val streamingTracksById = mutableMapOf<Long, OnlineTrack>()
+    private val streamLyricsCache = mutableMapOf<Long, String>()
+    private val attemptedSyncedLyricsKeys = mutableSetOf<String>()
+    private var syncedLyricsJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -337,6 +434,39 @@ class AfterLifeViewModel(
                 if (key == homeFeedKey) return@collect
                 homeFeedKey = key
                 loadHomeFeed(tracks)
+            }
+        }
+        // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
+        // local & streamed songs) AND save streamed songs in full in the background.
+        viewModelScope.launch {
+            playbackState
+                .map { it.currentTrack }
+                .distinctUntilChangedBy { it?.id }
+                .collect { activeTrack ->
+                    if (activeTrack == null) return@collect
+                    ensureSyncedLyricsForTrack(activeTrack, force = false)
+                    if (activeTrack.sourceType == TrackSourceType.ONLINE_STREAM) {
+                        scheduleBackgroundFullDownloadForStream(activeTrack)
+                    }
+                }
+        }
+        viewModelScope.launch {
+            downloadManager.completedTracks.collect { savedTrack ->
+                playbackController.upgradeQueuedStreamTrack(savedTrack)
+                currentUserId?.let { uid ->
+                    cloudSyncRepository.upsertCloudSavedTrack(
+                        userId = uid,
+                        title = savedTrack.title,
+                        artist = savedTrack.artist,
+                        album = savedTrack.album,
+                        releaseYear = savedTrack.releaseYear,
+                        durationMs = savedTrack.durationMs,
+                        coverUrl = null,
+                        itunesTrackId = savedTrack.spotifyTrackId,
+                        favorite = savedTrack.isFavorite
+                    )
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
             }
         }
     }
@@ -404,6 +534,122 @@ class AfterLifeViewModel(
         playbackController.setCrossfadeSeconds(seconds)
     }
 
+    fun setFilterLocalRecordings(enabled: Boolean) {
+        viewModelScope.launch {
+            playbackPreferences.setFilterLocalRecordings(enabled)
+            if (enabled) {
+                val removed = musicRepository.cleanupLocalRecordings(
+                    filterRecordings = true,
+                    minDurationSeconds = appSettings.value.minTrackDurationSeconds
+                )
+                if (removed > 0) {
+                    showSnackbar("Filter enabled • Removed $removed recording(s) from library")
+                } else {
+                    showSnackbar("Voice & call recording filter enabled")
+                }
+            } else {
+                showSnackbar("Recording filter off • Rescan to include all local audio")
+            }
+        }
+    }
+
+    fun setMinTrackDurationSeconds(seconds: Int) {
+        viewModelScope.launch {
+            playbackPreferences.setMinTrackDurationSeconds(seconds)
+            if (seconds > 0) {
+                val removed = musicRepository.cleanupLocalRecordings(
+                    filterRecordings = appSettings.value.filterLocalRecordings,
+                    minDurationSeconds = seconds
+                )
+                if (removed > 0) {
+                    showSnackbar("Minimum ${seconds}s • Removed $removed short clip(s) from library")
+                }
+            }
+        }
+    }
+
+    fun cleanupLocalRecordingsNow() {
+        viewModelScope.launch {
+            _isImporting.value = true
+            val settings = appSettings.value
+            val removed = musicRepository.cleanupLocalRecordings(
+                filterRecordings = settings.filterLocalRecordings,
+                minDurationSeconds = settings.minTrackDurationSeconds
+            )
+            _isImporting.value = false
+            showSnackbar(
+                if (removed > 0) {
+                    "Removed $removed recording(s) from library (files kept on phone)"
+                } else {
+                    "Your library is already clean"
+                }
+            )
+        }
+    }
+
+    fun refreshImageCacheSize() {
+        viewModelScope.launch {
+            val totalBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
+            _imageCacheSizeLabel.value = if (totalBytes <= 0L) "0 KB" else formatByteSize(totalBytes)
+            _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
+        }
+    }
+
+    fun refreshMemorySnapshot() {
+        viewModelScope.launch {
+            _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
+        }
+    }
+
+    fun trimMemoryCaches() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                (appContext as? AfterLifeApplication)?.trimAllMemoryCaches()
+                    ?: run {
+                        runCatching { appContext.imageLoader.memoryCache?.clear() }
+                        ArtworkSwatchCache.clear()
+                        artistImageRepository.clearMemoryCache()
+                        apiRepository.clearMemoryCaches()
+                    }
+            }
+            streamLyricsCache.clear()
+            attemptedSyncedLyricsKeys.clear()
+            val remainingBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
+            _imageCacheSizeLabel.value = if (remainingBytes <= 0L) "0 KB" else formatByteSize(remainingBytes)
+            _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
+            showSnackbar("Memory caches trimmed")
+        }
+    }
+
+    fun clearImageCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { appContext.imageLoader.memoryCache?.clear() }
+                runCatching { appContext.imageLoader.diskCache?.clear() }
+                ArtworkSwatchCache.clear()
+            }
+            val remainingBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
+            _imageCacheSizeLabel.value = if (remainingBytes <= 0L) "0 KB" else formatByteSize(remainingBytes)
+            _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
+            showSnackbar("Image cache cleared")
+        }
+    }
+
+    private fun computeImageCacheBytes(): Long {
+        val diskBytes = runCatching {
+            val cacheDir = File(appContext.cacheDir, AfterLifeApplication.ARTWORK_DISK_CACHE_DIR)
+            if (cacheDir.exists()) {
+                cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            } else {
+                0L
+            }
+        }.getOrDefault(0L)
+        val memBytes = runCatching {
+            appContext.imageLoader.memoryCache?.size?.toLong() ?: 0L
+        }.getOrDefault(0L)
+        return (diskBytes + memBytes).coerceAtLeast(0L)
+    }
+
     // --- Cloud Sync Actions (Managed by LocalSyncService + WorkManager) ---
 
     fun recordTrackPlay() {
@@ -420,22 +666,44 @@ class AfterLifeViewModel(
     }
 
     fun restoreCloudTrack(cloudTrack: CloudSavedTrack) {
-        val item = SpotifyTrackItem(
-            id = cloudTrack.itunesTrackId ?: cloudTrack.id,
+        downloadManager.enqueueRestoreByQuery(
             title = cloudTrack.title,
-            artists = cloudTrack.artist,
-            primaryArtistId = null,
-            albumId = null,
-            albumName = cloudTrack.album.orEmpty(),
+            artist = cloudTrack.artist,
+            album = cloudTrack.album.orEmpty(),
             releaseYear = cloudTrack.releaseYear.orEmpty(),
-            durationMs = cloudTrack.durationMs,
-            popularity = 0,
-            explicit = false,
-            coverUrl = cloudTrack.coverUrl,
-            spotifyUrl = null
+            trackId = cloudTrack.itunesTrackId ?: cloudTrack.id,
+            coverUrl = cloudTrack.coverUrl
         )
-        downloadManager.enqueueFromSpotifyTrack(item)
         showSnackbar("Restoring \"${cloudTrack.title}\" to your phone")
+    }
+
+    fun restoreAllMissingCloudTracks(cloudTracks: List<CloudSavedTrack>) {
+        val localTracks = allTracks.value
+        val localKeySet = localTracks
+            .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+            .toSet()
+        val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+
+        val missing = cloudTracks.filter { cloud ->
+            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
+            key !in localKeySet &&
+                (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localCatalogIds)
+        }
+        if (missing.isEmpty()) {
+            showSnackbar("All cloud tracks are already on this device")
+            return
+        }
+        missing.forEach { cloud ->
+            downloadManager.enqueueRestoreByQuery(
+                title = cloud.title,
+                artist = cloud.artist,
+                album = cloud.album.orEmpty(),
+                releaseYear = cloud.releaseYear.orEmpty(),
+                trackId = cloud.itunesTrackId ?: cloud.id,
+                coverUrl = cloud.coverUrl
+            )
+        }
+        showSnackbar("Restoring ${missing.size} song(s) from Firebase Cloud")
     }
 
     // --- Library & Filter Actions (Local SQLite First) ---
@@ -475,13 +743,17 @@ class AfterLifeViewModel(
             _isImporting.value = true
             val result = musicRepository.importLocalFolder(treeUri)
             _isImporting.value = false
-            showSnackbar(
+            val msg = buildString {
                 if (result.importedCount > 0) {
-                    "Imported ${result.importedCount} audio file(s)"
+                    append("Imported ${result.importedCount} music file(s)")
                 } else {
-                    "No new audio files found in folder"
+                    append("No new music files found in folder")
                 }
-            )
+                if (result.filteredCount > 0) {
+                    append(" • Skipped ${result.filteredCount} recording/short clip(s)")
+                }
+            }
+            showSnackbar(msg)
         }
     }
 
@@ -491,13 +763,22 @@ class AfterLifeViewModel(
             _isImporting.value = true
             val result = musicRepository.scanDeviceMediaStoreAudio()
             _isImporting.value = false
-            val msg = when {
-                result.importedCount > 0 ->
-                    "Found and imported ${result.importedCount} song(s) from your phone"
-                result.skippedCount > 0 ->
-                    "Library is up to date (${result.skippedCount} song(s) found)"
-                else ->
-                    "No MP3 or audio files found on this device"
+            val msg = buildString {
+                when {
+                    result.importedCount > 0 ->
+                        append("Imported ${result.importedCount} song(s) from your phone")
+                    result.removedCount > 0 ->
+                        append("Cleaned ${result.removedCount} recording(s) from library")
+                    result.skippedCount > 0 ->
+                        append("Library is up to date (${result.skippedCount} song(s) found)")
+                    else ->
+                        append("No supported music files found on this device")
+                }
+                if (result.importedCount > 0 && result.removedCount > 0) {
+                    append(" • Removed ${result.removedCount} recording(s)")
+                } else if (result.filteredCount > 0 && result.removedCount == 0) {
+                    append(" • Skipped ${result.filteredCount} recording(s)")
+                }
             }
             showSnackbar(msg)
         }
@@ -508,6 +789,29 @@ class AfterLifeViewModel(
     }
 
     fun toggleFavorite(track: TrackEntity) {
+        if (track.id <= 0L) {
+            val newFavorite = !track.isFavorite
+            playbackController.onTrackUpdated(track.copy(isFavorite = newFavorite))
+            val online = streamingTracksById[track.id]
+            if (online != null) {
+                val existingLocal = findMatchingLocalTrack(online, allTracks.value)
+                if (existingLocal != null) {
+                    viewModelScope.launch {
+                        if (existingLocal.isFavorite != newFavorite) {
+                            musicRepository.toggleFavorite(existingLocal)
+                        }
+                    }
+                } else {
+                    downloadManager.markPendingFavorite(online, newFavorite)
+                    downloadManager.enqueueStreamAutoDownload(
+                        track = online,
+                        preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+                        initialDelayMs = 0L
+                    )
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             musicRepository.toggleFavorite(track)
             val newFavorite = !track.isFavorite
@@ -557,65 +861,178 @@ class AfterLifeViewModel(
         }
     }
 
-    // --- Playlist Actions (Local SQLite First + Auto-Sync When Signed In) ---
+    // --- Playlist & Mix Actions (Local SQLite First + Auto-Sync When Signed In) ---
 
-    fun openPlaylist(playlistId: Long?) {
+    fun openPlaylist(playlistId: Long?, playRandomTrack: Boolean = true) {
+        _selectedSuggestedPlaylistId.value = null
         _selectedPlaylistId.value = playlistId
+        if (playlistId != null && playRandomTrack) {
+            viewModelScope.launch {
+                val tracks = runCatching {
+                    musicRepository.observePlaylistTracks(playlistId).first()
+                }.getOrDefault(emptyList())
+                if (tracks.isNotEmpty()) {
+                    val randomIndex = tracks.indices.random()
+                    playbackController.playTracks(tracks, randomIndex, shuffle = false)
+                    recordTrackPlay()
+                }
+            }
+        }
     }
 
-    // --- Artist Profile Actions (Keyless Deezer portraits with local album-art fallback) ---
+    fun openSuggestedMix(mix: SuggestedPlaylist) {
+        _selectedPlaylistId.value = null
+        _selectedSuggestedPlaylistId.value = mix.id
+        if (mix.tracks.isNotEmpty()) {
+            val randomIndex = mix.tracks.indices.random()
+            playbackController.playTracks(mix.tracks, randomIndex, shuffle = false)
+            recordTrackPlay()
+        }
+    }
+
+    fun closeSuggestedMix() {
+        _selectedSuggestedPlaylistId.value = null
+    }
+
+    // --- Artist Profile & Album Discography (Afterlife API + Wikipedia Bio) ---
 
     fun openArtist(artistName: String) {
         val cleaned = artistName.trim()
         if (cleaned.isBlank()) return
+        val current = _selectedArtistName.value
+        if (!current.isNullOrBlank() && !current.equals(cleaned, ignoreCase = true)) {
+            artistBackStack.addLast(current)
+            if (artistBackStack.size > 12) {
+                artistBackStack.removeFirst()
+            }
+        }
+        closeAlbum()
         _selectedArtistName.value = cleaned
         ensureArtistAvatar(cleaned)
-        loadArtistImage(cleaned)
+        loadArtistProfile(cleaned, forceRefresh = false)
+    }
+
+    fun refreshArtistProfile() {
+        val current = _selectedArtistName.value ?: return
+        loadArtistProfile(current, forceRefresh = true)
     }
 
     fun closeArtist() {
+        closeAlbum()
+        if (artistBackStack.isNotEmpty()) {
+            val previous = artistBackStack.removeLast()
+            _selectedArtistName.value = previous
+            loadArtistProfile(previous, forceRefresh = false)
+            return
+        }
         _selectedArtistName.value = null
-        artistImageJob?.cancel()
-        artistImageJob = null
-        _artistImageState.value = UiLoadState.Idle
+        artistProfileJob?.cancel()
+        artistProfileJob = null
+        _artistProfileState.value = UiLoadState.Idle
+    }
+
+    fun openAlbum(album: OnlineAlbum) {
+        _selectedAlbum.value = album
+        loadAlbumTracks(album)
+    }
+
+    fun openOnlinePlaylist(playlist: OnlinePlaylist) {
+        openAlbum(playlist.toOnlineAlbum())
+    }
+
+    fun retrySelectedAlbum() {
+        val album = _selectedAlbum.value ?: return
+        loadAlbumTracks(album)
+    }
+
+    fun closeAlbum() {
+        albumTracksJob?.cancel()
+        albumTracksJob = null
+        _selectedAlbum.value = null
+        _albumTracksState.value = UiLoadState.Idle
+    }
+
+    private fun loadAlbumTracks(album: OnlineAlbum) {
+        albumTracksJob?.cancel()
+        _albumTracksState.value = UiLoadState.Loading
+        albumTracksJob = viewModelScope.launch {
+            apiRepository.getAlbumTracks(album)
+                .onSuccess { tracks ->
+                    _albumTracksState.value = UiLoadState.Success(tracks)
+                }
+                .onFailure { error ->
+                    _albumTracksState.value = UiLoadState.Error(
+                        error.message ?: "Unable to load album tracks."
+                    )
+                }
+        }
     }
 
     fun ensureArtistAvatar(artistName: String) {
         val key = artistName.trim()
         if (key.isBlank()) return
-        if (_artistAvatarUrls.value.containsKey(key) || artistAvatarJobs.containsKey(key)) return
+        if (_artistAvatarUrls.value.containsKey(key) ||
+            artistAvatarJobs.containsKey(key) ||
+            key in attemptedArtistAvatars
+        ) {
+            return
+        }
 
         artistAvatarJobs[key] = viewModelScope.launch {
-            val info = artistImageRepository.lookup(key)
-            val url = info?.imageUrl
-            if (!url.isNullOrBlank()) {
-                _artistAvatarUrls.value = _artistAvatarUrls.value + (key to url)
+            try {
+                val info = artistAvatarSemaphore.withPermit {
+                    artistImageRepository.lookup(key)
+                }
+                attemptedArtistAvatars.add(key)
+                val url = info?.imageUrl
+                if (!url.isNullOrBlank()) {
+                    _artistAvatarUrls.value = _artistAvatarUrls.value + (key to url)
+                }
+            } finally {
+                artistAvatarJobs.remove(key)
             }
-            artistAvatarJobs.remove(key)
         }
     }
 
-    private fun loadArtistImage(artistName: String) {
-        artistImageJob?.cancel()
-        _artistImageState.value = UiLoadState.Loading
-        artistImageJob = viewModelScope.launch {
-            val info = artistImageRepository.lookup(artistName)
-            _artistImageState.value = UiLoadState.Success(info)
+    private fun loadArtistProfile(artistName: String, forceRefresh: Boolean) {
+        artistProfileJob?.cancel()
+        _artistProfileState.value = UiLoadState.Loading
+        artistProfileJob = viewModelScope.launch {
+            try {
+                val profile = apiRepository.fetchFullArtistProfile(
+                    artistName = artistName,
+                    forceRefresh = forceRefresh
+                )
+                _artistProfileState.value = UiLoadState.Success(profile)
+                val portrait = profile.heroImageUrl
+                if (!portrait.isNullOrBlank()) {
+                    _artistAvatarUrls.value = _artistAvatarUrls.value +
+                        (artistName to portrait) +
+                        (profile.name to portrait)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _artistProfileState.value = UiLoadState.Error(
+                    e.message ?: "Unable to load artist profile."
+                )
+            }
         }
     }
 
     fun createPlaylist(name: String, description: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            val newId = musicRepository.createPlaylist(name, description)
+            musicRepository.createPlaylist(name, description)
             currentUserId?.let { uid ->
                 cloudSyncRepository.upsertCloudPlaylist(
                     userId = uid,
-                    playlistDocId = "pl_$newId",
+                    playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
                     name = name,
                     description = description,
                     trackKeys = emptyList()
                 )
+                localSyncService.scheduleSyncAfterLocalChange()
             }
             showSnackbar("Created playlist \"${name.trim()}\"")
         }
@@ -629,11 +1046,12 @@ class AfterLifeViewModel(
             currentUserId?.let { uid ->
                 cloudSyncRepository.upsertCloudPlaylist(
                     userId = uid,
-                    playlistDocId = "pl_$playlistId",
+                    playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
                     name = name,
                     description = null,
                     trackKeys = listOf("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}")
                 )
+                localSyncService.scheduleSyncAfterLocalChange()
             }
             showSnackbar("Added \"${track.title}\" to \"${name.trim()}\"")
         }
@@ -642,7 +1060,13 @@ class AfterLifeViewModel(
     fun renamePlaylist(playlistId: Long, name: String, description: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
+            val previousName = musicRepository.observePlaylist(playlistId).first()?.name
             musicRepository.renamePlaylist(playlistId, name, description)
+            currentUserId?.let { uid ->
+                if (!previousName.isNullOrBlank() && !previousName.equals(name.trim(), ignoreCase = true)) {
+                    cloudSyncRepository.deleteCloudPlaylist(uid, CloudSyncRepository.buildPlaylistDocId(previousName))
+                }
+            }
             syncSinglePlaylistToCloudIfSignedIn(playlistId, name, description)
             showSnackbar("Updated playlist \"${name.trim()}\"")
         }
@@ -655,6 +1079,7 @@ class AfterLifeViewModel(
             }
             musicRepository.deletePlaylist(playlist.id)
             currentUserId?.let { uid ->
+                cloudSyncRepository.deleteCloudPlaylist(uid, CloudSyncRepository.buildPlaylistDocId(playlist.name))
                 cloudSyncRepository.deleteCloudPlaylist(uid, "pl_${playlist.id}")
             }
             showSnackbar("Deleted playlist \"${playlist.name}\"")
@@ -704,14 +1129,15 @@ class AfterLifeViewModel(
         }
         cloudSyncRepository.upsertCloudPlaylist(
             userId = uid,
-            playlistDocId = "pl_$playlistId",
+            playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
             name = name,
             description = description,
             trackKeys = keys
         )
+        localSyncService.scheduleSyncAfterLocalChange()
     }
 
-    // --- Unified Search (Local SQLite + Apple iTunes) ---
+    // --- Unified Search (Local SQLite + Afterlife OpenAPI) ---
 
     fun setUnifiedSearchQuery(query: String) {
         _unifiedSearchQuery.value = query
@@ -734,8 +1160,40 @@ class AfterLifeViewModel(
             _onlineSearchState.value = UiLoadState.Idle
             return
         }
+        recordRecentSearch(cleaned)
         onlineSearchJob = viewModelScope.launch {
             executeOnlineSearch(cleaned)
+        }
+    }
+
+    fun selectSearchSuggestion(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return
+        _unifiedSearchQuery.value = cleaned
+        onlineSearchJob?.cancel()
+        recordRecentSearch(cleaned)
+        onlineSearchJob = viewModelScope.launch {
+            executeOnlineSearch(cleaned)
+        }
+    }
+
+    fun recordRecentSearch(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return
+        viewModelScope.launch {
+            playbackPreferences.addRecentSearch(cleaned)
+        }
+    }
+
+    fun removeRecentSearch(query: String) {
+        viewModelScope.launch {
+            playbackPreferences.removeRecentSearch(query)
+        }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch {
+            playbackPreferences.clearRecentSearches()
         }
     }
 
@@ -747,68 +1205,312 @@ class AfterLifeViewModel(
 
     private suspend fun executeOnlineSearch(query: String) {
         _onlineSearchState.value = UiLoadState.Loading
-        val result = spotifyRepository.searchTracksOnly(query, limit = 20)
+        val result = apiRepository.searchAllCatalog(query)
         _onlineSearchState.value = result.fold(
             onSuccess = { UiLoadState.Success(it) },
-            onFailure = { UiLoadState.Error(it.localizedMessage ?: "Couldn't reach iTunes catalog") }
+            onFailure = { UiLoadState.Error(it.localizedMessage ?: "Couldn't reach Afterlife catalog") }
         )
+    }
+
+    // --- Direct Online Streaming (Instant HTTP 206 playback + auto lyrics + full background download) ---
+
+    fun streamOnlineTrack(
+        track: OnlineTrack,
+        queue: List<OnlineTrack> = listOf(track)
+    ) {
+        val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        val localLibrary = allTracks.value
+        val entities = effectiveQueue.map { item ->
+            val existingLocal = findMatchingLocalTrack(item, localLibrary)
+            if (existingLocal != null) {
+                existingLocal
+            } else {
+                val syntheticId = syntheticStreamId(item)
+                streamingTracksById[syntheticId] = item
+                TrackEntity(
+                    id = syntheticId,
+                    title = item.title,
+                    artist = item.artists,
+                    album = item.albumName,
+                    releaseYear = item.releaseYear,
+                    durationMs = item.durationMs,
+                    audioUri = apiRepository.buildAudioEndpointUrl(item.trackUrl),
+                    coverArtPath = item.coverUrl,
+                    sourceType = TrackSourceType.ONLINE_STREAM,
+                    spotifyTrackId = item.id,
+                    lyrics = streamLyricsCache[syntheticId]
+                )
+            }
+        }
+        val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        playbackController.playTracks(entities, startIndex, shuffle = false)
+        recordTrackPlay()
+    }
+
+    private fun findMatchingLocalTrack(
+        online: OnlineTrack,
+        library: List<TrackEntity>
+    ): TrackEntity? {
+        val normTitle = normalizeTrackKey(online.title)
+        val normArtist = normalizeTrackKey(online.artists)
+        return library.firstOrNull { local ->
+            (!local.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == online.id) ||
+                (normalizeTrackKey(local.title) == normTitle &&
+                    normalizeTrackKey(local.artist) == normArtist)
+        }
+    }
+
+    private fun normalizeTrackKey(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    /**
+     * Hands off a streamed song directly to [SongDownloadManager]'s independent SupervisorJob
+     * scope so the full song (with cover art, tags & synced lyrics) finishes downloading and
+     * saving to local storage even if the user immediately switches to another song.
+     */
+    private fun scheduleBackgroundFullDownloadForStream(track: TrackEntity) {
+        val online = streamingTracksById[track.id] ?: return
+        if (findMatchingLocalTrack(online, allTracks.value) != null) return
+
+        downloadManager.enqueueStreamAutoDownload(
+            track = online,
+            preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+            initialDelayMs = 1_200L
+        )
+    }
+
+    /**
+     * Unified synced-lyrics pipeline for BOTH local and streamed tracks:
+     * - If the track already has time-synced LRC lyrics, does nothing.
+     * - If the track has NO lyrics OR only PLAIN unsynced text, fetches synced LRC from LRCLIB
+     *   and Afterlife API in parallel and upgrades/replaces plain text with synced lyrics.
+     */
+    private fun ensureSyncedLyricsForTrack(
+        track: TrackEntity,
+        force: Boolean = false
+    ) {
+        val existingParsed = LyricsParser.parse(track.lyrics)
+        if (existingParsed.isSynced) {
+            if (force) showSnackbar("Already using synced lyrics for \"${track.title}\"")
+            return
+        }
+
+        val isStream = track.sourceType == TrackSourceType.ONLINE_STREAM || track.id <= 0L
+        if (isStream) {
+            val cached = streamLyricsCache[track.id]
+            if (!cached.isNullOrBlank() && LyricsParser.parse(cached).isSynced) {
+                playbackController.onTrackUpdated(track.copy(lyrics = cached))
+                return
+            }
+        }
+
+        val attemptKey = "${track.id}|${track.title.lowercase()}|${track.artist.lowercase()}"
+        if (!force && attemptKey in attemptedSyncedLyricsKeys) return
+        attemptedSyncedLyricsKeys.add(attemptKey)
+
+        syncedLyricsJob?.cancel()
+        syncedLyricsJob = viewModelScope.launch {
+            // 0. For local tracks whose list projection omitted lyrics to keep RAM low, hydrate
+            // the single active track from Room immediately before hitting disk tags or network.
+            var currentTrack = track
+            if (!isStream && currentTrack.lyrics == null) {
+                val hydrated = musicRepository.getTrackById(currentTrack.id)
+                if (hydrated != null && !hydrated.lyrics.isNullOrBlank()) {
+                    currentTrack = hydrated
+                    playbackController.onTrackUpdated(hydrated)
+                    if (LyricsParser.parse(hydrated.lyrics).isSynced) {
+                        if (force) showSnackbar("Already using synced lyrics for \"${hydrated.title}\"")
+                        return@launch
+                    }
+                }
+            }
+
+            _isFetchingLyrics.value = true
+            try {
+                val hadPlainBefore = !currentTrack.lyrics.isNullOrBlank() &&
+                    !LyricsParser.parse(currentTrack.lyrics).isSynced
+
+                // 1. For local tracks with no cached lyrics yet, check embedded ID3 / sidecar .lrc first.
+                if (!isStream && currentTrack.lyrics.isNullOrBlank()) {
+                    val embedded = musicRepository.extractAndCacheEmbeddedLyrics(currentTrack)
+                    if (embedded != null && !embedded.lyrics.isNullOrBlank()) {
+                        currentTrack = embedded
+                        playbackController.onTrackUpdated(embedded)
+                        if (LyricsParser.parse(embedded.lyrics).isSynced) {
+                            if (force) showSnackbar("Loaded synced lyrics from file tags")
+                            return@launch
+                        }
+                        // Embedded tags only contained plain text — continue to upgrade to synced LRC!
+                    }
+                }
+
+                // 2. Fetch from LRCLIB + Afterlife API in parallel, preferring time-synced LRC.
+                val bestOnline = fetchBestLyricsFromAllSources(currentTrack)
+                val bestText = bestOnline?.trim()?.takeIf { it.isNotBlank() }
+                val bestIsSynced = bestText != null && LyricsParser.parse(bestText).isSynced
+
+                if (bestIsSynced && bestText != null) {
+                    // Always add OR replace plain text with synced LRC!
+                    if (isStream) {
+                        if (streamLyricsCache.size >= 40) streamLyricsCache.clear()
+                        streamLyricsCache[currentTrack.id] = bestText
+                        playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                    } else {
+                        val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
+                        if (updated != null) {
+                            playbackController.onTrackUpdated(updated)
+                        }
+                    }
+                    if (force) {
+                        val verb = if (hadPlainBefore || !currentTrack.lyrics.isNullOrBlank()) {
+                            "Upgraded to synced lyrics"
+                        } else {
+                            "Added synced lyrics"
+                        }
+                        showSnackbar("$verb for \"${currentTrack.title}\"")
+                    }
+                } else if (bestText != null && currentTrack.lyrics.isNullOrBlank()) {
+                    // Only save plain lyrics if the song currently has NO lyrics at all
+                    if (isStream) {
+                        if (streamLyricsCache.size >= 40) streamLyricsCache.clear()
+                        streamLyricsCache[currentTrack.id] = bestText
+                        playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                    } else {
+                        val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
+                        if (updated != null) {
+                            playbackController.onTrackUpdated(updated)
+                        }
+                    }
+                    if (force) {
+                        showSnackbar("Loaded lyrics for \"${currentTrack.title}\" (no synced match yet)")
+                    }
+                } else if (force) {
+                    showSnackbar("No synced match found — try Search Google to grab LRC lyrics")
+                }
+            } finally {
+                _isFetchingLyrics.value = false
+            }
+        }
+    }
+
+    /**
+     * Queries LRCLIB (multi-tier synced-first) and Afterlife API metadata in parallel,
+     * preferring time-synced LRC lyrics whenever available.
+     */
+    private suspend fun fetchBestLyricsFromAllSources(track: TrackEntity): String? = coroutineScope {
+        val lrcLibDeferred = async {
+            runCatching {
+                lyricsRepository.fetchBestLyrics(
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    durationMs = track.durationMs
+                )
+            }.getOrNull()
+        }
+        val apiDeferred = async {
+            runCatching {
+                val knownOnline = streamingTracksById[track.id]
+                val trackUrl = knownOnline?.trackUrl
+                    ?: apiRepository.findBestTrackMatch(track.title, track.artist)?.trackUrl
+                trackUrl?.let { url ->
+                    apiRepository.getTrackMetadata(url, fetchLyrics = true)?.lyrics
+                }
+            }.getOrNull()
+        }
+
+        val lrcLibResult = lrcLibDeferred.await()
+        if (lrcLibResult != null && lrcLibResult.isSynced) {
+            return@coroutineScope lrcLibResult.lyrics
+        }
+        val apiLyrics = apiDeferred.await()?.trim()?.takeIf { it.isNotBlank() }
+        if (apiLyrics != null && LyricsParser.parse(apiLyrics).isSynced) {
+            return@coroutineScope apiLyrics
+        }
+        lrcLibResult?.lyrics ?: apiLyrics
+    }
+
+    fun downloadStreamingTrack(track: TrackEntity) {
+        val online = streamingTracksById[track.id]
+        if (online != null) {
+            downloadOnlineTrack(online, preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics)
+        } else {
+            downloadManager.enqueueRestoreByQuery(
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                releaseYear = track.releaseYear,
+                trackId = track.spotifyTrackId,
+                coverUrl = track.coverArtPath
+            )
+            showSnackbar("Downloading \"${track.title}\" by ${track.artist}")
+        }
+    }
+
+    private fun syntheticStreamId(track: OnlineTrack): Long {
+        val rawHash = (track.id + "|" + track.trackUrl).hashCode().toLong()
+        val positive = kotlin.math.abs(if (rawHash == Long.MIN_VALUE) 1L else rawHash).coerceAtLeast(1L)
+        return -positive
     }
 
     // --- Cover / Tag Matcher for Existing Local Tracks ---
 
-    fun openSpotifyMatcherForTrack(track: TrackEntity) {
+    fun openCoverMatcherForTrack(track: TrackEntity) {
         _matchingTrack.value = track
         val query = listOf(track.title, track.artist)
             .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
             .joinToString(" ")
-        searchSpotifyMatches(query)
+        searchCoverMatches(query)
     }
 
-    fun closeSpotifyMatcher() {
+    fun closeCoverMatcher() {
         _matchingTrack.value = null
-        _spotifyMatchResults.value = UiLoadState.Idle
+        _coverMatchResults.value = UiLoadState.Idle
     }
 
-    fun searchSpotifyMatches(query: String) {
+    fun searchCoverMatches(query: String) {
         viewModelScope.launch {
-            _spotifyMatchResults.value = UiLoadState.Loading
-            val result = spotifyRepository.searchTracksOnly(query, limit = 10)
-            _spotifyMatchResults.value = result.fold(
+            _coverMatchResults.value = UiLoadState.Loading
+            val result = apiRepository.searchSongs(query, limit = 10)
+            _coverMatchResults.value = result.fold(
                 onSuccess = { UiLoadState.Success(it) },
-                onFailure = { UiLoadState.Error(it.localizedMessage ?: "iTunes search failed") }
+                onFailure = { UiLoadState.Error(it.localizedMessage ?: "Catalog search failed") }
             )
         }
     }
 
-    fun applySpotifyMatchToTrack(target: TrackEntity, spotifyTrack: SpotifyTrackItem) {
+    fun applyCoverMatchToTrack(target: TrackEntity, onlineTrack: OnlineTrack) {
         viewModelScope.launch {
-            val coverPath = spotifyRepository.downloadCoverArtToLocal(
-                coverUrl = spotifyTrack.coverUrl,
-                cacheKey = "sp_${spotifyTrack.id}_${target.id}"
+            val coverPath = apiRepository.downloadCoverArtToLocal(
+                coverUrl = onlineTrack.coverUrl,
+                cacheKey = "af_${onlineTrack.id}_${target.id}"
             )
             val updated = musicRepository.updateTrackMetadata(
                 trackId = target.id,
-                title = spotifyTrack.title,
-                artist = spotifyTrack.artists,
-                album = spotifyTrack.albumName.ifBlank { target.album },
-                releaseYear = spotifyTrack.releaseYear.ifBlank { target.releaseYear },
+                title = onlineTrack.title,
+                artist = onlineTrack.artists,
+                album = onlineTrack.albumName.ifBlank { target.album },
+                releaseYear = onlineTrack.releaseYear.ifBlank { target.releaseYear },
                 coverArtPath = coverPath,
-                spotifyTrackId = spotifyTrack.id,
-                spotifyAlbumId = spotifyTrack.albumId,
-                spotifyArtistId = spotifyTrack.primaryArtistId
+                spotifyTrackId = onlineTrack.id,
+                spotifyAlbumId = null,
+                spotifyArtistId = null
             )
             if (updated != null) {
                 playbackController.onTrackUpdated(updated)
             }
-            closeSpotifyMatcher()
-            showSnackbar("Updated cover & tags for \"${spotifyTrack.title}\"")
+            closeCoverMatcher()
+            showSnackbar("Updated cover & tags for \"${onlineTrack.title}\"")
         }
     }
 
-    // --- Exact-Match Offline Downloads + Optional Cloud Backup ---
+    // --- Single-Layer Offline Downloads via Afterlife OpenAPI + Optional Cloud Backup ---
 
-    fun downloadFromItunesTrack(track: SpotifyTrackItem) {
-        downloadManager.enqueueFromSpotifyTrack(track)
+    fun downloadOnlineTrack(
+        track: OnlineTrack,
+        preloadedLyrics: String? = null
+    ) {
+        downloadManager.enqueueOnlineTrack(track, preloadedLyrics = preloadedLyrics)
         currentUserId?.let { uid ->
             viewModelScope.launch {
                 cloudSyncRepository.upsertCloudSavedTrack(
@@ -825,38 +1527,6 @@ class AfterLifeViewModel(
             }
         }
         showSnackbar("Downloading \"${track.title}\" by ${track.artists}")
-    }
-
-    suspend fun lookupItunesMatchesForWebDownload(query: String): List<SpotifyTrackItem> {
-        val cleaned = com.example.data.download.WebAudioTitleSanitizer.sanitizeWebText(query).trim()
-        if (cleaned.length < 2 || com.example.data.download.WebAudioTitleSanitizer.isGenericOrObfuscatedName(cleaned)) {
-            return emptyList()
-        }
-        return spotifyRepository.searchTracksOnly(cleaned, limit = 4)
-            .getOrDefault(emptyList())
-    }
-
-    fun downloadFromWebAudioUrl(
-        audioUrl: String,
-        title: String,
-        artist: String,
-        refererUrl: String?,
-        userAgent: String?,
-        cookieHeader: String?,
-        mimeType: String?,
-        presetTrack: SpotifyTrackItem? = null
-    ) {
-        downloadManager.enqueueFromWebAudioUrl(
-            audioUrl = audioUrl,
-            suggestedTitle = title,
-            suggestedArtist = artist,
-            refererUrl = refererUrl,
-            userAgent = userAgent,
-            cookieHeader = cookieHeader,
-            mimeType = mimeType,
-            presetTrack = presetTrack
-        )
-        showSnackbar("Downloading \"$title\" from web")
     }
 
     fun cancelDownload(taskId: Long) {
@@ -878,52 +1548,23 @@ class AfterLifeViewModel(
     // --- Synced ID3 Lyrics, Auto-Fetch & In-App Google Lyrics Browser (Lark Player Style) ---
 
     fun ensureEmbeddedLyricsLoaded(track: TrackEntity) {
-        if (!track.lyrics.isNullOrBlank()) return
-        viewModelScope.launch {
-            val extracted = musicRepository.extractAndCacheEmbeddedLyrics(track)
-            if (extracted != null && !extracted.lyrics.isNullOrBlank()) {
-                playbackController.onTrackUpdated(extracted)
-            }
-        }
+        ensureSyncedLyricsForTrack(track, force = false)
     }
 
     fun autoFetchLyricsForTrack(track: TrackEntity) {
         if (_isFetchingLyrics.value) return
-        viewModelScope.launch {
-            _isFetchingLyrics.value = true
-            try {
-                // First check embedded ID3 tags / sidecar .lrc in case track was modified on disk
-                val embedded = musicRepository.extractAndCacheEmbeddedLyrics(track)
-                if (embedded != null && !embedded.lyrics.isNullOrBlank()) {
-                    playbackController.onTrackUpdated(embedded)
-                    showSnackbar("Loaded embedded lyrics from file tags")
-                    return@launch
-                }
-
-                val fetched = lyricsRepository.fetchBestLyrics(
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    durationMs = track.durationMs
-                )
-                if (fetched != null) {
-                    val updated = musicRepository.saveTrackLyrics(track.id, fetched.lyrics)
-                    if (updated != null) {
-                        playbackController.onTrackUpdated(updated)
-                    }
-                    val modeLabel = if (fetched.isSynced) "synced lyrics" else "lyrics"
-                    showSnackbar("Saved $modeLabel for \"${track.title}\"")
-                } else {
-                    showSnackbar("No auto-match found — try Search Google to grab lyrics")
-                }
-            } finally {
-                _isFetchingLyrics.value = false
-            }
-        }
+        ensureSyncedLyricsForTrack(track, force = true)
     }
 
     fun openLyricsBrowserForTrack(track: TrackEntity) {
-        _lyricsBrowserTarget.value = LyricsTarget.LibraryTrack(track)
+        if (track.lyrics == null && track.id > 0L) {
+            viewModelScope.launch {
+                val hydrated = musicRepository.getTrackById(track.id) ?: track
+                _lyricsBrowserTarget.value = LyricsTarget.LibraryTrack(hydrated)
+            }
+        } else {
+            _lyricsBrowserTarget.value = LyricsTarget.LibraryTrack(track)
+        }
     }
 
     fun openLyricsBrowserForDownload(task: DownloadTaskEntity) {
@@ -943,15 +1584,21 @@ class AfterLifeViewModel(
 
     fun saveLyricsForTrack(track: TrackEntity, lyricsText: String?) {
         viewModelScope.launch {
-            val updated = musicRepository.saveTrackLyrics(track.id, lyricsText)
-            if (updated != null) {
-                playbackController.onTrackUpdated(updated)
-                val msg = if (updated.lyrics.isNullOrBlank()) {
-                    "Cleared lyrics for \"${track.title}\""
-                } else {
-                    "Saved lyrics to \"${track.title}\""
+            if (track.id <= 0L) {
+                val cleaned = lyricsText?.trim()?.takeIf { it.isNotBlank() }
+                playbackController.onTrackUpdated(track.copy(lyrics = cleaned))
+                showSnackbar(if (cleaned == null) "Cleared lyrics" else "Loaded lyrics for \"${track.title}\"")
+            } else {
+                val updated = musicRepository.saveTrackLyrics(track.id, lyricsText)
+                if (updated != null) {
+                    playbackController.onTrackUpdated(updated)
+                    val msg = if (updated.lyrics.isNullOrBlank()) {
+                        "Cleared lyrics for \"${track.title}\""
+                    } else {
+                        "Saved lyrics to \"${track.title}\""
+                    }
+                    showSnackbar(msg)
                 }
-                showSnackbar(msg)
             }
             if ((_lyricsBrowserTarget.value as? LyricsTarget.LibraryTrack)?.track?.id == track.id) {
                 _lyricsBrowserTarget.value = null
@@ -995,9 +1642,14 @@ class AfterLifeViewModel(
                             durationMs = target.track.durationMs
                         )
                         if (fetched != null) {
-                            val updated = musicRepository.saveTrackLyrics(target.track.id, fetched.lyrics)
-                            if (updated != null) {
-                                playbackController.onTrackUpdated(updated)
+                            if (target.track.id > 0L) {
+                                val updated = musicRepository.saveTrackLyrics(target.track.id, fetched.lyrics)
+                                if (updated != null) {
+                                    playbackController.onTrackUpdated(updated)
+                                }
+                            } else {
+                                streamLyricsCache[target.track.id] = fetched.lyrics
+                                playbackController.onTrackUpdated(target.track.copy(lyrics = fetched.lyrics))
                             }
                             showSnackbar("Saved ${if (fetched.isSynced) "synced " else ""}lyrics for \"${target.title}\"")
                             _lyricsBrowserTarget.value = null

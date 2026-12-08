@@ -8,7 +8,10 @@
 -dontwarn com.google.re2j.**
 -dontwarn org.jaudiotagger.**
 -keep class org.jaudiotagger.** { *; }
--keep class com.example.data.spotify.** { *; }
+-keep class com.example.data.api.** { *; }
+-keep class com.example.data.cloud.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 -keepattributes Signature, InnerClasses, EnclosingMethod
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -keepclassmembers,allowshrinking,allowobfuscation interface * {

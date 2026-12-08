@@ -38,6 +38,16 @@ val ObsidianOutlineStrong = Color(0xFF3A4354)
 val DarkCoralError = Color(0xFFFF7A7A)
 val DarkCoralContainer = Color(0xFF3B1E22)
 
+// AfterLife True AMOLED Pure-Black Palette
+val AmoledCanvas = Color(0xFF000000)
+val AmoledSurface = Color(0xFF0A0A0D)
+val AmoledSurfaceLow = Color(0xFF0E0E12)
+val AmoledSurfaceContainer = Color(0xFF14141A)
+val AmoledSurfaceHigh = Color(0xFF1C1C24)
+val AmoledSurfaceHighest = Color(0xFF262630)
+val AmoledOutline = Color(0xFF1F212B)
+val AmoledOutlineStrong = Color(0xFF2E3140)
+
 // Signature Gradient Avatar Palette (Indigo -> Violet -> Warm Rose)
 val AvatarGradientStart = Color(0xFF5B6CFA)
 val AvatarGradientMid = Color(0xFF9C5BFF)

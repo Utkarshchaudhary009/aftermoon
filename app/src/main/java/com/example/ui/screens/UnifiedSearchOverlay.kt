@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,23 +20,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +42,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,72 +56,328 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.DownloadStatus
+import com.example.data.api.OnlineAlbum
+import com.example.data.api.OnlinePlaylist
+import com.example.data.api.OnlineTrack
+import com.example.data.api.SearchCatalogResults
 import com.example.data.local.DownloadTaskEntity
+import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.data.spotify.SpotifyTrackItem
+import com.example.data.local.TrackSourceType
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.ArtistRowListSkeleton
+import com.example.ui.components.PlaylistMosaicArtwork
+import com.example.ui.components.SearchAllSkeleton
+import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.formatDuration
+import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.UiLoadState
 
+private enum class SearchFilterTab(val label: String) {
+    ALL("All"),
+    SONGS("Songs"),
+    ARTISTS("Artists"),
+    ALBUMS("Albums"),
+    PLAYLISTS("Playlists")
+}
+
+private sealed interface UnifiedSearchEntry {
+    val stableKey: String
+
+    data class LocalEntry(
+        val track: TrackEntity,
+        val localIndex: Int
+    ) : UnifiedSearchEntry {
+        override val stableKey: String = "local_${track.id}"
+    }
+
+    data class CatalogEntry(
+        val song: OnlineTrack
+    ) : UnifiedSearchEntry {
+        override val stableKey: String = "catalog_${song.id}_${song.trackUrl}"
+    }
+}
+
+private data class UnifiedArtistEntry(
+    val stableKey: String,
+    val name: String,
+    val subtitle: String,
+    val localCoverPath: String?,
+    val remoteCoverUrl: String?
+)
+
+private sealed interface UnifiedAlbumEntry {
+    val stableKey: String
+    val title: String
+    val subtitle: String
+
+    data class LocalAlbum(
+        override val title: String,
+        val artist: String,
+        val tracks: List<TrackEntity>,
+        val coverPath: String?
+    ) : UnifiedAlbumEntry {
+        override val stableKey: String = "local_album_${title.lowercase()}_${artist.lowercase()}"
+        override val subtitle: String = "$artist  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}"
+    }
+
+    data class CatalogAlbum(
+        val album: OnlineAlbum
+    ) : UnifiedAlbumEntry {
+        override val stableKey: String = "online_album_${album.id}_${album.albumUrl}"
+        override val title: String = album.title
+        override val subtitle: String = buildString {
+            append(album.artist)
+            album.year?.let { append("  •  $it") }
+        }
+    }
+}
+
+private sealed interface UnifiedPlaylistEntry {
+    val stableKey: String
+    val title: String
+    val subtitle: String
+
+    data class LocalPlaylist(
+        val summary: PlaylistSummary
+    ) : UnifiedPlaylistEntry {
+        override val stableKey: String = "local_pl_${summary.playlist.id}"
+        override val title: String = summary.playlist.name
+        override val subtitle: String = "${summary.trackCount} ${if (summary.trackCount == 1) "song" else "songs"}"
+    }
+
+    data class CatalogPlaylist(
+        val playlist: OnlinePlaylist
+    ) : UnifiedPlaylistEntry {
+        override val stableKey: String = "online_pl_${playlist.id}_${playlist.playlistUrl}"
+        override val title: String = playlist.title
+        override val subtitle: String = buildString {
+            append(playlist.curator.ifBlank { "Playlist" })
+            if (playlist.trackCount > 0) {
+                append("  •  ${playlist.trackCount} songs")
+            }
+        }
+    }
+}
+
+private fun normalizeSearchDedupKey(title: String, artist: String): String {
+    val t = title.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+    val a = artist.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+    return "$t|$a"
+}
+
+private fun normalizeNameKey(name: String): String =
+    name.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnifiedSearchOverlay(
     query: String,
+    recentSearches: List<String>,
     localMatches: List<TrackEntity>,
+    localPlaylistMatches: List<PlaylistSummary>,
+    localArtistMatches: List<ArtistSummary>,
+    artistAvatarUrls: Map<String, String>,
     allLibraryTracks: List<TrackEntity>,
-    onlineState: UiLoadState<List<SpotifyTrackItem>>,
+    onlineState: UiLoadState<SearchCatalogResults>,
     downloadTasks: List<DownloadTaskEntity>,
     playbackState: PlaybackUiState,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
+    onSelectSearchSuggestion: (String) -> Unit,
+    onRecordRecentSearch: (String) -> Unit,
+    onRemoveRecentSearch: (String) -> Unit,
+    onClearRecentSearches: () -> Unit,
     onClearQuery: () -> Unit,
     onClose: () -> Unit,
     onPlayLocalTracks: (List<TrackEntity>, Int) -> Unit,
+    onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onPlayNext: (TrackEntity) -> Unit,
     onAddToQueue: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
     onSearchLyrics: (TrackEntity) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onOpenPlaylist: (Long) -> Unit,
+    onOpenOnlineAlbum: (OnlineAlbum) -> Unit,
+    onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
     onEditMetadata: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
-    onDownloadItunesTrack: (SpotifyTrackItem) -> Unit,
+    onDownloadOnlineTrack: (OnlineTrack) -> Unit,
     onOpenDownloadsSheet: () -> Unit,
-    onOpenWebBrowser: (String) -> Unit,
-    onOpenWebBrowserForTrack: (SpotifyTrackItem) -> Unit,
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     BackHandler(onBack = onClose)
 
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    var selectedTab by rememberSaveable { mutableStateOf(SearchFilterTab.ALL) }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    // Index existing library tracks & active/failed downloads for instant row status badges
-    val libraryByItunesId = remember(allLibraryTracks) {
-        allLibraryTracks.mapNotNull { t -> t.spotifyTrackId?.let { it to t } }.toMap()
-    }
-    val libraryByKey = remember(allLibraryTracks) {
-        allLibraryTracks.associateBy {
-            "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
+    LaunchedEffect(query.isBlank()) {
+        if (query.isBlank()) {
+            selectedTab = SearchFilterTab.ALL
         }
     }
-    val latestTaskByItunesId = remember(downloadTasks) {
-        downloadTasks
-            .filter { !it.spotifyTrackId.isNullOrBlank() }
-            .groupBy { it.spotifyTrackId!! }
-            .mapValues { (_, list) -> list.maxByOrNull { it.id }!! }
+
+    val catalog = (onlineState as? UiLoadState.Success)?.data ?: SearchCatalogResults()
+    val onlineSongs = catalog.songs
+
+    // 1. Unified Songs (Local + Online deduplicated)
+    val unifiedSongs = remember(localMatches, onlineSongs, allLibraryTracks) {
+        val libraryByCatalogId = allLibraryTracks
+            .mapNotNull { t -> t.spotifyTrackId?.takeIf(String::isNotBlank)?.let { it to t } }
+            .toMap()
+        val libraryByNormKey = allLibraryTracks.associateBy {
+            normalizeSearchDedupKey(it.title, it.artist)
+        }
+
+        val entries = mutableListOf<UnifiedSearchEntry>()
+        val seenLocalIds = HashSet<Long>()
+        val seenNormKeys = HashSet<String>()
+
+        localMatches.forEachIndexed { idx, track ->
+            if (seenLocalIds.add(track.id)) {
+                seenNormKeys.add(normalizeSearchDedupKey(track.title, track.artist))
+                entries += UnifiedSearchEntry.LocalEntry(track = track, localIndex = idx)
+            }
+        }
+
+        onlineSongs.forEach { song ->
+            val normKey = normalizeSearchDedupKey(song.title, song.artists)
+            val existingLocal = libraryByCatalogId[song.id] ?: libraryByNormKey[normKey]
+            if (existingLocal != null) {
+                if (seenLocalIds.add(existingLocal.id)) {
+                    seenNormKeys.add(normKey)
+                    val localIdx = allLibraryTracks.indexOfFirst { it.id == existingLocal.id }
+                    entries += UnifiedSearchEntry.LocalEntry(
+                        track = existingLocal,
+                        localIndex = localIdx
+                    )
+                }
+            } else if (seenNormKeys.add(normKey)) {
+                entries += UnifiedSearchEntry.CatalogEntry(song = song)
+            }
+        }
+
+        entries
     }
+
+    // 2. Unified Artists (Local + Online deduplicated)
+    val unifiedArtists = remember(localArtistMatches, catalog.artists, artistAvatarUrls) {
+        val entries = mutableListOf<UnifiedArtistEntry>()
+        val seen = HashSet<String>()
+
+        localArtistMatches.forEach { artist ->
+            val key = normalizeNameKey(artist.name)
+            if (key.isNotBlank() && seen.add(key)) {
+                val cachedUrl = artistAvatarUrls[artist.name]
+                val cover = artist.fallbackCoverPath
+                val isRemote = cover?.startsWith("http", ignoreCase = true) == true
+                entries += UnifiedArtistEntry(
+                    stableKey = "local_artist_$key",
+                    name = artist.name,
+                    subtitle = "${artist.trackCount} ${if (artist.trackCount == 1) "song" else "songs"}",
+                    localCoverPath = if (!isRemote) cover else null,
+                    remoteCoverUrl = cachedUrl ?: if (isRemote) cover else null
+                )
+            }
+        }
+
+        catalog.artists.forEach { artist ->
+            val key = normalizeNameKey(artist.name)
+            if (key.isNotBlank() && seen.add(key)) {
+                entries += UnifiedArtistEntry(
+                    stableKey = "online_artist_${artist.id}_$key",
+                    name = artist.name,
+                    subtitle = artist.primaryGenre?.takeIf(String::isNotBlank) ?: "Artist",
+                    localCoverPath = null,
+                    remoteCoverUrl = artist.artworkUrl
+                )
+            }
+        }
+
+        entries
+    }
+
+    // 3. Unified Albums (Local albums matching query + Online albums)
+    val unifiedAlbums = remember(query, allLibraryTracks, catalog.albums) {
+        val q = query.trim().lowercase()
+        val entries = mutableListOf<UnifiedAlbumEntry>()
+        val seen = HashSet<String>()
+
+        if (q.isNotBlank()) {
+            allLibraryTracks
+                .filter { track ->
+                    val albumName = track.album.trim()
+                    albumName.isNotBlank() &&
+                        !albumName.equals("Unknown Album", ignoreCase = true) &&
+                        !albumName.equals("Singles", ignoreCase = true) &&
+                        (albumName.lowercase().contains(q) || track.artist.lowercase().contains(q))
+                }
+                .groupBy { it.album.trim() }
+                .forEach { (albumTitle, tracks) ->
+                    val primaryArtist = tracks.firstOrNull()?.artist.orEmpty().ifBlank { "Various Artists" }
+                    val key = normalizeSearchDedupKey(albumTitle, primaryArtist)
+                    if (seen.add(key)) {
+                        entries += UnifiedAlbumEntry.LocalAlbum(
+                            title = albumTitle,
+                            artist = primaryArtist,
+                            tracks = tracks,
+                            coverPath = tracks.firstNotNullOfOrNull { it.coverArtPath?.takeIf(String::isNotBlank) }
+                        )
+                    }
+                }
+        }
+
+        catalog.albums.forEach { album ->
+            val key = normalizeSearchDedupKey(album.title, album.artist)
+            if (seen.add(key)) {
+                entries += UnifiedAlbumEntry.CatalogAlbum(album = album)
+            }
+        }
+
+        entries
+    }
+
+    // 4. Unified Playlists (Local playlists + Online playlists)
+    val unifiedPlaylists = remember(localPlaylistMatches, catalog.playlists) {
+        val entries = mutableListOf<UnifiedPlaylistEntry>()
+        val seen = HashSet<String>()
+
+        localPlaylistMatches.forEach { summary ->
+            val key = normalizeNameKey(summary.playlist.name)
+            if (key.isNotBlank()) seen.add(key)
+            entries += UnifiedPlaylistEntry.LocalPlaylist(summary = summary)
+        }
+
+        catalog.playlists.forEach { playlist ->
+            val key = normalizeNameKey(playlist.title)
+            if (key.isBlank() || seen.add(key)) {
+                entries += UnifiedPlaylistEntry.CatalogPlaylist(playlist = playlist)
+            }
+        }
+
+        entries
+    }
+
+    val hasAnyResults = unifiedSongs.isNotEmpty() ||
+        unifiedArtists.isNotEmpty() ||
+        unifiedAlbums.isNotEmpty() ||
+        unifiedPlaylists.isNotEmpty()
 
     Column(
         modifier = Modifier
@@ -130,7 +387,6 @@ fun UnifiedSearchOverlay(
             .imePadding()
             .testTag("unified_search_screen")
     ) {
-        // Minimal Search Header: Back + Quiet Mist Search Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -185,62 +441,164 @@ fun UnifiedSearchOverlay(
         }
 
         if (query.isBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 32.dp),
-                contentAlignment = Alignment.Center
+            val moodChips = remember {
+                listOf(
+                    "Chill",
+                    "Late Night",
+                    "Lo-Fi",
+                    "Workout",
+                    "Indie",
+                    "Hip-Hop",
+                    "Acoustic",
+                    "Electronic"
+                )
+            }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 12.dp,
+                    bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(68.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
+                if (recentSearches.isNotEmpty()) {
+                    item(key = "recent_searches_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Recent searches",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                TextButton(
+                                    onClick = onClearRecentSearches,
+                                    modifier = Modifier.testTag("search_clear_history_btn")
+                                ) {
+                                    Text("Clear")
+                                }
+                            }
+                            recentSearches.forEach { term ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            keyboard?.hide()
+                                            onSelectSearchSuggestion(term)
+                                        }
+                                        .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.History,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = term,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onRemoveRecentSearch(term) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove recent search",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = "Find any song",
-                        style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Matches your offline library and Apple iTunes together. Tap Download to save the exact song with cover art, or browse sites directly.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(22.dp))
-                    FilledTonalButton(
-                        onClick = {
-                            keyboard?.hide()
-                            onOpenWebBrowser("")
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("search_open_web_browser_btn")
-                    ) {
-                        Icon(Icons.Filled.Language, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_browse_web))
+                }
+
+                item(key = "mood_chips_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Explore moods",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            moodChips.forEach { mood ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            keyboard?.hide()
+                                            onSelectSearchSuggestion(mood)
+                                        }
+                                        .testTag("search_mood_${mood.lowercase().replace(" ", "_")}")
+                                ) {
+                                    Text(
+                                        text = mood,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         } else {
+            // Category filter pills: All · Songs · Artists · Albums · Playlists
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SearchFilterTab.entries, key = { it.name }) { tab ->
+                    val selected = selectedTab == tab
+                    Surface(
+                        shape = CircleShape,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { selectedTab = tab }
+                            .testTag("search_tab_${tab.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -249,150 +607,298 @@ fun UnifiedSearchOverlay(
                     top = 4.dp,
                     bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Section 1: Matching songs already in your Library
-                if (localMatches.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "In Your Library",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 6.dp)
-                        )
-                    }
-                    itemsIndexed(localMatches, key = { _, t -> "local_${t.id}" }) { index, track ->
-                        TrackRowItem(
-                            track = track,
-                            isCurrentTrack = playbackState.currentTrack?.id == track.id,
-                            isPlaying = playbackState.isPlaying,
-                            onClick = {
-                                keyboard?.hide()
-                                onPlayLocalTracks(localMatches, index)
-                            },
-                            onToggleFavorite = { onToggleFavorite(track) },
-                            onPlayNext = { onPlayNext(track) },
-                            onAddToQueue = { onAddToQueue(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) },
-                            onMatchSpotifyCover = { onMatchSpotifyCover(track) },
-                            onSearchLyrics = { onSearchLyrics(track) },
-                            onEditMetadata = { onEditMetadata(track) },
-                            onDelete = { onDeleteTrack(track) }
-                        )
-                    }
-                    item { Spacer(Modifier.height(10.dp)) }
-                }
-
-                // Quick Web Sites Search Row (Google MP3 / Archive / Music Sites)
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp, vertical = 6.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                keyboard?.hide()
-                                onOpenWebBrowser(query.trim())
+                when (selectedTab) {
+                    SearchFilterTab.ALL -> {
+                        if (unifiedArtists.isNotEmpty()) {
+                            item(key = "section_artists_carousel") {
+                                Column(
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SearchSectionHeader(
+                                        title = "Artists",
+                                        showSeeAll = unifiedArtists.size > 3,
+                                        onSeeAll = { selectedTab = SearchFilterTab.ARTISTS }
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        items(unifiedArtists.take(10), key = { it.stableKey }) { artist ->
+                                            ArtistSearchCircleCard(
+                                                artist = artist,
+                                                onClick = {
+                                                    keyboard?.hide()
+                                                    onRecordRecentSearch(query)
+                                                    onOpenArtist(artist.name)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            .testTag("search_web_for_query_row")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        }
+
+                        if (unifiedAlbums.isNotEmpty()) {
+                            item(key = "section_albums_carousel") {
+                                Column(
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SearchSectionHeader(
+                                        title = "Albums",
+                                        showSeeAll = unifiedAlbums.size > 3,
+                                        onSeeAll = { selectedTab = SearchFilterTab.ALBUMS }
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        items(unifiedAlbums.take(10), key = { it.stableKey }) { entry ->
+                                            AlbumSearchSquareCard(
+                                                entry = entry,
+                                                onClick = {
+                                                    keyboard?.hide()
+                                                    onRecordRecentSearch(query)
+                                                    when (entry) {
+                                                        is UnifiedAlbumEntry.LocalAlbum -> {
+                                                            onPlayLocalTracks(entry.tracks, 0)
+                                                        }
+                                                        is UnifiedAlbumEntry.CatalogAlbum -> {
+                                                            onOpenOnlineAlbum(entry.album)
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (unifiedPlaylists.isNotEmpty()) {
+                            item(key = "section_playlists_carousel") {
+                                Column(
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SearchSectionHeader(
+                                        title = "Playlists",
+                                        showSeeAll = unifiedPlaylists.size > 3,
+                                        onSeeAll = { selectedTab = SearchFilterTab.PLAYLISTS }
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        items(unifiedPlaylists.take(10), key = { it.stableKey }) { entry ->
+                                            PlaylistSearchSquareCard(
+                                                entry = entry,
+                                                onClick = {
+                                                    keyboard?.hide()
+                                                    onRecordRecentSearch(query)
+                                                    when (entry) {
+                                                        is UnifiedPlaylistEntry.LocalPlaylist -> {
+                                                            onOpenPlaylist(entry.summary.playlist.id)
+                                                        }
+                                                        is UnifiedPlaylistEntry.CatalogPlaylist -> {
+                                                            onOpenOnlinePlaylist(entry.playlist)
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (unifiedSongs.isNotEmpty() &&
+                            (unifiedArtists.isNotEmpty() || unifiedAlbums.isNotEmpty() || unifiedPlaylists.isNotEmpty())
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Language,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Browse web sites for \"${query.trim()}\"",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Open in-app browser to download directly from sites",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            item(key = "section_songs_header") {
+                                SearchSectionHeader(
+                                    title = "Songs",
+                                    showSeeAll = false,
+                                    onSeeAll = {}
                                 )
                             }
                         }
-                    }
-                }
 
-                // Section 2: Apple iTunes Online Results -> One-tap Exact Download
-                item {
-                    Text(
-                        text = "Online  •  iTunes",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp)
-                    )
+                        items(unifiedSongs, key = { it.stableKey }) { entry ->
+                            UnifiedSongEntryRow(
+                                entry = entry,
+                                query = query,
+                                localMatches = localMatches,
+                                allLibraryTracks = allLibraryTracks,
+                                onlineSongs = onlineSongs,
+                                playbackState = playbackState,
+                                onHideKeyboard = { keyboard?.hide() },
+                                onRecordRecentSearch = onRecordRecentSearch,
+                                onPlayLocalTracks = onPlayLocalTracks,
+                                onStreamOnlineTrack = onStreamOnlineTrack,
+                                onToggleFavorite = onToggleFavorite,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onMatchSpotifyCover = onMatchSpotifyCover,
+                                onSearchLyrics = onSearchLyrics,
+                                onOpenArtist = onOpenArtist,
+                                onEditMetadata = onEditMetadata,
+                                onDeleteTrack = onDeleteTrack
+                            )
+                        }
+                    }
+
+                    SearchFilterTab.SONGS -> {
+                        items(unifiedSongs, key = { it.stableKey }) { entry ->
+                            UnifiedSongEntryRow(
+                                entry = entry,
+                                query = query,
+                                localMatches = localMatches,
+                                allLibraryTracks = allLibraryTracks,
+                                onlineSongs = onlineSongs,
+                                playbackState = playbackState,
+                                onHideKeyboard = { keyboard?.hide() },
+                                onRecordRecentSearch = onRecordRecentSearch,
+                                onPlayLocalTracks = onPlayLocalTracks,
+                                onStreamOnlineTrack = onStreamOnlineTrack,
+                                onToggleFavorite = onToggleFavorite,
+                                onPlayNext = onPlayNext,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                onMatchSpotifyCover = onMatchSpotifyCover,
+                                onSearchLyrics = onSearchLyrics,
+                                onOpenArtist = onOpenArtist,
+                                onEditMetadata = onEditMetadata,
+                                onDeleteTrack = onDeleteTrack
+                            )
+                        }
+                        if (unifiedSongs.isEmpty() && onlineState is UiLoadState.Success) {
+                            item(key = "songs_empty") {
+                                SearchEmptyText("No songs found for \"$query\".")
+                            }
+                        }
+                    }
+
+                    SearchFilterTab.ARTISTS -> {
+                        items(unifiedArtists, key = { it.stableKey }) { artist ->
+                            ArtistSearchListRow(
+                                artist = artist,
+                                onClick = {
+                                    keyboard?.hide()
+                                    onRecordRecentSearch(query)
+                                    onOpenArtist(artist.name)
+                                }
+                            )
+                        }
+                        if (unifiedArtists.isEmpty() && onlineState is UiLoadState.Success) {
+                            item(key = "artists_empty") {
+                                SearchEmptyText("No artists found for \"$query\".")
+                            }
+                        }
+                    }
+
+                    SearchFilterTab.ALBUMS -> {
+                        items(unifiedAlbums, key = { it.stableKey }) { entry ->
+                            AlbumSearchListRow(
+                                entry = entry,
+                                onClick = {
+                                    keyboard?.hide()
+                                    onRecordRecentSearch(query)
+                                    when (entry) {
+                                        is UnifiedAlbumEntry.LocalAlbum -> onPlayLocalTracks(entry.tracks, 0)
+                                        is UnifiedAlbumEntry.CatalogAlbum -> onOpenOnlineAlbum(entry.album)
+                                    }
+                                }
+                            )
+                        }
+                        if (unifiedAlbums.isEmpty() && onlineState is UiLoadState.Success) {
+                            item(key = "albums_empty") {
+                                SearchEmptyText("No albums found for \"$query\".")
+                            }
+                        }
+                    }
+
+                    SearchFilterTab.PLAYLISTS -> {
+                        items(unifiedPlaylists, key = { it.stableKey }) { entry ->
+                            PlaylistSearchListRow(
+                                entry = entry,
+                                onClick = {
+                                    keyboard?.hide()
+                                    onRecordRecentSearch(query)
+                                    when (entry) {
+                                        is UnifiedPlaylistEntry.LocalPlaylist -> {
+                                            onOpenPlaylist(entry.summary.playlist.id)
+                                        }
+                                        is UnifiedPlaylistEntry.CatalogPlaylist -> {
+                                            onOpenOnlinePlaylist(entry.playlist)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (unifiedPlaylists.isEmpty() && onlineState is UiLoadState.Success) {
+                            item(key = "playlists_empty") {
+                                SearchEmptyText("No playlists found for \"$query\".")
+                            }
+                        }
+                    }
                 }
 
                 when (onlineState) {
-                    is UiLoadState.Idle -> {
-                        if (query.trim().length < 2) {
-                            item {
-                                Text(
-                                    text = "Keep typing to search iTunes…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)
-                                )
-                            }
-                        }
-                    }
-
                     is UiLoadState.Loading -> {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 32.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(26.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                        item(key = "search_loading") {
+                            Box(modifier = Modifier.padding(top = 6.dp)) {
+                                when (selectedTab) {
+                                    SearchFilterTab.ALL -> {
+                                        if (hasAnyResults) {
+                                            TrackListSkeleton(count = 4, horizontalPadding = 6.dp)
+                                        } else {
+                                            SearchAllSkeleton()
+                                        }
+                                    }
+                                    SearchFilterTab.SONGS -> {
+                                        TrackListSkeleton(count = 6, horizontalPadding = 6.dp)
+                                    }
+                                    SearchFilterTab.ARTISTS -> {
+                                        ArtistRowListSkeleton(count = 6)
+                                    }
+                                    SearchFilterTab.ALBUMS, SearchFilterTab.PLAYLISTS -> {
+                                        TrackListSkeleton(
+                                            count = 6,
+                                            artworkSize = 50.dp,
+                                            artworkCornerRadius = 11.dp,
+                                            horizontalPadding = 6.dp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
 
                     is UiLoadState.Error -> {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        if (!hasAnyResults) {
+                            item(key = "search_error") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 10.dp)
                                 ) {
-                                    Text(
-                                        text = onlineState.message,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = onSubmitSearch) {
-                                        Text("Retry")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = onlineState.message,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = onSubmitSearch) {
+                                            Text("Retry")
+                                        }
                                     }
                                 }
                             }
@@ -400,56 +906,14 @@ fun UnifiedSearchOverlay(
                     }
 
                     is UiLoadState.Success -> {
-                        if (onlineState.data.isEmpty()) {
-                            item {
-                                Text(
-                                    text = "No online songs found for \"$query\".",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 16.dp)
-                                )
-                            }
-                        } else {
-                            items(onlineState.data, key = { "itunes_${it.id}" }) { song ->
-                                val savedTrack = libraryByItunesId[song.id]
-                                    ?: libraryByKey["${song.title.trim().lowercase()}|${song.artists.trim().lowercase()}"]
-                                val activeTask = latestTaskByItunesId[song.id]
-                                val isDownloading = activeTask != null && activeTask.status in setOf(
-                                    DownloadStatus.QUEUED,
-                                    DownloadStatus.RESOLVING,
-                                    DownloadStatus.DOWNLOADING,
-                                    DownloadStatus.TAGGING
-                                )
-                                val isFailed = activeTask?.status == DownloadStatus.FAILED
-
-                                ItunesOnlineSongRow(
-                                    song = song,
-                                    savedTrack = savedTrack,
-                                    isDownloading = isDownloading,
-                                    downloadProgress = activeTask?.progressPercent ?: 0,
-                                    isFailed = isFailed,
-                                    onPlaySaved = { track ->
-                                        keyboard?.hide()
-                                        val idx = allLibraryTracks.indexOfFirst { it.id == track.id }
-                                        if (idx >= 0) {
-                                            onPlayLocalTracks(allLibraryTracks, idx)
-                                        } else {
-                                            onPlayLocalTracks(listOf(track), 0)
-                                        }
-                                    },
-                                    onDownload = {
-                                        keyboard?.hide()
-                                        onDownloadItunesTrack(song)
-                                    },
-                                    onBrowseWeb = {
-                                        keyboard?.hide()
-                                        onOpenWebBrowserForTrack(song)
-                                    },
-                                    onOpenDownloads = onOpenDownloadsSheet
-                                )
+                        if (selectedTab == SearchFilterTab.ALL && !hasAnyResults) {
+                            item(key = "search_empty") {
+                                SearchEmptyText("No results found for \"$query\".")
                             }
                         }
                     }
+
+                    is UiLoadState.Idle -> Unit
                 }
             }
         }
@@ -457,38 +921,463 @@ fun UnifiedSearchOverlay(
 }
 
 @Composable
-private fun ItunesOnlineSongRow(
-    song: SpotifyTrackItem,
-    savedTrack: TrackEntity?,
-    isDownloading: Boolean,
-    downloadProgress: Int,
-    isFailed: Boolean,
-    onPlaySaved: (TrackEntity) -> Unit,
-    onDownload: () -> Unit,
-    onBrowseWeb: () -> Unit,
-    onOpenDownloads: () -> Unit
+private fun SearchSectionHeader(
+    title: String,
+    showSeeAll: Boolean,
+    onSeeAll: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        if (showSeeAll) {
+            TextButton(onClick = onSeeAll) {
+                Text("See all")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchEmptyText(message: String) {
+    Text(
+        text = message,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 6.dp, vertical = 20.dp)
+    )
+}
+
+@Composable
+private fun ArtistSearchCircleCard(
+    artist: UnifiedArtistEntry,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(88.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag("search_artist_card_${artist.name}"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AlbumArtwork(
+            localPath = artist.localCoverPath,
+            remoteUrl = artist.remoteCoverUrl,
+            size = 76.dp,
+            cornerRadius = 38.dp
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = artist.name,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = artist.subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun ArtistSearchListRow(
+    artist: UnifiedArtistEntry,
+    onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable {
-                when {
-                    savedTrack != null -> onPlaySaved(savedTrack)
-                    isDownloading -> onOpenDownloads()
-                    else -> onDownload()
-                }
-            }
+            .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 9.dp)
-            .testTag("itunes_result_${song.id}"),
+            .testTag("search_artist_row_${artist.name}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AlbumArtwork(
-            localPath = null,
-            remoteUrl = song.coverUrl,
-            size = 48.dp,
-            cornerRadius = 11.dp
+            localPath = artist.localCoverPath,
+            remoteUrl = artist.remoteCoverUrl,
+            size = 50.dp,
+            cornerRadius = 25.dp
         )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = artist.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = artist.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open artist",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun AlbumSearchSquareCard(
+    entry: UnifiedAlbumEntry,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(128.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp)
+            .testTag("search_album_card_${entry.stableKey}")
+    ) {
+        when (entry) {
+            is UnifiedAlbumEntry.LocalAlbum -> {
+                val isRemote = entry.coverPath?.startsWith("http", ignoreCase = true) == true
+                AlbumArtwork(
+                    localPath = if (!isRemote) entry.coverPath else null,
+                    remoteUrl = if (isRemote) entry.coverPath else null,
+                    size = 128.dp,
+                    cornerRadius = 14.dp
+                )
+            }
+            is UnifiedAlbumEntry.CatalogAlbum -> {
+                AlbumArtwork(
+                    remoteUrl = entry.album.artworkUrl,
+                    size = 128.dp,
+                    cornerRadius = 14.dp
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = entry.title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = entry.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun AlbumSearchListRow(
+    entry: UnifiedAlbumEntry,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp)
+            .testTag("search_album_row_${entry.stableKey}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when (entry) {
+            is UnifiedAlbumEntry.LocalAlbum -> {
+                val isRemote = entry.coverPath?.startsWith("http", ignoreCase = true) == true
+                AlbumArtwork(
+                    localPath = if (!isRemote) entry.coverPath else null,
+                    remoteUrl = if (isRemote) entry.coverPath else null,
+                    size = 50.dp,
+                    cornerRadius = 11.dp
+                )
+            }
+            is UnifiedAlbumEntry.CatalogAlbum -> {
+                AlbumArtwork(
+                    remoteUrl = entry.album.artworkUrl,
+                    size = 50.dp,
+                    cornerRadius = 11.dp
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = entry.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open album",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun PlaylistSearchSquareCard(
+    entry: UnifiedPlaylistEntry,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(128.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp)
+            .testTag("search_playlist_card_${entry.stableKey}")
+    ) {
+        when (entry) {
+            is UnifiedPlaylistEntry.LocalPlaylist -> {
+                PlaylistMosaicArtwork(
+                    coverPaths = entry.summary.coverPaths,
+                    modifier = Modifier.size(128.dp),
+                    cornerRadius = 14.dp
+                )
+            }
+            is UnifiedPlaylistEntry.CatalogPlaylist -> {
+                AlbumArtwork(
+                    remoteUrl = entry.playlist.artworkUrl,
+                    size = 128.dp,
+                    cornerRadius = 14.dp
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = entry.title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = entry.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PlaylistSearchListRow(
+    entry: UnifiedPlaylistEntry,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 9.dp)
+            .testTag("search_playlist_row_${entry.stableKey}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when (entry) {
+            is UnifiedPlaylistEntry.LocalPlaylist -> {
+                PlaylistMosaicArtwork(
+                    coverPaths = entry.summary.coverPaths,
+                    modifier = Modifier.size(50.dp),
+                    cornerRadius = 11.dp
+                )
+            }
+            is UnifiedPlaylistEntry.CatalogPlaylist -> {
+                AlbumArtwork(
+                    remoteUrl = entry.playlist.artworkUrl,
+                    size = 50.dp,
+                    cornerRadius = 11.dp
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = entry.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open playlist",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun UnifiedSongEntryRow(
+    entry: UnifiedSearchEntry,
+    query: String,
+    localMatches: List<TrackEntity>,
+    allLibraryTracks: List<TrackEntity>,
+    onlineSongs: List<OnlineTrack>,
+    playbackState: PlaybackUiState,
+    onHideKeyboard: () -> Unit,
+    onRecordRecentSearch: (String) -> Unit,
+    onPlayLocalTracks: (List<TrackEntity>, Int) -> Unit,
+    onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
+    onToggleFavorite: (TrackEntity) -> Unit,
+    onPlayNext: (TrackEntity) -> Unit,
+    onAddToQueue: (TrackEntity) -> Unit,
+    onAddToPlaylist: (TrackEntity) -> Unit,
+    onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onSearchLyrics: (TrackEntity) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onEditMetadata: (TrackEntity) -> Unit,
+    onDeleteTrack: (TrackEntity) -> Unit
+) {
+    when (entry) {
+        is UnifiedSearchEntry.LocalEntry -> {
+            val track = entry.track
+            TrackRowItem(
+                track = track,
+                isCurrentTrack = playbackState.currentTrack?.id == track.id,
+                isPlaying = playbackState.isPlaying,
+                onClick = {
+                    onHideKeyboard()
+                    onRecordRecentSearch(query)
+                    val idx = localMatches.indexOfFirst { it.id == track.id }
+                    if (idx >= 0) {
+                        onPlayLocalTracks(localMatches, idx)
+                    } else {
+                        val libIdx = allLibraryTracks.indexOfFirst { it.id == track.id }
+                        if (libIdx >= 0) {
+                            onPlayLocalTracks(allLibraryTracks, libIdx)
+                        } else {
+                            onPlayLocalTracks(listOf(track), 0)
+                        }
+                    }
+                },
+                onToggleFavorite = { onToggleFavorite(track) },
+                onPlayNext = { onPlayNext(track) },
+                onAddToQueue = { onAddToQueue(track) },
+                onAddToPlaylist = { onAddToPlaylist(track) },
+                onMatchSpotifyCover = { onMatchSpotifyCover(track) },
+                onSearchLyrics = { onSearchLyrics(track) },
+                onGoToArtist = {
+                    onHideKeyboard()
+                    onOpenArtist(track.artist)
+                },
+                onEditMetadata = { onEditMetadata(track) },
+                onDelete = { onDeleteTrack(track) }
+            )
+        }
+
+        is UnifiedSearchEntry.CatalogEntry -> {
+            val song = entry.song
+            val currentTrack = playbackState.currentTrack
+            val isCurrent = currentTrack != null &&
+                currentTrack.sourceType == TrackSourceType.ONLINE_STREAM &&
+                currentTrack.spotifyTrackId == song.id
+
+            UnifiedSongSearchRow(
+                song = song,
+                isCurrentTrack = isCurrent,
+                isPlaying = isCurrent && playbackState.isPlaying,
+                isBuffering = isCurrent && playbackState.isBuffering,
+                onTapRow = {
+                    onHideKeyboard()
+                    onRecordRecentSearch(query)
+                    onStreamOnlineTrack(song, onlineSongs)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnifiedSongSearchRow(
+    song: OnlineTrack,
+    isCurrentTrack: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    onTapRow: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (isCurrentTrack) MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f)
+                else Color.Transparent
+            )
+            .clickable(onClick = onTapRow)
+            .padding(horizontal = 6.dp, vertical = 9.dp)
+            .testTag("online_result_${song.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            AlbumArtwork(
+                remoteUrl = song.coverUrl,
+                size = 48.dp,
+                cornerRadius = 11.dp
+            )
+            if (isCurrentTrack) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.width(12.dp))
 
@@ -496,7 +1385,8 @@ private fun ItunesOnlineSongRow(
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (isCurrentTrack) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -514,111 +1404,6 @@ private fun ItunesOnlineSongRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-
-        Spacer(Modifier.width(8.dp))
-
-        if (savedTrack == null && !isDownloading) {
-            IconButton(
-                onClick = onBrowseWeb,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("itunes_web_${song.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Language,
-                    contentDescription = "Search web sites for ${song.title}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-        }
-
-        when {
-            savedTrack != null -> {
-                Surface(
-                    onClick = { onPlaySaved(savedTrack) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = "Saved in library",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-
-            isDownloading -> {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenDownloads),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (downloadProgress in 10..95) {
-                        CircularProgressIndicator(
-                            progress = { downloadProgress / 100f },
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceContainer
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.5.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            isFailed -> {
-                Surface(
-                    onClick = onDownload,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("itunes_retry_${song.id}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Retry download",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
-
-            else -> {
-                Surface(
-                    onClick = onDownload,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("itunes_download_${song.id}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = stringResource(R.string.action_download),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-            }
         }
     }
 }

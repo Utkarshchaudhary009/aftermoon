@@ -49,9 +49,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.api.OnlineTrack
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.data.spotify.SpotifyTrackItem
 import com.example.ui.viewmodel.UiLoadState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -219,11 +219,11 @@ fun EditTrackMetadataDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MatchItunesCoverSheet(
+fun MatchCoverSheet(
     track: TrackEntity,
-    matchState: UiLoadState<List<SpotifyTrackItem>>,
+    matchState: UiLoadState<List<OnlineTrack>>,
     onSearch: (String) -> Unit,
-    onApplyMatch: (SpotifyTrackItem) -> Unit,
+    onApplyMatch: (OnlineTrack) -> Unit,
     onDismiss: () -> Unit
 ) {
     var searchText by remember(track.id) {
@@ -247,11 +247,11 @@ fun MatchItunesCoverSheet(
                 .padding(horizontal = 16.dp)
         ) {
             Text(
-                text = "Match iTunes Cover & Tags",
+                text = "Match Cover & Tags",
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                text = "Choose an official iTunes match to apply its cover art and update the metadata for \"${track.title}\".",
+                text = "Choose a catalog match to apply its cover art and update metadata for \"${track.title}\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
@@ -282,14 +282,12 @@ fun MatchItunesCoverSheet(
 
             when (matchState) {
                 UiLoadState.Loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
+                    TrackListSkeleton(
+                        count = 5,
+                        artworkSize = 56.dp,
+                        artworkCornerRadius = 10.dp,
+                        horizontalPadding = 2.dp
+                    )
                 }
 
                 is UiLoadState.Error -> {
@@ -304,7 +302,7 @@ fun MatchItunesCoverSheet(
                 is UiLoadState.Success -> {
                     if (matchState.data.isEmpty()) {
                         Text(
-                            text = "No iTunes tracks found for that query.",
+                            text = "No matching tracks found for that query.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 20.dp)
@@ -351,7 +349,7 @@ fun MatchItunesCoverSheet(
                                         }
                                         Icon(
                                             Icons.Filled.Check,
-                                            contentDescription = "Apply iTunes cover art",
+                                            contentDescription = "Apply cover art",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }

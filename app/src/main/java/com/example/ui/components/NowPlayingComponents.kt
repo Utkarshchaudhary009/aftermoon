@@ -2,6 +2,9 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -10,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
@@ -51,6 +56,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,34 +72,43 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
+import com.example.data.local.TrackSourceType
 import com.example.data.lyrics.LyricsParser
 import com.example.playback.PlaybackUiState
-import com.example.ui.theme.AlabasterCanvas
-import com.example.ui.theme.CharcoalElevated
-import com.example.ui.theme.CharcoalInk
+import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
+import com.example.ui.theme.rememberArtworkDynamicPalette
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -107,10 +122,13 @@ fun MiniPlayerBar(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
     onToggleFavorite: (TrackEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
+    val dynamicPalette = rememberArtworkDynamicPalette(track.coverArtPath)
+    val haptic = LocalHapticFeedback.current
     val progress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -120,9 +138,25 @@ fun MiniPlayerBar(
             .fillMaxWidth()
             .testTag("mini_player_bar")
             .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+            .pointerInput(track.id) {
+                var totalDragX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { totalDragX = 0f },
+                    onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
+                    onDragEnd = {
+                        if (totalDragX < -64f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipNext()
+                        } else if (totalDragX > 64f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipPrevious()
+                        }
+                    }
+                )
+            }
             .clickable(onClick = onExpand),
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        color = CharcoalElevated,
+        color = dynamicPalette.miniPlayerContainer.copy(alpha = 1f),
         shadowElevation = 10.dp
     ) {
         Column(
@@ -133,7 +167,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AlbumArtwork(
@@ -146,51 +180,78 @@ fun MiniPlayerBar(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = AlabasterCanvas,
+                        color = dynamicPalette.miniPlayerOnContainer,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = SlateMuted,
+                        color = dynamicPalette.miniPlayerMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 IconButton(
-                    onClick = { onToggleFavorite(track) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite(track)
+                    },
                     modifier = Modifier.testTag("mini_player_favorite")
                 ) {
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = stringResource(R.string.cd_favorite),
-                        tint = AlabasterCanvas,
-                        modifier = Modifier.size(22.dp)
+                        tint = dynamicPalette.miniPlayerOnContainer,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
-                Spacer(Modifier.width(4.dp))
-
                 Surface(
-                    onClick = onTogglePlayPause,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    },
                     shape = RoundedCornerShape(13.dp),
-                    color = AlabasterCanvas,
+                    color = dynamicPalette.miniPlayerOnContainer,
                     modifier = Modifier
                         .size(42.dp)
                         .testTag("mini_player_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(
-                                if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
-                            ),
-                            tint = CharcoalInk,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (playbackState.isBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.2.dp,
+                                color = dynamicPalette.miniPlayerContainer
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
+                                ),
+                                tint = dynamicPalette.miniPlayerContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipNext()
+                    },
+                    modifier = Modifier.testTag("mini_player_next")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = stringResource(R.string.cd_next),
+                        tint = dynamicPalette.miniPlayerOnContainer,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
             }
 
@@ -199,8 +260,8 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp),
-                color = AlabasterCanvas.copy(alpha = 0.85f),
-                trackColor = AlabasterCanvas.copy(alpha = 0.14f)
+                color = dynamicPalette.miniPlayerOnContainer.copy(alpha = 0.88f),
+                trackColor = dynamicPalette.miniPlayerOnContainer.copy(alpha = 0.16f)
             )
         }
     }
@@ -216,7 +277,9 @@ fun AudioWaveformSeekBar(
     progress: Float,
     onProgressChange: (Float) -> Unit,
     onProgressChangeFinished: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    inactiveColor: Color = MaterialTheme.colorScheme.outlineVariant
 ) {
     val barCount = 52
     val amplitudes = remember(seedKey) {
@@ -231,9 +294,9 @@ fun AudioWaveformSeekBar(
         }
     }
 
+    val haptic = LocalHapticFeedback.current
     var latestDragProgress by remember { mutableFloatStateOf(progress) }
-    val activeColor = MaterialTheme.colorScheme.primary
-    val inactiveColor = MaterialTheme.colorScheme.outlineVariant
+    var lastHapticStep by remember { mutableIntStateOf(-1) }
 
     Canvas(
         modifier = modifier
@@ -242,6 +305,7 @@ fun AudioWaveformSeekBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onProgressChange(fraction)
                     onProgressChangeFinished(fraction)
                 }
@@ -251,18 +315,27 @@ fun AudioWaveformSeekBar(
                     onDragStart = { offset ->
                         val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         latestDragProgress = fraction
+                        lastHapticStep = (fraction * 18f).roundToInt()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onProgressChange(fraction)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val fraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         latestDragProgress = fraction
+                        val step = (fraction * 18f).roundToInt()
+                        if (step != lastHapticStep) {
+                            lastHapticStep = step
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         onProgressChange(fraction)
                     },
                     onDragEnd = {
+                        lastHapticStep = -1
                         onProgressChangeFinished(latestDragProgress)
                     },
                     onDragCancel = {
+                        lastHapticStep = -1
                         onProgressChangeFinished(latestDragProgress)
                     }
                 )
@@ -317,6 +390,8 @@ fun FullScreenNowPlayingSheet(
     onRemoveFromQueue: (Int) -> Unit
 ) {
     val track = playbackState.currentTrack ?: return
+    val isOnlineStream = track.sourceType == TrackSourceType.ONLINE_STREAM
+    val dynamicPalette = rememberArtworkDynamicPalette(track.coverArtPath)
 
     var showLyricsView by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -333,14 +408,14 @@ fun FullScreenNowPlayingSheet(
         }
     }
 
-    LaunchedEffect(track.id) {
-        if (track.lyrics.isNullOrBlank()) {
-            onEnsureEmbeddedLyrics(track)
-        }
-    }
-
     val parsedLyrics = remember(track.id, track.lyrics) {
         LyricsParser.parse(track.lyrics)
+    }
+
+    LaunchedEffect(track.id) {
+        if (!parsedLyrics.isSynced) {
+            onEnsureEmbeddedLyrics(track)
+        }
     }
 
     var isScrubbing by remember { mutableStateOf(false) }
@@ -358,15 +433,102 @@ fun FullScreenNowPlayingSheet(
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
 
+    val lyricsColorScheme = MaterialTheme.colorScheme.copy(
+        primary = dynamicPalette.accent,
+        onPrimary = dynamicPalette.onAccent,
+        surface = dynamicPalette.lyricsBadgeBackground,
+        surfaceContainer = dynamicPalette.lyricsCardBackground,
+        onSurface = dynamicPalette.onBackground,
+        onSurfaceVariant = dynamicPalette.onBackgroundMuted
+    )
+
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var isDraggingDismiss by remember { mutableStateOf(false) }
+    val dismissThresholdPx = with(density) { 140.dp.toPx() }
+    val animatedDismissOffsetY by animateFloatAsState(
+        targetValue = if (isDraggingDismiss) dismissDragOffsetY else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "now_playing_dismiss_offset"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .testTag("now_playing_screen"),
-        contentAlignment = Alignment.TopCenter
+            .background(
+                Color.Black.copy(
+                    alpha = (1f - (animatedDismissOffsetY / (dismissThresholdPx * 3.5f)).coerceIn(0f, 0.45f))
+                )
+            )
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = animatedDismissOffsetY
+                }
+                .background(Color(0xFF0C0C10))
+                .pointerInput(showLyricsView) {
+                    if (!showLyricsView) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                isDraggingDismiss = true
+                                dismissDragOffsetY = 0f
+                            },
+                            onVerticalDrag = { _, dragAmount ->
+                                dismissDragOffsetY = (dismissDragOffsetY + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                val shouldDismiss = dismissDragOffsetY >= dismissThresholdPx
+                                isDraggingDismiss = false
+                                dismissDragOffsetY = 0f
+                                if (shouldDismiss) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDismiss()
+                                }
+                            },
+                            onDragCancel = {
+                                isDraggingDismiss = false
+                                dismissDragOffsetY = 0f
+                            }
+                        )
+                    }
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to dynamicPalette.backgroundTop.copy(alpha = 1f),
+                                0.55f to dynamicPalette.backgroundTop.copy(alpha = 1f),
+                                1.0f to dynamicPalette.backgroundBottom.copy(alpha = 1f)
+                            )
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                dynamicPalette.glowAccent.copy(alpha = 0.28f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.30f),
+                            radius = size.maxDimension * 0.62f
+                        )
+                    )
+                }
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("now_playing_screen"),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -374,7 +536,7 @@ fun FullScreenNowPlayingSheet(
                 .padding(horizontal = 24.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Minimal Header: Collapse • Now Playing / Lyrics • Lyrics Toggle & Queue
+            // Minimal 1-on-1 Symmetric Header: Collapse • Now Playing / Lyrics • Queue
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -387,41 +549,28 @@ fun FullScreenNowPlayingSheet(
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = stringResource(R.string.cd_close),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = dynamicPalette.onBackground,
                         modifier = Modifier.size(28.dp)
                     )
                 }
 
                 Text(
-                    text = stringResource(if (showLyricsView) R.string.lyrics_title else R.string.now_playing),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = stringResource(if (showLyricsView) R.string.lyrics_title else R.string.now_playing).uppercase(),
+                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = dynamicPalette.onBackgroundMuted
                 )
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showLyricsView = !showLyricsView },
-                        modifier = Modifier.testTag("now_playing_lyrics_toggle")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lyrics,
-                            contentDescription = stringResource(R.string.cd_lyrics),
-                            tint = if (showLyricsView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { showQueueSheet = true },
-                        modifier = Modifier.testTag("now_playing_queue")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = stringResource(R.string.up_next_queue),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                IconButton(
+                    onClick = { showQueueSheet = true },
+                    modifier = Modifier.testTag("now_playing_queue")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = stringResource(R.string.up_next_queue),
+                        tint = dynamicPalette.onBackground,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
 
@@ -441,35 +590,66 @@ fun FullScreenNowPlayingSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     if (lyricsVisible) {
-                        SyncedLyricsView(
-                            track = track,
-                            positionMs = displayedPositionMs,
-                            isFetchingLyrics = isFetchingLyrics,
-                            onSeekTo = onSeekTo,
-                            onAutoFetchLyrics = { onAutoFetchLyrics(track) },
-                            onOpenGoogleBrowser = { onOpenLyricsBrowser(track) },
-                            onOpenEditLyrics = { showEditLyricsDialog = true },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        MaterialTheme(colorScheme = lyricsColorScheme) {
+                            SyncedLyricsView(
+                                track = track,
+                                positionMs = displayedPositionMs,
+                                isFetchingLyrics = isFetchingLyrics,
+                                onSeekTo = onSeekTo,
+                                onAutoFetchLyrics = { onAutoFetchLyrics(track) },
+                                onOpenGoogleBrowser = { onOpenLyricsBrowser(track) },
+                                onOpenEditLyrics = { showEditLyricsDialog = true },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     } else {
+                        val artworkScale by animateFloatAsState(
+                            targetValue = if (playbackState.isPlaying) 1f else 0.92f,
+                            animationSpec = spring(
+                                dampingRatio = 0.74f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "hero_artwork_scale"
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.84f)
                                 .aspectRatio(1f)
+                                .graphicsLayer {
+                                    scaleX = artworkScale
+                                    scaleY = artworkScale
+                                }
                                 .shadow(
-                                    elevation = 22.dp,
+                                    elevation = if (playbackState.isPlaying) 28.dp else 12.dp,
                                     shape = RoundedCornerShape(24.dp),
-                                    ambientColor = Color.Black.copy(alpha = 0.16f),
-                                    spotColor = Color.Black.copy(alpha = 0.18f)
+                                    ambientColor = dynamicPalette.backgroundBottom.copy(alpha = 0.45f),
+                                    spotColor = dynamicPalette.glowAccent.copy(alpha = 0.40f)
                                 )
                                 .clip(RoundedCornerShape(24.dp))
+                                .pointerInput(track.id) {
+                                    var totalDragX = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { totalDragX = 0f },
+                                        onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
+                                        onDragEnd = {
+                                            if (totalDragX < -72f) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSkipNext()
+                                            } else if (totalDragX > 72f) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSkipPrevious()
+                                            }
+                                        }
+                                    )
+                                }
                                 .clickable { showLyricsView = true }
                         ) {
                             AlbumArtwork(
                                 localPath = track.coverArtPath,
                                 size = 340.dp,
                                 cornerRadius = 24.dp,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                tier = ArtworkTier.HERO
                             )
                         }
                     }
@@ -484,13 +664,16 @@ fun FullScreenNowPlayingSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = { onToggleFavorite(track) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleFavorite(track)
+                    },
                     modifier = Modifier.testTag("now_playing_favorite")
                 ) {
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = stringResource(R.string.cd_favorite),
-                        tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else SlateMuted,
+                        tint = if (track.isFavorite) dynamicPalette.accent else dynamicPalette.onBackgroundMuted,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -504,7 +687,7 @@ fun FullScreenNowPlayingSheet(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = dynamicPalette.onBackground,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -513,7 +696,7 @@ fun FullScreenNowPlayingSheet(
                     Text(
                         text = track.artist,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = dynamicPalette.onBackgroundMuted,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -533,7 +716,7 @@ fun FullScreenNowPlayingSheet(
                     Icon(
                         imageVector = Icons.Filled.MoreHoriz,
                         contentDescription = stringResource(R.string.cd_more_options),
-                        tint = SlateMuted,
+                        tint = dynamicPalette.onBackgroundMuted,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -545,6 +728,8 @@ fun FullScreenNowPlayingSheet(
             AudioWaveformSeekBar(
                 seedKey = track.id,
                 progress = sliderValue,
+                activeColor = dynamicPalette.accent,
+                inactiveColor = dynamicPalette.waveformInactive,
                 onProgressChange = {
                     isScrubbing = true
                     scrubPosition = it
@@ -563,13 +748,13 @@ fun FullScreenNowPlayingSheet(
             ) {
                 Text(
                     text = formatDuration(displayedPositionMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MonoNumericStyle,
+                    color = dynamicPalette.onBackgroundMuted
                 )
                 Text(
                     text = formatDuration(playbackState.durationMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SlateMuted
+                    style = MonoNumericStyle,
+                    color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.85f)
                 )
             }
 
@@ -583,16 +768,19 @@ fun FullScreenNowPlayingSheet(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
-                        onClick = onToggleShuffle,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleShuffle()
+                        },
                         modifier = Modifier.testTag("now_playing_shuffle")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Shuffle,
                             contentDescription = stringResource(R.string.cd_shuffle),
                             tint = if (playbackState.shuffleEnabled) {
-                                MaterialTheme.colorScheme.primary
+                                dynamicPalette.accent
                             } else {
-                                SlateMuted
+                                dynamicPalette.onBackgroundMuted
                             },
                             modifier = Modifier.size(22.dp)
                         )
@@ -602,14 +790,17 @@ fun FullScreenNowPlayingSheet(
                             .size(4.dp)
                             .clip(CircleShape)
                             .background(
-                                if (playbackState.shuffleEnabled) MaterialTheme.colorScheme.primary
+                                if (playbackState.shuffleEnabled) dynamicPalette.accent
                                 else Color.Transparent
                             )
                     )
                 }
 
                 IconButton(
-                    onClick = onSkipPrevious,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipPrevious()
+                    },
                     modifier = Modifier
                         .size(52.dp)
                         .testTag("now_playing_previous")
@@ -617,35 +808,49 @@ fun FullScreenNowPlayingSheet(
                     Icon(
                         imageVector = Icons.Filled.SkipPrevious,
                         contentDescription = stringResource(R.string.cd_previous),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = dynamicPalette.onBackground,
                         modifier = Modifier.size(32.dp)
                     )
                 }
 
-                // Solid Charcoal Play/Pause Circle
+                // Dynamic Accent Play/Pause Circle
                 Surface(
-                    onClick = onTogglePlayPause,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onTogglePlayPause()
+                    },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = dynamicPalette.accent,
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .size(68.dp)
                         .testTag("now_playing_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(
-                                if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
-                            ),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(32.dp)
-                        )
+                        if (playbackState.isBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.8.dp,
+                                color = dynamicPalette.onAccent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
+                                ),
+                                tint = dynamicPalette.onAccent,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
                     }
                 }
 
                 IconButton(
-                    onClick = onSkipNext,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSkipNext()
+                    },
                     modifier = Modifier
                         .size(52.dp)
                         .testTag("now_playing_next")
@@ -653,14 +858,17 @@ fun FullScreenNowPlayingSheet(
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = stringResource(R.string.cd_next),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = dynamicPalette.onBackground,
                         modifier = Modifier.size(32.dp)
                     )
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
-                        onClick = onCycleRepeat,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCycleRepeat()
+                        },
                         modifier = Modifier.testTag("now_playing_repeat")
                     ) {
                         val repeatIcon = if (playbackState.repeatMode == RepeatModeState.ONE) {
@@ -672,9 +880,9 @@ fun FullScreenNowPlayingSheet(
                             imageVector = repeatIcon,
                             contentDescription = stringResource(R.string.cd_repeat),
                             tint = if (playbackState.repeatMode != RepeatModeState.OFF) {
-                                MaterialTheme.colorScheme.primary
+                                dynamicPalette.accent
                             } else {
-                                SlateMuted
+                                dynamicPalette.onBackgroundMuted
                             },
                             modifier = Modifier.size(22.dp)
                         )
@@ -685,7 +893,7 @@ fun FullScreenNowPlayingSheet(
                             .clip(CircleShape)
                             .background(
                                 if (playbackState.repeatMode != RepeatModeState.OFF) {
-                                    MaterialTheme.colorScheme.primary
+                                    dynamicPalette.accent
                                 } else {
                                     Color.Transparent
                                 }
@@ -709,9 +917,9 @@ fun FullScreenNowPlayingSheet(
                 onClick = { showLyricsView = !showLyricsView },
                 shape = RoundedCornerShape(14.dp),
                 color = if (showLyricsView) {
-                    MaterialTheme.colorScheme.primary
+                    dynamicPalette.accent
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainer
+                    dynamicPalette.surfaceCard
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -728,9 +936,9 @@ fun FullScreenNowPlayingSheet(
                         imageVector = Icons.Filled.Lyrics,
                         contentDescription = null,
                         tint = if (showLyricsView) {
-                            MaterialTheme.colorScheme.onPrimary
+                            dynamicPalette.onAccent
                         } else {
-                            MaterialTheme.colorScheme.primary
+                            dynamicPalette.accent
                         },
                         modifier = Modifier.size(18.dp)
                     )
@@ -739,13 +947,14 @@ fun FullScreenNowPlayingSheet(
                         text = when {
                             showLyricsView -> "Show Album Cover"
                             !activePreviewLine.isNullOrBlank() -> activePreviewLine
-                            else -> "Lyrics  •  Tap to fetch or search Google"
+                            track.album.isNotBlank() -> "Lyrics  •  ${track.album}"
+                            else -> "Tap to view lyrics"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (showLyricsView) {
-                            MaterialTheme.colorScheme.onPrimary
+                            dynamicPalette.onAccent
                         } else {
-                            MaterialTheme.colorScheme.onSurface
+                            dynamicPalette.onBackground
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -754,6 +963,7 @@ fun FullScreenNowPlayingSheet(
             }
 
             Spacer(Modifier.weight(0.25f))
+        }
         }
     }
 
@@ -811,7 +1021,7 @@ fun FullScreenNowPlayingSheet(
                 )
                 MinimalOptionRow(
                     icon = Icons.Filled.Public,
-                    title = "Search Lyrics on Google",
+                    title = "Find Lyrics",
                     trailing = "",
                     onClick = {
                         showMoreOptionsSheet = false
@@ -819,16 +1029,18 @@ fun FullScreenNowPlayingSheet(
                     },
                     modifier = Modifier.testTag("now_playing_search_lyrics")
                 )
-                MinimalOptionRow(
-                    icon = Icons.Filled.Album,
-                    title = "Match iTunes Cover & Tags",
-                    trailing = "",
-                    onClick = {
-                        showMoreOptionsSheet = false
-                        onMatchSpotifyCover(track)
-                    },
-                    modifier = Modifier.testTag("now_playing_match_spotify")
-                )
+                if (!isOnlineStream) {
+                    MinimalOptionRow(
+                        icon = Icons.Filled.Album,
+                        title = "Fix Cover Art",
+                        trailing = "",
+                        onClick = {
+                            showMoreOptionsSheet = false
+                            onMatchSpotifyCover(track)
+                        },
+                        modifier = Modifier.testTag("now_playing_match_spotify")
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -917,7 +1129,7 @@ fun FullScreenNowPlayingSheet(
                                 } else {
                                     Text(
                                         text = String.format("%02d", index + 1),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MonoNumericStyle,
                                         color = SlateMuted
                                     )
                                 }

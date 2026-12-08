@@ -121,9 +121,11 @@ fun SyncedLyricsView(
             .fillMaxWidth()
             .testTag("synced_lyrics_view"),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+        color = MaterialTheme.colorScheme.surfaceContainer
     ) {
-        if (parsed.isEmpty) {
+        if (parsed.isEmpty && isFetchingLyrics) {
+            LyricsSkeleton(modifier = Modifier.fillMaxSize())
+        } else if (parsed.isEmpty) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -137,7 +139,7 @@ fun SyncedLyricsView(
                     Icon(
                         imageVector = Icons.Filled.Lyrics,
                         contentDescription = null,
-                        tint = SlateMuted,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(Modifier.height(12.dp))
@@ -243,7 +245,7 @@ fun SyncedLyricsView(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        color = MaterialTheme.colorScheme.surface
                     ) {
                         Text(
                             text = if (parsed.isSynced) {
@@ -252,7 +254,7 @@ fun SyncedLyricsView(
                                 stringResource(R.string.lyrics_badge_plain)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
@@ -322,8 +324,8 @@ fun SyncedLyricsView(
                             val textColor by animateColorAsState(
                                 targetValue = when {
                                     isActive -> MaterialTheme.colorScheme.onSurface
-                                    isPast -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.42f)
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f)
+                                    isPast -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
+                                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
                                 },
                                 animationSpec = tween(durationMillis = 220),
                                 label = "lyric_line_color"
@@ -352,7 +354,7 @@ fun SyncedLyricsView(
                                         fontSize = 16.sp,
                                         lineHeight = 25.sp
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }

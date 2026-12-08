@@ -29,13 +29,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timer
@@ -47,6 +52,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -83,11 +89,14 @@ import com.example.data.local.AppThemeMode
 import com.example.data.local.TrackEntity
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.CloudStatsSkeleton
+import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
 import com.example.ui.theme.AvatarGradientStart
 import com.example.ui.viewmodel.UiLoadState
+import com.example.util.AppMemorySnapshot
 import kotlin.math.roundToInt
 
 @Composable
@@ -142,18 +151,30 @@ fun SettingsScreen(
     localTracks: List<TrackEntity>,
     localPlaylistCount: Int,
     isSyncing: Boolean,
+    syncSummary: String?,
     themeMode: AppThemeMode,
     sleepTimerRemainingMs: Long?,
     gaplessPlayback: Boolean,
     crossfadeSeconds: Int,
+    filterLocalRecordings: Boolean,
+    minTrackDurationSeconds: Int,
+    imageCacheSizeLabel: String,
+    memorySnapshot: AppMemorySnapshot,
     onBack: () -> Unit,
     onSyncNow: () -> Unit,
     onRestoreCloudTrack: (CloudSavedTrack) -> Unit,
+    onRestoreAllCloudTracks: (List<CloudSavedTrack>) -> Unit,
     onSignOut: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onGaplessPlaybackChange: (Boolean) -> Unit,
     onCrossfadeSecondsChange: (Int) -> Unit,
+    onFilterLocalRecordingsChange: (Boolean) -> Unit,
+    onMinTrackDurationChange: (Int) -> Unit,
+    onCleanupRecordings: () -> Unit,
+    onClearImageCache: () -> Unit,
+    onRefreshMemory: () -> Unit,
+    onTrimMemoryCaches: () -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportFiles: () -> Unit,
     onImportFolder: () -> Unit
@@ -167,6 +188,7 @@ fun SettingsScreen(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var showCloudLibrary by remember { mutableStateOf(false) }
+    var showAdvancedLibraryTools by remember { mutableStateOf(false) }
 
     val profile = (profileState as? UiLoadState.Success)?.data
     val cloudPlaylists = (cloudPlaylistsState as? UiLoadState.Success)?.data.orEmpty()
@@ -349,25 +371,42 @@ fun SettingsScreen(
                                     )
                                 }
                             } else {
+                                val isCloudInitialLoading =
+                                    profileState is UiLoadState.Loading &&
+                                        cloudPlaylistsState is UiLoadState.Loading &&
+                                        cloudTracksState is UiLoadState.Loading
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.surface,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 10.dp, horizontal = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceEvenly
-                                    ) {
-                                        SettingsStatItem("Plays", (profile?.totalPlays ?: 0L).toString())
-                                        SettingsStatItem("Playlists", cloudPlaylists.size.toString())
-                                        SettingsStatItem("Backed Up", cloudTracks.size.toString())
+                                    if (isCloudInitialLoading) {
+                                        CloudStatsSkeleton()
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 10.dp, horizontal = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceEvenly
+                                        ) {
+                                            SettingsStatItem("Plays", (profile?.totalPlays ?: 0L).toString())
+                                            SettingsStatItem("Playlists", cloudPlaylists.size.toString())
+                                            SettingsStatItem("Backed Up", cloudTracks.size.toString())
+                                        }
                                     }
                                 }
 
-                                if (!syncError.isNullOrBlank()) {
+                                if (!syncSummary.isNullOrBlank()) {
                                     Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = syncSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (!syncError.isNullOrBlank()) {
+                                    Spacer(Modifier.height(6.dp))
                                     Text(
                                         text = syncError,
                                         style = MaterialTheme.typography.bodySmall,
@@ -424,7 +463,15 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                if (cloudTracks.isNotEmpty()) {
+                                if (cloudTracksState is UiLoadState.Loading && cloudTracks.isEmpty()) {
+                                    Spacer(Modifier.height(12.dp))
+                                    TrackListSkeleton(
+                                        count = 3,
+                                        artworkSize = 42.dp,
+                                        artworkCornerRadius = 9.dp,
+                                        horizontalPadding = 2.dp
+                                    )
+                                } else if (cloudTracks.isNotEmpty()) {
                                     Spacer(Modifier.height(12.dp))
                                     Row(
                                         modifier = Modifier
@@ -452,7 +499,30 @@ fun SettingsScreen(
                                     }
 
                                     if (showCloudLibrary) {
-                                        Spacer(Modifier.height(6.dp))
+                                        val missingCount = remember(cloudTracks, localKeySet, localItunesIds) {
+                                            cloudTracks.count { cloud ->
+                                                val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
+                                                key !in localKeySet &&
+                                                    (cloud.itunesTrackId.isNullOrBlank() ||
+                                                        cloud.itunesTrackId !in localItunesIds)
+                                            }
+                                        }
+                                        if (missingCount > 0) {
+                                            Spacer(Modifier.height(6.dp))
+                                            FilledTonalButton(
+                                                onClick = { onRestoreAllCloudTracks(cloudTracks) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(42.dp)
+                                                    .testTag("settings_restore_all_btn")
+                                            ) {
+                                                Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Restore All Missing ($missingCount)")
+                                            }
+                                        }
+                                        Spacer(Modifier.height(8.dp))
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             cloudTracks.forEach { cloudTrack ->
                                                 val key = "${cloudTrack.title.trim().lowercase()}|${cloudTrack.artist.trim().lowercase()}"
@@ -560,6 +630,7 @@ fun SettingsScreen(
                                 val options = listOf(
                                     AppThemeMode.LIGHT to "Light",
                                     AppThemeMode.DARK to "Dark",
+                                    AppThemeMode.AMOLED to "Black",
                                     AppThemeMode.SYSTEM to "System"
                                 )
                                 options.forEach { (mode, label) ->
@@ -837,7 +908,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 4. LOCAL MUSIC — Scan & Import Controls (previously in the 3-dot menu)
+                // 4. LIBRARY & STORAGE — Essential controls first, power-user tools cleanly expandable
                 item {
                     SettingsSectionHeader(title = stringResource(R.string.settings_local_music))
                     Spacer(Modifier.height(8.dp))
@@ -851,29 +922,353 @@ fun SettingsScreen(
                             SettingsActionRow(
                                 icon = Icons.Filled.Refresh,
                                 title = stringResource(R.string.action_scan_device),
+                                subtitle = stringResource(R.string.settings_supported_formats),
                                 onClick = onScanDeviceAudio,
                                 modifier = Modifier.testTag("settings_scan_device")
                             )
+
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
+
                             SettingsActionRow(
-                                icon = Icons.Filled.AudioFile,
-                                title = stringResource(R.string.action_import_files),
-                                onClick = onImportFiles,
-                                modifier = Modifier.testTag("settings_import_files")
+                                icon = Icons.Filled.Image,
+                                title = stringResource(R.string.settings_clear_image_cache),
+                                subtitle = stringResource(
+                                    R.string.settings_clear_image_cache_subtitle,
+                                    imageCacheSizeLabel
+                                ),
+                                onClick = onClearImageCache,
+                                modifier = Modifier.testTag("settings_clear_image_cache")
                             )
+
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
-                            SettingsActionRow(
-                                icon = Icons.Filled.FolderOpen,
-                                title = stringResource(R.string.action_import_folder),
-                                onClick = onImportFolder,
-                                modifier = Modifier.testTag("settings_import_folder")
-                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAdvancedLibraryTools = !showAdvancedLibraryTools }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("settings_advanced_tools_toggle"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Advanced Library Tools",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Icon(
+                                    imageVector = if (showAdvancedLibraryTools) {
+                                        Icons.Filled.KeyboardArrowUp
+                                    } else {
+                                        Icons.Filled.KeyboardArrowDown
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (showAdvancedLibraryTools) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                // Filter Voice & Call Recordings Switch
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onFilterLocalRecordingsChange(!filterLocalRecordings) }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MicOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_filter_recordings),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_filter_recordings_subtitle),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Switch(
+                                        checked = filterLocalRecordings,
+                                        onCheckedChange = onFilterLocalRecordingsChange,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                                        ),
+                                        modifier = Modifier.testTag("settings_filter_recordings_switch")
+                                    )
+                                }
+
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                // Minimum Song Length Pills (Off / 15s / 30s / 60s)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.HourglassBottom,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Column {
+                                                Text(
+                                                    text = stringResource(R.string.settings_min_duration),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.settings_min_duration_subtitle),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (minTrackDurationSeconds <= 0) "Off" else "${minTrackDurationSeconds}s",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (minTrackDurationSeconds > 0) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    val durationOptions = listOf(
+                                        "Off" to 0,
+                                        "15s" to 15,
+                                        "30s" to 30,
+                                        "60s" to 60
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(durationOptions) { (label, secs) ->
+                                            val isActiveOption = minTrackDurationSeconds == secs
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isActiveOption) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                modifier = Modifier
+                                                    .height(40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onMinTrackDurationChange(secs) }
+                                                    .testTag("min_duration_${secs}")
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = if (isActiveOption) {
+                                                            MaterialTheme.colorScheme.onPrimary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                SettingsActionRow(
+                                    icon = Icons.Filled.CleaningServices,
+                                    title = stringResource(R.string.settings_cleanup_recordings),
+                                    subtitle = stringResource(R.string.settings_cleanup_recordings_subtitle),
+                                    onClick = onCleanupRecordings,
+                                    modifier = Modifier.testTag("settings_cleanup_recordings")
+                                )
+
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                SettingsActionRow(
+                                    icon = Icons.Filled.AudioFile,
+                                    title = stringResource(R.string.action_import_files),
+                                    onClick = onImportFiles,
+                                    modifier = Modifier.testTag("settings_import_files")
+                                )
+
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+
+                                SettingsActionRow(
+                                    icon = Icons.Filled.FolderOpen,
+                                    title = stringResource(R.string.action_import_folder),
+                                    onClick = onImportFolder,
+                                    modifier = Modifier.testTag("settings_import_folder")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 5. Live Memory Usage Card
+                item(key = "memory_usage") {
+                    SettingsSectionHeader("Memory Usage")
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_memory_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Memory,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "App RAM: ${memorySnapshot.totalPssLabel}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Device: ${memorySnapshot.deviceRamLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRefreshMemory,
+                                    modifier = Modifier.testTag("settings_memory_refresh_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh memory usage",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Java Heap",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = memorySnapshot.javaHeapLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { memorySnapshot.heapUsageFraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(CircleShape),
+                                    color = if (memorySnapshot.heapUsageFraction > 0.8f) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    trackColor = MaterialTheme.colorScheme.surface
+                                )
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    SettingsStatItem("Total PSS", memorySnapshot.totalPssLabel)
+                                    SettingsStatItem("Native", memorySnapshot.nativeHeapLabel)
+                                    SettingsStatItem("Art RAM", memorySnapshot.artworkRamLabel)
+                                }
+                            }
+
+                            FilledTonalButton(
+                                onClick = onTrimMemoryCaches,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("settings_trim_memory_btn")
+                            ) {
+                                Icon(Icons.Filled.CleaningServices, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Trim Memory Caches", style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -914,6 +1309,7 @@ private fun SettingsStatItem(label: String, value: String) {
 private fun SettingsActionRow(
     icon: ImageVector,
     title: String,
+    subtitle: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -921,7 +1317,7 @@ private fun SettingsActionRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -931,11 +1327,19 @@ private fun SettingsActionRow(
             modifier = Modifier.size(20.dp)
         )
         Spacer(Modifier.width(12.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

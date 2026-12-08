@@ -10,10 +10,24 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TrackDao {
-    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    @Query(
+        """
+        SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
+               coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
+               isFavorite, playCount, addedAt, lastPlayedAt, NULL AS lyrics
+        FROM tracks ORDER BY addedAt DESC
+        """
+    )
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
-    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    @Query(
+        """
+        SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
+               coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
+               isFavorite, playCount, addedAt, lastPlayedAt, NULL AS lyrics
+        FROM tracks ORDER BY addedAt DESC
+        """
+    )
     suspend fun getAllTracksOnce(): List<TrackEntity>
 
     @Query("SELECT audioUri FROM tracks")
@@ -86,7 +100,10 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT t.* FROM tracks t
+        SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
+               t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
+               t.isFavorite, t.playCount, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+        FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
         ORDER BY pt.sortOrder ASC
@@ -96,7 +113,10 @@ interface PlaylistDao {
 
     @Query(
         """
-        SELECT t.* FROM tracks t
+        SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
+               t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
+               t.isFavorite, t.playCount, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+        FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
         ORDER BY pt.sortOrder ASC
@@ -159,6 +179,9 @@ interface PlaylistDao {
 interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
     fun observeAllTasks(): Flow<List<DownloadTaskEntity>>
+
+    @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
+    suspend fun getAllTasksOnce(): List<DownloadTaskEntity>
 
     @Query("SELECT * FROM download_tasks WHERE id = :taskId LIMIT 1")
     suspend fun getTaskById(taskId: Long): DownloadTaskEntity?

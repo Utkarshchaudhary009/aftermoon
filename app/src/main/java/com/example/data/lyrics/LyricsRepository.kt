@@ -35,9 +35,13 @@ class LyricsRepository(
         if (cleanTitle.isBlank()) return@withContext null
 
         val durationSec = (durationMs / 1000L).takeIf { it > 0L }
+        val hasValidArtist = cleanArtist.isNotBlank() &&
+            !cleanArtist.equals("Unknown Artist", ignoreCase = true)
+        val primaryArtist = if (hasValidArtist) extractPrimaryArtist(cleanArtist) else ""
+        var plainFallback: FetchedLyricsResult? = null
 
         // Tier 1: Exact metadata match on LRCLIB /api/get
-        if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
+        if (hasValidArtist) {
             val exact = runCatching {
                 queryLrcLibExact(
                     title = cleanTitle,
@@ -46,21 +50,62 @@ class LyricsRepository(
                     durationSec = durationSec
                 )
             }.getOrNull()
-            if (exact != null) return@withContext exact
+            if (exact != null) {
+                if (exact.isSynced) return@withContext exact
+                plainFallback = exact
+            }
         }
 
-        // Tier 2: Flexible search on LRCLIB /api/search
+        // Tier 2: Flexible search on LRCLIB /api/search with title + full artist
         val searchQuery = listOf(cleanTitle, cleanArtist)
             .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
             .joinToString(" ")
-        runCatching {
+        val searchResult = runCatching {
             queryLrcLibSearch(
                 query = searchQuery,
-                expectedDurationSec = durationSec
+                expectedDurationSec = durationSec,
+                expectedArtist = primaryArtist
             )
         }.onFailure { err ->
             Log.w(TAG, "LRCLIB search failed for '$searchQuery': ${err.message}")
         }.getOrNull()
+        if (searchResult != null) {
+            if (searchResult.isSynced) return@withContext searchResult
+            if (plainFallback == null) plainFallback = searchResult
+        }
+
+        // Tier 3: If artist has featured credits ("Artist A, Artist B"), retry with primary artist only
+        if (primaryArtist.isNotBlank() && !primaryArtist.equals(cleanArtist, ignoreCase = true)) {
+            val primaryQuery = "$cleanTitle $primaryArtist"
+            val primaryResult = runCatching {
+                queryLrcLibSearch(
+                    query = primaryQuery,
+                    expectedDurationSec = durationSec,
+                    expectedArtist = primaryArtist
+                )
+            }.getOrNull()
+            if (primaryResult != null) {
+                if (primaryResult.isSynced) return@withContext primaryResult
+                if (plainFallback == null) plainFallback = primaryResult
+            }
+        }
+
+        // Tier 4: Title-only synced-only search with strict artist/duration match
+        if (hasValidArtist) {
+            val titleOnlyResult = runCatching {
+                queryLrcLibSearch(
+                    query = cleanTitle,
+                    expectedDurationSec = durationSec,
+                    expectedArtist = primaryArtist,
+                    syncedOnly = true
+                )
+            }.getOrNull()
+            if (titleOnlyResult != null && titleOnlyResult.isSynced) {
+                return@withContext titleOnlyResult
+            }
+        }
+
+        plainFallback
     }
 
     private fun queryLrcLibExact(
@@ -100,7 +145,9 @@ class LyricsRepository(
 
     private fun queryLrcLibSearch(
         query: String,
-        expectedDurationSec: Long?
+        expectedDurationSec: Long?,
+        expectedArtist: String = "",
+        syncedOnly: Boolean = false
     ): FetchedLyricsResult? {
         val url = HttpUrl.Builder()
             .scheme("https")
@@ -116,6 +163,8 @@ class LyricsRepository(
             .get()
             .build()
 
+        val normExpectedArtist = expectedArtist.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
         okHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val bodyStr = response.body?.string().orEmpty()
@@ -126,15 +175,36 @@ class LyricsRepository(
             var bestResult: FetchedLyricsResult? = null
             var bestScore = Int.MIN_VALUE
 
-            for (i in 0 until array.length().coerceAtMost(12)) {
+            for (i in 0 until array.length().coerceAtMost(15)) {
                 val obj = array.optJSONObject(i) ?: continue
                 val extracted = extractFromLrcLibObject(obj) ?: continue
-                var score = if (extracted.isSynced) 100 else 30
+                if (syncedOnly && !extracted.isSynced) continue
+
+                var score = if (extracted.isSynced) 120 else 30
+
+                if (normExpectedArtist.isNotBlank()) {
+                    val candArtist = obj.optString("artistName", "")
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9]+"), " ")
+                        .trim()
+                    val artistMatches = candArtist == normExpectedArtist ||
+                        candArtist.contains(normExpectedArtist) ||
+                        normExpectedArtist.contains(candArtist)
+                    if (artistMatches) {
+                        score += 50
+                    } else if (syncedOnly) {
+                        // Avoid matching a completely unrelated artist on title-only lookup
+                        continue
+                    } else {
+                        score -= 30
+                    }
+                }
 
                 if (expectedDurationSec != null) {
                     val candDur = obj.optDouble("duration", -1.0).toLong()
                     if (candDur > 0L) {
                         val diff = abs(candDur - expectedDurationSec)
+                        if (syncedOnly && diff > 15L) continue
                         score += when {
                             diff <= 3L -> 45
                             diff <= 10L -> 28
@@ -173,6 +243,12 @@ class LyricsRepository(
         }
         return null
     }
+
+    private fun extractPrimaryArtist(artist: String): String =
+        artist.split(Regex("""\s*(?:,|&|feat\.?|ft\.?|featuring|with|x|×)\s+""", RegexOption.IGNORE_CASE))
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
 
     private fun cleanQuerySegment(raw: String): String =
         raw.replace(Regex("""\s*[\(\[](?:feat\.?|ft\.?|official\s*(?:audio|video|lyric\s*video)?|lyrics?|hd|hq|remastered[^)\]]*)[\)\]]""", RegexOption.IGNORE_CASE), "")

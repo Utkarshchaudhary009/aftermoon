@@ -134,7 +134,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.guava)
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
-  implementation(libs.newpipe.extractor)
+  // implementation(libs.newpipe.extractor)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)

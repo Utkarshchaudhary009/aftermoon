@@ -2,12 +2,17 @@ package com.example.ui.auth
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -33,6 +38,24 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     addAuthStateListener(listener)
     awaitClose { removeAuthStateListener(listener) }
 }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * Resolve Google Web Client ID directly via R.string.default_web_client_id so Android's
+ * Resource Shrinker (isShrinkResources = true in release builds) never strips it.
+ */
+private fun resolveGoogleWebClientId(context: Context): String? =
+    try {
+        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
+    } catch (e: Exception) {
+        Log.w("Auth", "default_web_client_id resource missing: ${e.message}")
+        null
+    }
 
 /**
  * Silent Auto-Sign-In on startup using GetGoogleIdOption (one credential option per request).
@@ -68,7 +91,8 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val activityContext = context.findActivity() ?: context
+            val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -99,9 +123,15 @@ fun onGoogleSignInClicked(
         return
     }
     val clientId = resolveGoogleWebClientId(context) ?: run {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
         return
     }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Unable to open Google Sign-In from this screen.")
+        return
+    }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
@@ -109,8 +139,7 @@ fun onGoogleSignInClicked(
 
     scope.launch {
         try {
-            val activity = context as? Activity
-            val cred = credentialManager.getCredential(activity ?: context, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -121,9 +150,18 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google account available for Credential Manager: ${e.message}", e)
+            onAuthError("No Google account found on this device. Add one in Android Settings and try again.")
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e("Auth", "Credential Manager provider unavailable", e)
+            onAuthError("Google Play Services is required for Sign-In on this device.")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "Credential Manager unsupported on device", e)
+            onAuthError("Google Sign-In isn't supported on this device configuration.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
         }
     }
 }
@@ -131,16 +169,6 @@ fun onGoogleSignInClicked(
 /**
  * Safe NonCancellable Sign-Out clearing Credential Manager state before signing out of Firebase Auth.
  */
-private fun resolveGoogleWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier(
-        "default_web_client_id",
-        "string",
-        context.packageName
-    )
-    if (resId == 0) return null
-    return context.getString(resId).takeIf { it.isNotBlank() }
-}
-
 fun signOutUser(
     credentialManager: CredentialManager,
     scope: CoroutineScope,

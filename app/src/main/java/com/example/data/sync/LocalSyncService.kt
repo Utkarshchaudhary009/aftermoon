@@ -130,19 +130,22 @@ class LocalSyncService(
                         }
                         WorkInfo.State.SUCCEEDED -> {
                             val synced = latest.outputData.getInt(FirestoreSyncWorker.KEY_SYNCED_COUNT, 0)
+                            val pulled = latest.outputData.getInt(FirestoreSyncWorker.KEY_PULLED_COUNT, 0)
                             val failed = latest.outputData.getInt(FirestoreSyncWorker.KEY_FAILED_COUNT, 0)
                             val syncedAt = latest.outputData.getLong(
                                 FirestoreSyncWorker.KEY_SYNCED_AT_MS,
                                 System.currentTimeMillis()
                             )
-                            val summary = if (failed == 0) {
-                                "Synced $synced item(s) to Firebase Cloud"
-                            } else {
-                                "Synced $synced item(s) ($failed failed)"
+                            val summary = buildString {
+                                append("Synced")
+                                if (synced > 0) append(" • $synced backed up")
+                                if (pulled > 0) append(" • $pulled restored locally")
+                                if (synced == 0 && pulled == 0 && failed == 0) append(" • Up to date")
+                                if (failed > 0) append(" • $failed failed")
                             }
                             _syncStatus.value = LocalSyncStatus(
                                 isSyncing = false,
-                                lastSyncedCount = synced,
+                                lastSyncedCount = synced + pulled,
                                 lastFailedCount = failed,
                                 lastSyncEpochMs = syncedAt,
                                 lastSummary = summary

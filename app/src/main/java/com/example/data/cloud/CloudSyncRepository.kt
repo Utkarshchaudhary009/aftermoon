@@ -117,6 +117,50 @@ class CloudSyncRepository(
         )
     }
 
+    suspend fun fetchCloudPlaylistsOnce(userId: String): Result<List<CloudPlaylist>> {
+        val path = "users/$userId/playlists"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snapshot = db.collection("users").document(uid)
+                .collection("playlists")
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                CloudPlaylist::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchCloudSavedTracksOnce(userId: String): Result<List<CloudSavedTrack>> {
+        val path = "users/$userId/saved_tracks"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snapshot = db.collection("users").document(uid)
+                .collection("saved_tracks")
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                CloudSavedTrack::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -347,6 +391,13 @@ class CloudSyncRepository(
             val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
             val hex = digest.take(12).joinToString("") { "%02x".format(it) }
             return "trk_$hex"
+        }
+
+        fun buildPlaylistDocId(name: String): String {
+            val normalized = name.trim().lowercase()
+            val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+            val hex = digest.take(12).joinToString("") { "%02x".format(it) }
+            return "pl_$hex"
         }
 
         fun sanitizeDocId(raw: String, prefix: String): String {

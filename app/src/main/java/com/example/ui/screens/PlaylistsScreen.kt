@@ -255,6 +255,8 @@ fun PlaylistDetailScreen(
     onSmartShuffle: (Long, List<TrackEntity>) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onMatchSpotifyCover: (TrackEntity) -> Unit,
+    isEditable: Boolean = true,
+    headerLabel: String = "Playlist",
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     BackHandler(onBack = onBack)
@@ -285,18 +287,20 @@ fun PlaylistDetailScreen(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
-            Row {
-                IconButton(
-                    onClick = { showEditDialog = true },
-                    modifier = Modifier.testTag("playlist_edit_btn")
-                ) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Rename playlist")
-                }
-                IconButton(
-                    onClick = { showAddTracksSheet = true },
-                    modifier = Modifier.testTag("playlist_add_tracks_btn")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = "Add songs")
+            if (isEditable) {
+                Row {
+                    IconButton(
+                        onClick = { showEditDialog = true },
+                        modifier = Modifier.testTag("playlist_edit_btn")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Rename playlist")
+                    }
+                    IconButton(
+                        onClick = { showAddTracksSheet = true },
+                        modifier = Modifier.testTag("playlist_add_tracks_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "Add songs")
+                    }
                 }
             }
         }
@@ -325,7 +329,7 @@ fun PlaylistDetailScreen(
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Playlist  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
+                            text = "$headerLabel  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -447,21 +451,13 @@ fun PlaylistDetailScreen(
                     }
                 }
 
-                if (tracks.isNotEmpty()) {
+                if (isSmartShuffleActiveHere && tracks.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Surface(
                         onClick = { onSmartShuffle(playlist.id, tracks) },
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSmartShuffleActiveHere) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f)
-                        },
-                        border = if (isSmartShuffleActiveHere) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                        } else {
-                            null
-                        },
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp)
@@ -479,20 +475,9 @@ fun PlaylistDetailScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = when {
-                                    isSmartShuffleActiveHere ->
-                                        "Smart Shuffle active  •  Prioritizing less-played songs (tap to re-mix)"
-                                    smartSummary.unplayedCount > 0 ->
-                                        "Smart Shuffle boosts ${smartSummary.unplayedCount} unplayed & least-played tracks first"
-                                    else ->
-                                        "Smart Shuffle prioritizes least-played songs for fresher sessions"
-                                },
+                                text = "Smart Shuffle active  •  Tap to re-mix",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isSmartShuffleActiveHere) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -513,40 +498,44 @@ fun PlaylistDetailScreen(
                             modifier = Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("This playlist is empty", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (isEditable) "This playlist is empty" else "No songs in this mix yet",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Add songs from your offline library.",
+                                text = if (isEditable) {
+                                    "Add songs from your library."
+                                } else {
+                                    "Listen to a few more songs and this mix will fill up automatically."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = { showAddTracksSheet = true },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("playlist_empty_add_btn")
-                            ) {
-                                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Add Songs")
+                            if (isEditable) {
+                                Spacer(Modifier.height(14.dp))
+                                Button(
+                                    onClick = { showAddTracksSheet = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("playlist_empty_add_btn")
+                                ) {
+                                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add Songs")
+                                }
                             }
                         }
                     }
                 }
             } else {
                 itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
-                    val playLabel = when (track.playCount) {
-                        0 -> "Unplayed"
-                        1 -> "1 play"
-                        else -> "${track.playCount} plays"
-                    }
+                    var rowMenuOpen by remember(track.id) { mutableStateOf(false) }
                     TrackRowItem(
                         track = track,
                         isCurrentTrack = playbackState.currentTrack?.id == track.id,
                         isPlaying = playbackState.isPlaying,
                         trackNumber = index + 1,
-                        subtitleSuffix = playLabel,
                         onClick = { onPlayTracks(tracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = {},
@@ -555,41 +544,61 @@ fun PlaylistDetailScreen(
                         onMatchSpotifyCover = { onMatchSpotifyCover(track) },
                         onEditMetadata = {},
                         onDelete = {},
-                        extraTrailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { onMoveTrack(playlist.id, index, index - 1) },
-                                    enabled = index > 0
-                                ) {
-                                    Icon(
-                                        Icons.Filled.ArrowUpward,
-                                        contentDescription = "Move track up",
-                                        tint = if (index > 0) MaterialTheme.colorScheme.onSurfaceVariant else SlateMuted.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onMoveTrack(playlist.id, index, index + 1) },
-                                    enabled = index < tracks.lastIndex
-                                ) {
-                                    Icon(
-                                        Icons.Filled.ArrowDownward,
-                                        contentDescription = "Move track down",
-                                        tint = if (index < tracks.lastIndex) MaterialTheme.colorScheme.onSurfaceVariant else SlateMuted.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRemoveTrackFromPlaylist(playlist.id, track) }
-                                ) {
-                                    Icon(
-                                        Icons.Filled.RemoveCircleOutline,
-                                        contentDescription = "Remove from playlist",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                        extraTrailingContent = if (isEditable) {
+                            {
+                                Box {
+                                    IconButton(onClick = { rowMenuOpen = true }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MoreHoriz,
+                                            contentDescription = stringResource(R.string.cd_more_options),
+                                            tint = SlateMuted
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = rowMenuOpen,
+                                        onDismissRequest = { rowMenuOpen = false },
+                                        containerColor = MaterialTheme.colorScheme.surface
+                                    ) {
+                                        if (index > 0) {
+                                            DropdownMenuItem(
+                                                text = { Text("Move Up") },
+                                                leadingIcon = { Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    rowMenuOpen = false
+                                                    onMoveTrack(playlist.id, index, index - 1)
+                                                }
+                                            )
+                                        }
+                                        if (index < tracks.lastIndex) {
+                                            DropdownMenuItem(
+                                                text = { Text("Move Down") },
+                                                leadingIcon = { Icon(Icons.Filled.ArrowDownward, null, Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    rowMenuOpen = false
+                                                    onMoveTrack(playlist.id, index, index + 1)
+                                                }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Remove from Playlist", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.RemoveCircleOutline,
+                                                    null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                rowMenuOpen = false
+                                                onRemoveTrackFromPlaylist(playlist.id, track)
+                                            }
+                                        )
+                                    }
                                 }
                             }
+                        } else {
+                            null
                         }
                     )
                 }

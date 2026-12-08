@@ -1,8 +1,9 @@
 package com.example.data.discovery
 
+import com.example.data.api.AfterLifeApiRepository
+import com.example.data.api.OnlineTrack
 import com.example.data.local.TrackEntity
-import com.example.data.spotify.SpotifyRepository
-import com.example.data.spotify.SpotifyTrackItem
+import com.example.data.local.TrackSourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,13 +18,11 @@ data class SuggestedPlaylist(
 )
 
 /**
- * Lightweight on-device recommendation engine.
- *
- * The feed is seeded entirely from the local library (top artists by play count, favorites and
- * recency), then expanded through the keyless iTunes catalog. No Spotify, no server, no account.
+ * Lightweight recommendation engine seeded from the local library (top artists by play count,
+ * favorites, and recency), expanded exclusively via the Afterlife OpenAPI `/api/v1/search`.
  */
 class RecommendationRepository(
-    private val catalog: SpotifyRepository
+    private val apiRepository: AfterLifeApiRepository
 ) {
 
     fun topSeedArtists(tracks: List<TrackEntity>, limit: Int = 4): List<String> {
@@ -56,7 +55,7 @@ class RecommendationRepository(
     suspend fun recommendTracks(
         tracks: List<TrackEntity>,
         limit: Int = 18
-    ): List<SpotifyTrackItem> = withContext(Dispatchers.IO) {
+    ): List<OnlineTrack> = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext emptyList()
         val seeds = topSeedArtists(tracks, limit = 3)
         if (seeds.isEmpty()) return@withContext emptyList()
@@ -67,11 +66,11 @@ class RecommendationRepository(
             coroutineScope {
                 val batches = seeds.map { seed ->
                     async {
-                        seed to catalog.searchTracksOnly(seed, limit = 12).getOrDefault(emptyList())
+                        seed to apiRepository.searchSongs(seed, limit = 12).getOrDefault(emptyList())
                     }
                 }.awaitAll()
 
-                val picks = mutableListOf<SpotifyTrackItem>()
+                val picks = mutableListOf<OnlineTrack>()
                 val seenIds = mutableSetOf<String>()
                 val perArtistCount = mutableMapOf<String, Int>()
 
@@ -103,6 +102,34 @@ class RecommendationRepository(
         if (tracks.isEmpty()) return emptyList()
         val suggestions = mutableListOf<SuggestedPlaylist>()
 
+        // Recent: most recently listened songs
+        val recent = tracks
+            .filter { it.lastPlayedAt != null || it.playCount > 0 }
+            .sortedByDescending { it.lastPlayedAt ?: 0L }
+            .take(25)
+        if (recent.isNotEmpty()) {
+            suggestions += SuggestedPlaylist(
+                id = "recent",
+                title = "Recent",
+                subtitle = "Recently listened",
+                tracks = recent
+            )
+        }
+
+        // Fresh: newly downloaded songs
+        val fresh = tracks
+            .filter { it.sourceType == TrackSourceType.YT_DOWNLOAD }
+            .sortedByDescending { it.addedAt }
+            .take(25)
+        if (fresh.isNotEmpty()) {
+            suggestions += SuggestedPlaylist(
+                id = "fresh",
+                title = "Fresh",
+                subtitle = "Newly downloaded",
+                tracks = fresh
+            )
+        }
+
         val favorites = tracks.filter { it.isFavorite }
         if (favorites.size >= 2) {
             suggestions += SuggestedPlaylist(
@@ -123,16 +150,6 @@ class RecommendationRepository(
                 title = "On repeat",
                 subtitle = "Your most-played songs",
                 tracks = onRepeat
-            )
-        }
-
-        val fresh = tracks.sortedByDescending { it.addedAt }.take(25)
-        if (fresh.size >= 3) {
-            suggestions += SuggestedPlaylist(
-                id = "fresh",
-                title = "Fresh in your library",
-                subtitle = "Recently added",
-                tracks = fresh
             )
         }
 
@@ -162,7 +179,7 @@ class RecommendationRepository(
             )
         }
 
-        return suggestions.distinctBy { it.id }.take(6)
+        return suggestions.distinctBy { it.id }.take(7)
     }
 
     private fun seedMatchScore(seed: String, artist: String): Int {

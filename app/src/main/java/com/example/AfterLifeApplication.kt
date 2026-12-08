@@ -1,7 +1,16 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.imageLoader
+import coil.memory.MemoryCache
 import com.example.data.MusicRepository
+import com.example.data.api.AfterLifeApiRepository
 import com.example.data.artist.ArtistImageRepository
 import com.example.data.discovery.RecommendationRepository
 import com.example.data.download.SongDownloadManager
@@ -9,18 +18,21 @@ import com.example.data.local.AfterLifeDatabase
 import com.example.data.local.PlaybackPreferences
 import com.example.data.lyrics.LyricsRepository
 import com.example.data.metadata.LocalAudioMetadataParser
-import com.example.data.spotify.SpotifyRepository
 import com.example.data.sync.LocalMediaWatcher
 import com.example.data.sync.LocalSyncService
-import com.example.data.youtube.YouTubeExtractorRepository
 import com.example.playback.PlaybackController
+import com.example.ui.theme.ArtworkSwatchCache
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class AppContainer(application: Application) {
-    private val context = application.applicationContext
+    val appContext: Context = application.applicationContext
+    private val context = appContext
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -44,19 +56,24 @@ class AppContainer(application: Application) {
     }
     val playbackPreferences: PlaybackPreferences = PlaybackPreferences(context)
     val metadataParser: LocalAudioMetadataParser = LocalAudioMetadataParser(context)
-    val musicRepository: MusicRepository = MusicRepository(context, database, metadataParser)
-    val spotifyRepository: SpotifyRepository = SpotifyRepository(okHttpClient, moshi, metadataParser)
-    val artistImageRepository: ArtistImageRepository = ArtistImageRepository(okHttpClient)
+    val musicRepository: MusicRepository = MusicRepository(
+        context = context,
+        database = database,
+        metadataParser = metadataParser,
+        playbackPreferences = playbackPreferences
+    )
+    val afterLifeApiRepository: AfterLifeApiRepository =
+        AfterLifeApiRepository(okHttpClient, moshi, metadataParser)
+    val artistImageRepository: ArtistImageRepository =
+        ArtistImageRepository(afterLifeApiRepository)
     val recommendationRepository: RecommendationRepository =
-        RecommendationRepository(spotifyRepository)
-    val ytRepository: YouTubeExtractorRepository = YouTubeExtractorRepository(okHttpClient)
+        RecommendationRepository(afterLifeApiRepository)
     val lyricsRepository: LyricsRepository = LyricsRepository(okHttpClient)
     val downloadManager: SongDownloadManager = SongDownloadManager(
         context = context,
-        okHttpClient = okHttpClient,
+        baseOkHttpClient = okHttpClient,
         musicRepository = musicRepository,
-        spotifyRepository = spotifyRepository,
-        ytRepository = ytRepository,
+        apiRepository = afterLifeApiRepository,
         lyricsRepository = lyricsRepository
     )
     val playbackController: PlaybackController = PlaybackController(
@@ -68,7 +85,7 @@ class AppContainer(application: Application) {
     val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
 }
 
-class AfterLifeApplication : Application() {
+class AfterLifeApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -77,5 +94,55 @@ class AfterLifeApplication : Application() {
         container = AppContainer(this)
         container.localSyncService.start()
         container.localMediaWatcher.ensureWatching(runCatchUpScan = false)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.08)
+                    .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(false)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, ARTWORK_DISK_CACHE_DIR))
+                    .maxSizeBytes(25L * 1024L * 1024L)
+                    .build()
+            }
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .allowHardware(true)
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(2))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(3))
+            .respectCacheHeaders(false)
+            .build()
+    }
+
+    fun trimAllMemoryCaches() {
+        imageLoader.memoryCache?.clear()
+        ArtworkSwatchCache.clear()
+        if (::container.isInitialized) {
+            container.artistImageRepository.clearMemoryCache()
+            container.afterLifeApiRepository.clearMemoryCaches()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            trimAllMemoryCaches()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimAllMemoryCaches()
+    }
+
+    companion object {
+        const val ARTWORK_DISK_CACHE_DIR = "artwork_cache"
     }
 }

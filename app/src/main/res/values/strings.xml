@@ -4,21 +4,32 @@
 
     <!-- Top Bar & Home -->
     <string name="library_title">afterlife</string>
-    <string name="unified_search_hint">Search songs, artists…</string>
-    <string name="action_scan_device">Scan All MP3s on Phone</string>
+    <string name="unified_search_hint">Songs, artists, albums, playlists</string>
+    <string name="action_scan_device">Scan All Music on Phone</string>
     <string name="action_import_files">Pick Audio Files</string>
     <string name="action_import_folder">Import Folder</string>
     <string name="action_play_all">Play</string>
     <string name="action_shuffle">Shuffle</string>
     <string name="empty_library_title">Quiet &amp; Ready</string>
-    <string name="empty_library_subtitle">Scan your phone for local music, or tap Search to find and download songs with official cover art.</string>
+    <string name="empty_library_subtitle">Scan your phone for local music, or tap Search to find and play any song.</string>
 
     <!-- Home Filter Strip -->
     <string name="filter_all">All</string>
+    <string name="filter_recent">Recent</string>
+    <string name="filter_fresh">Fresh</string>
     <string name="filter_playlists">Playlists</string>
     <string name="filter_artists">Artists</string>
     <string name="filter_favorites">Favorites</string>
     <string name="filter_local">Local</string>
+
+    <!-- Artist Page -->
+    <string name="artist_go_to">Go to Artist</string>
+    <string name="artist_in_your_library">In Your Library</string>
+    <string name="artist_top_songs">Top Songs</string>
+    <string name="artist_albums_singles">Albums &amp; Singles</string>
+    <string name="artist_about">About</string>
+    <string name="artist_related">Related Artists</string>
+    <string name="artist_empty_local">No artists in your library yet.</string>
 
     <!-- Playlists -->
     <string name="playlists_title">Playlists</string>
@@ -62,6 +73,15 @@
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_crossfade_subtitle">Smoothly fade between songs</string>
     <string name="settings_local_music">Local Music</string>
+    <string name="settings_filter_recordings">Filter Voice &amp; Call Recordings</string>
+    <string name="settings_filter_recordings_subtitle">Skip recorder folders, call recordings, and voice notes</string>
+    <string name="settings_min_duration">Minimum Song Length</string>
+    <string name="settings_min_duration_subtitle">Skip short clips, alerts, and quick voice memos</string>
+    <string name="settings_cleanup_recordings">Clean Up Recordings Now</string>
+    <string name="settings_cleanup_recordings_subtitle">Remove detected recordings from library (keeps files on phone)</string>
+    <string name="settings_clear_image_cache">Clear Image Cache</string>
+    <string name="settings_clear_image_cache_subtitle">Free cached cover art &amp; portraits • %1$s used</string>
+    <string name="settings_supported_formats">Supports FLAC, WAV, AIFF, OPUS, M4A, MP3, OGG, AAC</string>
 
     <!-- Lyrics -->
     <string name="lyrics_title">Lyrics</string>
@@ -74,9 +94,4 @@
     <string name="lyrics_badge_synced">Synced • Tap line to seek</string>
     <string name="lyrics_badge_plain">Plain Lyrics</string>
     <string name="cd_lyrics">Toggle Lyrics</string>
-
-    <!-- Web Music Downloader Browser -->
-    <string name="web_browser_title">Web Music Browser</string>
-    <string name="web_browser_hint">Search songs or enter site URL…</string>
-    <string name="action_browse_web">Browse Sites to Download</string>
 </resources>

@@ -2,7 +2,6 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.media3.common.MediaItem
@@ -11,7 +10,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.palette.graphics.Palette
 import com.example.data.MusicRepository
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.RepeatModeState
@@ -172,11 +170,16 @@ class PlaybackController(
             }
 
             Log.e(TAG, "Playback error: ${error.message}", error)
+            val isRemote = _uiState.value.currentTrack?.audioUri?.startsWith("http", ignoreCase = true) == true
             _uiState.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    errorMessage = "Could not play audio file: ${error.localizedMessage ?: "Unsupported or missing file"}"
+                    errorMessage = if (isRemote) {
+                        "Could not stream track: ${error.localizedMessage ?: "Connection timed out"}"
+                    } else {
+                        "Could not play audio file: ${error.localizedMessage ?: "Unsupported or missing file"}"
+                    }
                 )
             }
         }
@@ -262,8 +265,9 @@ class PlaybackController(
                     errorMessage = null
                 )
             }
-            extractAccentColor(targetTrack.coverArtPath)
-            repository.recordPlay(targetTrack.id)
+            if (targetTrack.id > 0L) {
+                repository.recordPlay(targetTrack.id)
+            }
         }
     }
 
@@ -310,8 +314,9 @@ class PlaybackController(
                     errorMessage = null
                 )
             }
-            extractAccentColor(firstTrack.coverArtPath)
-            repository.recordPlay(firstTrack.id)
+            if (firstTrack.id > 0L) {
+                repository.recordPlay(firstTrack.id)
+            }
         }
     }
 
@@ -502,8 +507,14 @@ class PlaybackController(
             var changedCurrent = false
             for (i in queueTracks.indices) {
                 if (queueTracks[i].id == updated.id) {
+                    val previous = queueTracks[i]
                     queueTracks[i] = updated
-                    if (controller != null && i < controller.mediaItemCount) {
+                    val mediaItemChanged = previous.audioUri != updated.audioUri ||
+                        previous.title != updated.title ||
+                        previous.artist != updated.artist ||
+                        previous.album != updated.album ||
+                        previous.coverArtPath != updated.coverArtPath
+                    if (mediaItemChanged && controller != null && i < controller.mediaItemCount) {
                         val item = withContext(Dispatchers.IO) { buildMediaItem(updated) }
                         controller.replaceMediaItem(i, item)
                     }
@@ -518,8 +529,59 @@ class PlaybackController(
                     currentTrack = if (changedCurrent) updated else state.currentTrack
                 )
             }
-            if (changedCurrent) {
-                extractAccentColor(updated.coverArtPath)
+        }
+    }
+
+    /**
+     * When a streamed song finishes downloading in full to local storage in the background,
+     * seamlessly upgrades matching non-active queue entries to the local file (zero interruption
+     * to current playback) and enriches the active track with saved lyrics/favorite if needed.
+     */
+    fun upgradeQueuedStreamTrack(savedLocal: TrackEntity) {
+        scope.launch {
+            val controller = mediaController
+            val currentIdx = controller?.currentMediaItemIndex ?: _uiState.value.currentIndex
+            var queueModified = false
+            var currentUpdated: TrackEntity? = null
+
+            for (i in queueTracks.indices) {
+                val existing = queueTracks[i]
+                if (existing.id >= 0L) continue
+                val matchesById = !savedLocal.spotifyTrackId.isNullOrBlank() &&
+                    existing.spotifyTrackId == savedLocal.spotifyTrackId
+                val matchesByName = existing.title.trim().equals(savedLocal.title.trim(), ignoreCase = true) &&
+                    existing.artist.trim().equals(savedLocal.artist.trim(), ignoreCase = true)
+                if (!matchesById && !matchesByName) continue
+
+                if (i == currentIdx) {
+                    // Don't swap the live MediaItem URI mid-playback so audio never hiccups,
+                    // just enrich lyrics & favorite status in-place.
+                    val merged = existing.copy(
+                        lyrics = existing.lyrics ?: savedLocal.lyrics,
+                        isFavorite = existing.isFavorite || savedLocal.isFavorite
+                    )
+                    if (merged != existing) {
+                        queueTracks[i] = merged
+                        currentUpdated = merged
+                        queueModified = true
+                    }
+                } else {
+                    queueTracks[i] = savedLocal
+                    if (controller != null && i < controller.mediaItemCount) {
+                        val item = withContext(Dispatchers.IO) { buildMediaItem(savedLocal) }
+                        controller.replaceMediaItem(i, item)
+                    }
+                    queueModified = true
+                }
+            }
+
+            if (queueModified) {
+                _uiState.update { state ->
+                    state.copy(
+                        queue = queueTracks.toList(),
+                        currentTrack = currentUpdated ?: state.currentTrack
+                    )
+                }
             }
         }
     }
@@ -542,11 +604,8 @@ class PlaybackController(
                 positionMs = controller.currentPosition.coerceAtLeast(0L)
             )
         }
-        if (current != null) {
-            extractAccentColor(current.coverArtPath)
-            if (recordPlay) {
-                scope.launch { repository.recordPlay(current.id) }
-            }
+        if (current != null && recordPlay && current.id > 0L) {
+            scope.launch { repository.recordPlay(current.id) }
         }
     }
 
@@ -624,6 +683,7 @@ class PlaybackController(
 
     private fun persistCurrentPosition() {
         val current = _uiState.value.currentTrack ?: return
+        if (current.id <= 0L) return
         val pos = mediaController?.currentPosition ?: _uiState.value.positionMs
         scope.launch {
             preferences.saveLastPlayed(current.id, pos)
@@ -636,17 +696,27 @@ class PlaybackController(
             .setArtist(track.artist)
             .setAlbumTitle(track.album.ifBlank { null })
 
-        val coverPath = track.coverArtPath
+        // Never embed raw image bytes into MediaItems: queueing hundreds of tracks would copy
+        // megabytes of artwork across Binder IPC. Pass only a lightweight URI so PlaybackService's
+        // bounded BitmapLoader decodes notification art lazily for the single active track.
+        val coverPath = track.coverArtPath?.trim()
         if (!coverPath.isNullOrBlank()) {
-            val file = File(coverPath)
-            if (file.exists()) {
-                runCatching {
-                    val bytes = file.readBytes()
-                    if (bytes.isNotEmpty()) {
-                        metadataBuilder.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    }
-                    metadataBuilder.setArtworkUri(Uri.fromFile(file))
+            val artworkUri: Uri? = when {
+                coverPath.startsWith("http://", ignoreCase = true) ||
+                    coverPath.startsWith("https://", ignoreCase = true) ||
+                    coverPath.startsWith("content://", ignoreCase = true) -> Uri.parse(coverPath)
+                coverPath.startsWith("file://", ignoreCase = true) -> {
+                    val path = Uri.parse(coverPath).path
+                    val file = path?.let(::File)
+                    if (file != null && file.exists()) Uri.fromFile(file) else null
                 }
+                else -> {
+                    val file = File(coverPath)
+                    if (file.exists()) Uri.fromFile(file) else null
+                }
+            }
+            if (artworkUri != null) {
+                metadataBuilder.setArtworkUri(artworkUri)
             }
         }
 
@@ -655,31 +725,6 @@ class PlaybackController(
             .setUri(Uri.parse(track.audioUri))
             .setMediaMetadata(metadataBuilder.build())
             .build()
-    }
-
-    private fun extractAccentColor(coverArtPath: String?) {
-        scope.launch(Dispatchers.IO) {
-            val extracted = if (!coverArtPath.isNullOrBlank() && File(coverArtPath).exists()) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp = BitmapFactory.decodeFile(coverArtPath, opts)
-                    if (bmp != null) {
-                        val palette = Palette.from(bmp).generate()
-                        bmp.recycle()
-                        palette.getVibrantColor(
-                            palette.getMutedColor(
-                                palette.getDominantColor(PlaybackUiState.DEFAULT_ACCENT_ARGB)
-                            )
-                        )
-                    } else {
-                        PlaybackUiState.DEFAULT_ACCENT_ARGB
-                    }
-                }.getOrDefault(PlaybackUiState.DEFAULT_ACCENT_ARGB)
-            } else {
-                PlaybackUiState.DEFAULT_ACCENT_ARGB
-            }
-            _uiState.update { it.copy(accentColorArgb = extracted) }
-        }
     }
 
     private fun RepeatModeState.toPlayerRepeatMode(): Int = when (this) {

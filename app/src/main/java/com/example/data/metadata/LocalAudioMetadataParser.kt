@@ -54,8 +54,25 @@ class LocalAudioMetadataParser(private val context: Context) {
         File(context.filesDir, "covers").apply { if (!exists()) mkdirs() }
     }
 
+    fun hasCachedCover(key: String): String? {
+        return runCatching {
+            val hash = sha256Hex(key).take(24)
+            val baseDirCanonical = coversDir.canonicalFile
+            val outFile = File(baseDirCanonical, "cover_$hash.jpg").canonicalFile
+            if (outFile.path.startsWith(baseDirCanonical.path + File.separator) &&
+                outFile.exists() &&
+                outFile.length() > 0L
+            ) {
+                outFile.absolutePath
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     suspend fun parseUri(uri: Uri): ParsedAudioMetadata = withContext(Dispatchers.IO) {
-        val displayName = resolveDisplayName(uri) ?: uri.lastPathSegment ?: "Unknown Track"
+        val (resolvedName, resolvedSizeBytes) = resolveDisplayNameAndSize(uri)
+        val displayName = resolvedName ?: uri.lastPathSegment ?: "Unknown Track"
         val extension = displayName.substringAfterLast('.', "").lowercase()
             .takeIf { it in SUPPORTED_TAGGER_EXTENSIONS }
 
@@ -69,8 +86,10 @@ class LocalAudioMetadataParser(private val context: Context) {
         var lyrics: String? = null
         var jaudiotaggerSucceeded = false
 
-        // Tier 1: Parse with jaudiotagger-android using a temporary local copy for SAF URIs
-        if (extension != null) {
+        // Tier 1: Parse with jaudiotagger-android using a temporary local copy for SAF URIs,
+        // skipping temp copies for very large lossless files (>15 MB) so bulk scans stay fast and low-memory.
+        val allowTempCopy = resolvedSizeBytes == null || resolvedSizeBytes <= MAX_TEMP_COPY_BYTES
+        if (extension != null && allowTempCopy) {
             val tempFile = copyUriToTempFile(uri, extension)
             if (tempFile != null) {
                 try {
@@ -275,7 +294,9 @@ class LocalAudioMetadataParser(private val context: Context) {
                 return@withContext fromTag ?: readSidecarLrc(file)
             }
 
-            val displayName = resolveDisplayName(uri) ?: uri.lastPathSegment ?: return@withContext null
+            val (resolvedName, resolvedSize) = resolveDisplayNameAndSize(uri)
+            val displayName = resolvedName ?: uri.lastPathSegment ?: return@withContext null
+            if (resolvedSize != null && resolvedSize > MAX_TEMP_COPY_BYTES) return@withContext null
             val ext = displayName.substringAfterLast('.', "").lowercase()
                 .takeIf { it in SUPPORTED_TAGGER_EXTENSIONS } ?: "mp3"
             val tempFile = copyUriToTempFile(uri, ext) ?: return@withContext null
@@ -373,24 +394,35 @@ class LocalAudioMetadataParser(private val context: Context) {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val maxDim = max(bounds.outWidth, bounds.outHeight)
-            val sampleSize = if (maxDim > 720) maxDim / 720 else 1
+            var sampleSize = 1
+            while (maxDim / sampleSize > MAX_COVER_DIMENSION_PX * 2) {
+                sampleSize *= 2
+            }
+            if (maxDim / sampleSize > MAX_COVER_DIMENSION_PX && sampleSize == 1) {
+                sampleSize = (maxDim / MAX_COVER_DIMENSION_PX).coerceAtLeast(1)
+            }
 
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize.coerceAtLeast(1) }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(1)
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                 ?: return@withContext null
 
-            val hash = sha256Hex(key).take(24)
-            val baseDirCanonical = coversDir.canonicalFile
-            val outFile = File(baseDirCanonical, "cover_$hash.jpg").canonicalFile
-            if (!outFile.path.startsWith(baseDirCanonical.path + File.separator)) {
+            try {
+                val hash = sha256Hex(key).take(24)
+                val baseDirCanonical = coversDir.canonicalFile
+                val outFile = File(baseDirCanonical, "cover_$hash.jpg").canonicalFile
+                if (!outFile.path.startsWith(baseDirCanonical.path + File.separator)) {
+                    return@withContext null
+                }
+                FileOutputStream(outFile).use { fos ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                }
+                outFile.absolutePath
+            } finally {
                 bitmap.recycle()
-                return@withContext null
             }
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
-            }
-            bitmap.recycle()
-            outFile.absolutePath
         } catch (e: Exception) {
             Log.w(TAG, "Failed saving cover image: ${e.message}")
             null
@@ -522,22 +554,27 @@ class LocalAudioMetadataParser(private val context: Context) {
         }
     }
 
-    private fun resolveDisplayName(uri: Uri): String? {
+    private fun resolveDisplayNameAndSize(uri: Uri): Pair<String?, Long?> {
         return try {
             context.contentResolver.query(
                 uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
                 null,
                 null,
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) cursor.getString(idx) else null
-                } else null
-            }
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        cursor.getLong(sizeIdx).takeIf { it > 0L }
+                    } else null
+                    name to size
+                } else null to null
+            } ?: (null to null)
         } catch (_: Exception) {
-            null
+            null to null
         }
     }
 
@@ -584,8 +621,14 @@ class LocalAudioMetadataParser(private val context: Context) {
     companion object {
         private const val TAG = "LocalAudioMetadataParser"
         private const val MAX_LYRICS_CHARS = 64_000
-        private val SUPPORTED_TAGGER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg", "wav", "wma", "aac")
+        private const val MAX_COVER_DIMENSION_PX = 512
+        private const val MAX_TEMP_COPY_BYTES = 15L * 1024L * 1024L
+        private val SUPPORTED_TAGGER_EXTENSIONS = setOf(
+            "mp3", "m4a", "mp4", "flac", "ogg", "wav", "aif", "aiff", "wma", "aac"
+        )
         private val WRITABLE_TAGGER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg")
-        private val EMBEDDED_ART_RETRIEVER_EXTENSIONS = setOf("mp3", "m4a", "mp4", "flac", "ogg")
+        private val EMBEDDED_ART_RETRIEVER_EXTENSIONS = setOf(
+            "mp3", "m4a", "mp4", "flac", "ogg", "opus", "wav", "aif", "aiff", "aac", "webm"
+        )
     }
 }
