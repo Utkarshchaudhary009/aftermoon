@@ -54,10 +54,30 @@ class RecommendationRepository(
 
     suspend fun recommendTracks(
         tracks: List<TrackEntity>,
+        tasteProfile: UserTasteProfile? = null,
         limit: Int = 18
     ): List<OnlineTrack> = withContext(Dispatchers.IO) {
         if (tracks.isEmpty()) return@withContext emptyList()
-        val seeds = topSeedArtists(tracks, limit = 3)
+        val skippedArtistSet = tasteProfile?.skippedArtists
+            ?.map { it.trim().lowercase() }
+            ?.toSet()
+            .orEmpty()
+        val skippedTrackKeys = tasteProfile?.skippedTrackKeys.orEmpty()
+
+        val seeds = buildList {
+            tasteProfile?.currentSlotTopArtists?.forEach { artist ->
+                if (artist.trim().lowercase() !in skippedArtistSet) add(artist)
+            }
+            tasteProfile?.topArtistNames?.forEach { artist ->
+                if (artist.trim().lowercase() !in skippedArtistSet) add(artist)
+            }
+            topSeedArtists(tracks, limit = 4).forEach { artist ->
+                if (artist.trim().lowercase() !in skippedArtistSet) add(artist)
+            }
+        }
+            .distinctBy { it.trim().lowercase() }
+            .take(4)
+
         if (seeds.isEmpty()) return@withContext emptyList()
 
         val ownedKeys = tracks.map { trackKey(it.title, it.artist) }.toSet()
@@ -81,9 +101,11 @@ class RecommendationRepository(
                         if (takenFromSeed >= 5) break
                         val idKey = "id:${item.id}"
                         if (idKey in seenIds) continue
-                        if (trackKey(item.title, item.artists) in ownedKeys) continue
+                        val tKey = trackKey(item.title, item.artists)
+                        if (tKey in ownedKeys || tKey in skippedTrackKeys) continue
 
                         val artistKey = item.artists.trim().lowercase()
+                        if (artistKey in skippedArtistSet) continue
                         val artistCount = perArtistCount[artistKey] ?: 0
                         if (artistCount >= 2) continue
 
@@ -98,11 +120,46 @@ class RecommendationRepository(
         }.getOrElse { emptyList() }
     }
 
-    fun buildSuggestedPlaylists(tracks: List<TrackEntity>): List<SuggestedPlaylist> {
+    fun buildSuggestedPlaylists(
+        tracks: List<TrackEntity>,
+        tasteProfile: UserTasteProfile? = null
+    ): List<SuggestedPlaylist> {
         if (tracks.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
         val suggestions = mutableListOf<SuggestedPlaylist>()
 
-        // Recent: most recently listened songs
+        val skippedKeys = tasteProfile?.skippedTrackKeys.orEmpty()
+        fun isSuppressed(t: TrackEntity): Boolean =
+            !t.isFavorite && trackKey(t.title, t.artist) in skippedKeys
+
+        // 1. Time-of-Day Mix (Morning / Afternoon / Evening / Late Night)
+        if (tasteProfile != null) {
+            val slot = tasteProfile.currentTimeSlot
+            val slotArtistSet = tasteProfile.currentSlotTopArtists
+                .map { it.trim().lowercase() }
+                .toSet()
+            val slotTracks = tracks
+                .filter { !isSuppressed(it) }
+                .filter { track ->
+                    track.id in tasteProfile.currentSlotTrackIds ||
+                        track.artist.trim().lowercase() in slotArtistSet
+                }
+                .sortedByDescending { track ->
+                    val inDirectSlot = if (track.id in tasteProfile.currentSlotTrackIds) 100L else 0L
+                    inDirectSlot + track.playCount * 3L + (track.totalListenedMs / 60_000L) - track.skipCount * 4L
+                }
+                .take(25)
+            if (slotTracks.size >= 2) {
+                suggestions += SuggestedPlaylist(
+                    id = "time_slot_${slot.name.lowercase()}",
+                    title = slot.mixTitle,
+                    subtitle = "Matched to your ${slot.label.lowercase()} vibe",
+                    tracks = slotTracks
+                )
+            }
+        }
+
+        // 2. Recent: most recently listened songs
         val recent = tracks
             .filter { it.lastPlayedAt != null || it.playCount > 0 }
             .sortedByDescending { it.lastPlayedAt ?: 0L }
@@ -116,7 +173,46 @@ class RecommendationRepository(
             )
         }
 
-        // Fresh: newly downloaded songs
+        // 3. Heavy Rotation: weighted by plays, listen time, and low skips
+        val heavyRotation = tracks
+            .filter { (it.playCount > 0 || it.totalListenedMs > 30_000L) && !isSuppressed(it) }
+            .sortedByDescending { track ->
+                track.playCount * 3L +
+                    (track.totalListenedMs / 60_000L) +
+                    (if (track.isFavorite) 6L else 0L) -
+                    track.skipCount * 4L
+            }
+            .take(25)
+        if (heavyRotation.size >= 3) {
+            suggestions += SuggestedPlaylist(
+                id = "heavy-rotation",
+                title = "Heavy Rotation",
+                subtitle = "Your top-listened tracks",
+                tracks = heavyRotation
+            )
+        }
+
+        // 4. Rediscover: loved tracks not played in the last 7 days
+        val sevenDaysAgo = now - (7L * DAY_MS)
+        val rediscover = tracks
+            .filter { track ->
+                (track.isFavorite || track.playCount >= 2) &&
+                    !isSuppressed(track) &&
+                    track.lastPlayedAt != null &&
+                    track.lastPlayedAt < sevenDaysAgo
+            }
+            .sortedByDescending { it.playCount * 2L + (if (it.isFavorite) 8L else 0L) }
+            .take(25)
+        if (rediscover.size >= 2) {
+            suggestions += SuggestedPlaylist(
+                id = "rediscover",
+                title = "Rediscover",
+                subtitle = "Favorites you haven't played lately",
+                tracks = rediscover
+            )
+        }
+
+        // 5. Fresh: newly downloaded songs
         val fresh = tracks
             .filter { it.sourceType == TrackSourceType.YT_DOWNLOAD }
             .sortedByDescending { it.addedAt }
@@ -130,6 +226,7 @@ class RecommendationRepository(
             )
         }
 
+        // 6. Your favorites
         val favorites = tracks.filter { it.isFavorite }
         if (favorites.size >= 2) {
             suggestions += SuggestedPlaylist(
@@ -140,22 +237,13 @@ class RecommendationRepository(
             )
         }
 
-        val onRepeat = tracks
-            .filter { it.playCount > 0 }
-            .sortedByDescending { it.playCount }
-            .take(25)
-        if (onRepeat.size >= 3) {
-            suggestions += SuggestedPlaylist(
-                id = "on-repeat",
-                title = "On repeat",
-                subtitle = "Your most-played songs",
-                tracks = onRepeat
-            )
-        }
-
-        val seed = topSeedArtists(tracks, limit = 1).firstOrNull()
+        // 7. Because you like top artist
+        val seed = tasteProfile?.topArtistNames?.firstOrNull()
+            ?: topSeedArtists(tracks, limit = 1).firstOrNull()
         if (seed != null) {
-            val artistTracks = tracks.filter { it.artist.trim().equals(seed, ignoreCase = true) }
+            val artistTracks = tracks.filter {
+                it.artist.trim().equals(seed, ignoreCase = true) && !isSuppressed(it)
+            }
             if (artistTracks.size >= 2) {
                 suggestions += SuggestedPlaylist(
                     id = "artist:${seed.lowercase()}",
@@ -166,20 +254,34 @@ class RecommendationRepository(
             }
         }
 
-        val genreGroup = tracks
-            .filter { it.genre.isNotBlank() }
-            .groupBy { it.genre.trim() }
-            .maxByOrNull { it.value.size }
-        if (genreGroup != null && genreGroup.value.size >= 3) {
+        // 8. Top Genre Mix (prioritizing taste profile's top genre)
+        val preferredGenre = tasteProfile?.topGenres?.firstOrNull()
+        val preferredGenreTracks = preferredGenre?.let { genre ->
+            tracks.filter { it.genre.trim().equals(genre, ignoreCase = true) && !isSuppressed(it) }
+        }
+        if (preferredGenre != null && preferredGenreTracks != null && preferredGenreTracks.size >= 3) {
             suggestions += SuggestedPlaylist(
-                id = "genre:${genreGroup.key.lowercase()}",
-                title = "${genreGroup.key} mix",
-                subtitle = "${genreGroup.value.size} songs",
-                tracks = genreGroup.value
+                id = "genre:${preferredGenre.lowercase()}",
+                title = "$preferredGenre mix",
+                subtitle = "${preferredGenreTracks.size} songs",
+                tracks = preferredGenreTracks
             )
+        } else {
+            val genreGroup = tracks
+                .filter { it.genre.isNotBlank() && !isSuppressed(it) }
+                .groupBy { it.genre.trim() }
+                .maxByOrNull { it.value.size }
+            if (genreGroup != null && genreGroup.value.size >= 3) {
+                suggestions += SuggestedPlaylist(
+                    id = "genre:${genreGroup.key.lowercase()}",
+                    title = "${genreGroup.key} mix",
+                    subtitle = "${genreGroup.value.size} songs",
+                    tracks = genreGroup.value
+                )
+            }
         }
 
-        return suggestions.distinctBy { it.id }.take(7)
+        return suggestions.distinctBy { it.id }.take(8)
     }
 
     private fun seedMatchScore(seed: String, artist: String): Int {

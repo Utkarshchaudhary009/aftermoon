@@ -14,7 +14,7 @@ interface TrackDao {
         """
         SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
                coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
-               isFavorite, playCount, addedAt, lastPlayedAt, NULL AS lyrics
+               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, NULL AS lyrics
         FROM tracks ORDER BY addedAt DESC
         """
     )
@@ -24,7 +24,7 @@ interface TrackDao {
         """
         SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
                coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
-               isFavorite, playCount, addedAt, lastPlayedAt, NULL AS lyrics
+               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, NULL AS lyrics
         FROM tracks ORDER BY addedAt DESC
         """
     )
@@ -50,6 +50,41 @@ interface TrackDao {
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE tracks
+        SET skipCount = skipCount + :skipDelta,
+            totalListenedMs = totalListenedMs + :listenedDeltaMs
+        WHERE id = :trackId
+        """
+    )
+    suspend fun recordListeningOutcome(trackId: Long, skipDelta: Int, listenedDeltaMs: Long)
+
+    @Query(
+        """
+        UPDATE tracks
+        SET playCount = MAX(playCount, :playCount),
+            skipCount = MAX(skipCount, :skipCount),
+            totalListenedMs = MAX(totalListenedMs, :totalListenedMs),
+            lastPlayedAt = CASE
+                WHEN :lastPlayedAt IS NULL THEN lastPlayedAt
+                WHEN lastPlayedAt IS NULL THEN :lastPlayedAt
+                ELSE MAX(lastPlayedAt, :lastPlayedAt)
+            END
+        WHERE id = :trackId
+        """
+    )
+    suspend fun mergeCloudListeningStats(
+        trackId: Long,
+        playCount: Int,
+        skipCount: Int,
+        totalListenedMs: Long,
+        lastPlayedAt: Long?
+    )
+
+    @Query("UPDATE tracks SET skipCount = 0, totalListenedMs = 0")
+    suspend fun resetAllTasteSignals()
 
     @Query(
         """
@@ -102,7 +137,7 @@ interface PlaylistDao {
         """
         SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
                t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
-               t.isFavorite, t.playCount, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, NULL AS lyrics
         FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
@@ -115,7 +150,7 @@ interface PlaylistDao {
         """
         SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
                t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
-               t.isFavorite, t.playCount, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, NULL AS lyrics
         FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
@@ -240,4 +275,29 @@ interface DownloadTaskDao {
 
     @Query("DELETE FROM download_tasks WHERE status = :completedStatus")
     suspend fun clearCompleted(completedStatus: String = DownloadStatus.COMPLETED)
+}
+
+@Dao
+interface ListeningEventDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvent(event: ListeningEventEntity): Long
+
+    @Query("SELECT * FROM listening_events ORDER BY startedAt DESC LIMIT :limit")
+    fun observeRecentEvents(limit: Int = 500): Flow<List<ListeningEventEntity>>
+
+    @Query("SELECT * FROM listening_events ORDER BY startedAt DESC LIMIT :limit")
+    suspend fun getRecentEventsOnce(limit: Int = 1000): List<ListeningEventEntity>
+
+    @Query(
+        """
+        DELETE FROM listening_events
+        WHERE id NOT IN (
+            SELECT id FROM listening_events ORDER BY startedAt DESC LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun pruneOldEvents(keepCount: Int = 1500)
+
+    @Query("DELETE FROM listening_events")
+    suspend fun clearAll()
 }

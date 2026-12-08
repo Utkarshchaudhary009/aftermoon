@@ -46,10 +46,13 @@ class MusicRepository(
 ) {
     private val trackDao: TrackDao = database.trackDao()
     private val playlistDao: PlaylistDao = database.playlistDao()
+    private val listeningEventDao = database.listeningEventDao()
     val downloadTaskDao: DownloadTaskDao = database.downloadTaskDao()
 
     val allTracks: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
     val allDownloadTasks: Flow<List<DownloadTaskEntity>> = downloadTaskDao.observeAllTasks()
+    val recentListeningEvents: Flow<List<com.example.data.local.ListeningEventEntity>> =
+        listeningEventDao.observeRecentEvents(500)
 
     val playlistSummaries: Flow<List<PlaylistSummary>> = combine(
         playlistDao.observeAllPlaylists(),
@@ -740,6 +743,44 @@ class MusicRepository(
 
     suspend fun recordPlay(trackId: Long) {
         trackDao.recordPlay(trackId)
+    }
+
+    suspend fun recordListeningEvent(
+        event: com.example.data.local.ListeningEventEntity
+    ) = withContext(Dispatchers.IO) {
+        listeningEventDao.insertEvent(event)
+        listeningEventDao.pruneOldEvents(1500)
+        if (event.trackId > 0L) {
+            trackDao.recordListeningOutcome(
+                trackId = event.trackId,
+                skipDelta = if (event.wasSkipped) 1 else 0,
+                listenedDeltaMs = event.listenedMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    suspend fun getRecentListeningEventsOnce(limit: Int = 1000): List<com.example.data.local.ListeningEventEntity> =
+        listeningEventDao.getRecentEventsOnce(limit)
+
+    suspend fun mergeCloudListeningStats(
+        trackId: Long,
+        playCount: Int,
+        skipCount: Int,
+        totalListenedMs: Long,
+        lastPlayedAt: Long?
+    ) {
+        trackDao.mergeCloudListeningStats(
+            trackId = trackId,
+            playCount = playCount,
+            skipCount = skipCount,
+            totalListenedMs = totalListenedMs,
+            lastPlayedAt = lastPlayedAt
+        )
+    }
+
+    suspend fun clearListeningHistory() = withContext(Dispatchers.IO) {
+        listeningEventDao.clearAll()
+        trackDao.resetAllTasteSignals()
     }
 
     suspend fun updateTrackMetadata(

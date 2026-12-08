@@ -11,9 +11,11 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.MusicRepository
+import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
+import java.util.Calendar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,17 +72,93 @@ class PlaybackController(
     private var codecRecoveryAttempts: Int = 0
     private var crossfadeTriggeredIndex: Int = -1
 
+    // Session telemetry for personalized listening history (duration, completions, skips, time-of-day)
+    private var activeSessionTrack: TrackEntity? = null
+    private var activeSessionStartedAtMs: Long = 0L
+    private var activeSessionAccumulatedMs: Long = 0L
+    private var lastPlayingTickAtMs: Long = 0L
+    private var activeSessionContext: String = "library"
+
     private val queueTracks = mutableListOf<TrackEntity>()
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
+    fun setPlaybackSourceContext(sourceContext: String) {
+        activeSessionContext = sourceContext.trim().ifBlank { "library" }.take(32)
+    }
+
+    private fun pauseSessionClock() {
+        if (lastPlayingTickAtMs > 0L) {
+            val delta = (System.currentTimeMillis() - lastPlayingTickAtMs).coerceIn(0L, 3_600_000L)
+            activeSessionAccumulatedMs += delta
+            lastPlayingTickAtMs = 0L
+        }
+    }
+
+    private fun flushActiveListeningSession(wasManualTransition: Boolean, nextTrack: TrackEntity?) {
+        pauseSessionClock()
+        val prev = activeSessionTrack
+        val listenedMs = activeSessionAccumulatedMs
+        val startedAt = activeSessionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val sourceCtx = activeSessionContext
+
+        if (prev != null && prev.id != nextTrack?.id && listenedMs >= 1_500L) {
+            val dur = prev.durationMs.coerceAtLeast(0L)
+            val wasCompleted = !wasManualTransition ||
+                (dur > 0L && listenedMs >= (dur * 0.60).toLong()) ||
+                listenedMs >= 45_000L
+            val wasSkipped = wasManualTransition && !wasCompleted && listenedMs < 25_000L
+            val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
+            val event = ListeningEventEntity(
+                trackId = prev.id,
+                title = prev.title,
+                artist = prev.artist,
+                album = prev.album,
+                genre = prev.genre,
+                spotifyTrackId = prev.spotifyTrackId,
+                startedAt = startedAt,
+                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+                listenedMs = listenedMs,
+                trackDurationMs = dur,
+                wasCompleted = wasCompleted,
+                wasSkipped = wasSkipped,
+                sourceContext = sourceCtx
+            )
+            scope.launch {
+                runCatching { repository.recordListeningEvent(event) }
+            }
+        }
+
+        if (nextTrack != null && nextTrack.id != prev?.id) {
+            activeSessionTrack = nextTrack
+            activeSessionStartedAtMs = System.currentTimeMillis()
+            activeSessionAccumulatedMs = 0L
+            lastPlayingTickAtMs = if (mediaController?.isPlaying == true) System.currentTimeMillis() else 0L
+        } else if (nextTrack == null) {
+            activeSessionTrack = null
+            activeSessionStartedAtMs = 0L
+            activeSessionAccumulatedMs = 0L
+            lastPlayingTickAtMs = 0L
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
+                if (activeSessionTrack == null) {
+                    activeSessionTrack = _uiState.value.currentTrack
+                    activeSessionStartedAtMs = System.currentTimeMillis()
+                    activeSessionAccumulatedMs = 0L
+                }
+                if (lastPlayingTickAtMs == 0L) {
+                    lastPlayingTickAtMs = System.currentTimeMillis()
+                }
                 startPositionTicker()
             } else {
+                pauseSessionClock()
                 stopPositionTicker()
                 persistCurrentPosition()
             }
@@ -125,6 +203,12 @@ class PlaybackController(
             } else if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 resetAudioTransitionState(controller)
             }
+            val nextIdx = controller?.currentMediaItemIndex ?: -1
+            val nextTrack = queueTracks.getOrNull(nextIdx)
+            flushActiveListeningSession(
+                wasManualTransition = reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                nextTrack = nextTrack
+            )
             syncCurrentTrackFromPlayer(recordPlay = true)
         }
 

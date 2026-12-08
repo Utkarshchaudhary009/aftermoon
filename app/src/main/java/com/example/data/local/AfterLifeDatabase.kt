@@ -12,15 +12,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TrackEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
-        DownloadTaskEntity::class
+        DownloadTaskEntity::class,
+        ListeningEventEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AfterLifeDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun downloadTaskDao(): DownloadTaskDao
+    abstract fun listeningEventDao(): ListeningEventDao
 
     companion object {
         @Volatile
@@ -32,6 +34,36 @@ abstract class AfterLifeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN skipCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN totalListenedMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS listening_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        trackId INTEGER NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL,
+                        genre TEXT NOT NULL,
+                        spotifyTrackId TEXT,
+                        startedAt INTEGER NOT NULL,
+                        hourOfDay INTEGER NOT NULL,
+                        dayOfWeek INTEGER NOT NULL,
+                        listenedMs INTEGER NOT NULL,
+                        trackDurationMs INTEGER NOT NULL,
+                        wasCompleted INTEGER NOT NULL,
+                        wasSkipped INTEGER NOT NULL,
+                        sourceContext TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_listening_events_startedAt ON listening_events(startedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_listening_events_artist ON listening_events(artist)")
+            }
+        }
+
         fun getInstance(context: Context): AfterLifeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -39,7 +71,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
                     AfterLifeDatabase::class.java,
                     "afterlife_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

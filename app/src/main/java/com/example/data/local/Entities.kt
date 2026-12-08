@@ -40,6 +40,8 @@ data class TrackEntity(
     val spotifyArtistId: String? = null,
     val isFavorite: Boolean = false,
     val playCount: Int = 0,
+    val skipCount: Int = 0,
+    val totalListenedMs: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
     val lastPlayedAt: Long? = null,
     val lyrics: String? = null
@@ -107,4 +109,29 @@ data class PlaylistSummary(
     val playlist: PlaylistEntity,
     val trackCount: Int,
     val coverPaths: List<String>
+)
+
+@Entity(
+    tableName = "listening_events",
+    indices = [
+        Index(value = ["startedAt"]),
+        Index(value = ["artist"])
+    ]
+)
+data class ListeningEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val trackId: Long = 0L,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val genre: String = "",
+    val spotifyTrackId: String? = null,
+    val startedAt: Long = System.currentTimeMillis(),
+    val hourOfDay: Int = 12,
+    val dayOfWeek: Int = 1,
+    val listenedMs: Long = 0L,
+    val trackDurationMs: Long = 0L,
+    val wasCompleted: Boolean = false,
+    val wasSkipped: Boolean = false,
+    val sourceContext: String = "library"
 )

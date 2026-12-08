@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +67,7 @@ import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SearchCatalogResults
+import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
@@ -191,6 +193,7 @@ fun UnifiedSearchOverlay(
     onlineState: UiLoadState<SearchCatalogResults>,
     downloadTasks: List<DownloadTaskEntity>,
     playbackState: PlaybackUiState,
+    tasteProfile: UserTasteProfile = UserTasteProfile(),
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onSelectSearchSuggestion: (String) -> Unit,
@@ -518,6 +521,85 @@ fun UnifiedSearchOverlay(
                                             contentDescription = "Remove recent search",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (tasteProfile.topArtistNames.isNotEmpty() || tasteProfile.topGenres.isNotEmpty()) {
+                    item(key = "picked_for_you_section") {
+                        val topArtistsForChips = remember(tasteProfile.topArtistNames) {
+                            tasteProfile.topArtistNames.take(5)
+                        }
+                        val topGenresForChips = remember(tasteProfile.topGenres) {
+                            tasteProfile.topGenres.take(4)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Picked for you",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                topArtistsForChips.forEach { artist ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                keyboard?.hide()
+                                                onOpenArtist(artist)
+                                            }
+                                            .testTag("search_picked_artist_${artist.lowercase().replace(" ", "_")}")
+                                    ) {
+                                        Text(
+                                            text = artist,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
+                                        )
+                                    }
+                                }
+                                topGenresForChips.forEach { genre ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                keyboard?.hide()
+                                                onSelectSearchSuggestion(genre)
+                                            }
+                                            .testTag("search_picked_genre_${genre.lowercase().replace(" ", "_")}")
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
                                         )
                                     }
                                 }

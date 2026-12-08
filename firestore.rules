@@ -26,6 +26,12 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isOptionalStringList(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is list && data[field].size() <= maxLen && (data[field].size() == 0 || data[field][0] is string));
+    }
+
     function isValidUserProfile(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -35,6 +41,18 @@ service cloud.firestore {
              data.totalPlays is int &&
              data.totalPlays >= 0 &&
              data.totalPlays <= 10000000 &&
+             (!('totalListenTimeMs' in data) || data.totalListenTimeMs == null || (data.totalListenTimeMs is int && data.totalListenTimeMs >= 0 && data.totalListenTimeMs <= 1000000000000)) &&
+             isOptionalStringList(data, 'topArtists', 15) &&
+             isOptionalStringList(data, 'topGenres', 10) &&
+             isOptionalStringList(data, 'skippedArtists', 20) &&
+             isOptionalStringList(data, 'recentSearches', 20) &&
+             (!('peakListeningSlot' in data) || data.peakListeningSlot == null || (data.peakListeningSlot is string && data.peakListeningSlot.size() <= 32)) &&
+             (!('themeMode' in data) || data.themeMode == null || (data.themeMode is int && data.themeMode >= 0 && data.themeMode <= 5)) &&
+             (!('playbackSpeed' in data) || data.playbackSpeed == null || ((data.playbackSpeed is number) && data.playbackSpeed >= 0.5 && data.playbackSpeed <= 2.0)) &&
+             (!('gaplessPlayback' in data) || data.gaplessPlayback == null || data.gaplessPlayback is bool) &&
+             (!('crossfadeSeconds' in data) || data.crossfadeSeconds == null || (data.crossfadeSeconds is int && data.crossfadeSeconds >= 0 && data.crossfadeSeconds <= 15)) &&
+             (!('shuffleEnabled' in data) || data.shuffleEnabled == null || data.shuffleEnabled is bool) &&
+             (!('repeatMode' in data) || data.repeatMode == null || (data.repeatMode is int && data.repeatMode >= 0 && data.repeatMode <= 3)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -70,6 +88,7 @@ service cloud.firestore {
              data.artist.size() >= 1 &&
              data.artist.size() <= 160 &&
              (!('album' in data) || data.album == null || (data.album is string && data.album.size() <= 160)) &&
+             (!('genre' in data) || data.genre == null || (data.genre is string && data.genre.size() <= 64)) &&
              (!('releaseYear' in data) || data.releaseYear == null || (data.releaseYear is string && data.releaseYear.size() <= 16)) &&
              data.durationMs is int &&
              data.durationMs >= 0 &&
@@ -77,13 +96,17 @@ service cloud.firestore {
              (!('coverUrl' in data) || data.coverUrl == null || (data.coverUrl is string && data.coverUrl.size() <= 600)) &&
              (!('itunesTrackId' in data) || data.itunesTrackId == null || (data.itunesTrackId is string && data.itunesTrackId.size() <= 64)) &&
              data.favorite is bool &&
+             (!('playCount' in data) || data.playCount == null || (data.playCount is int && data.playCount >= 0 && data.playCount <= 1000000)) &&
+             (!('skipCount' in data) || data.skipCount == null || (data.skipCount is int && data.skipCount >= 0 && data.skipCount <= 1000000)) &&
+             (!('totalListenedMs' in data) || data.totalListenedMs == null || (data.totalListenedMs is int && data.totalListenedMs >= 0 && data.totalListenedMs <= 1000000000000)) &&
+             (!('lastPlayedAt' in data) || data.lastPlayedAt == null || (data.lastPlayedAt is int && data.lastPlayedAt >= 0)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
-    // Per-user profile & listening summary
+    // Per-user profile, taste profile & synced preferences
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -91,7 +114,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['userId', 'displayName', 'totalPlays', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'totalPlays', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'totalPlays', 'totalListenTimeMs',
+                         'topArtists', 'topGenres', 'skippedArtists', 'peakListeningSlot',
+                         'recentSearches', 'themeMode', 'playbackSpeed', 'gaplessPlayback',
+                         'crossfadeSeconds', 'shuffleEnabled', 'repeatMode',
+                         'createdAt', 'updatedAt'
+                       ]) &&
                        isValidUserProfile(incoming(), userId);
 
       allow update: if isOwner(userId) &&
@@ -99,11 +128,13 @@ service cloud.firestore {
                        isValidUserProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'totalPlays', 'updatedAt'])
-                       );
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'totalPlays', 'totalListenTimeMs',
+                         'topArtists', 'topGenres', 'skippedArtists', 'peakListeningSlot',
+                         'recentSearches', 'themeMode', 'playbackSpeed', 'gaplessPlayback',
+                         'crossfadeSeconds', 'shuffleEnabled', 'repeatMode',
+                         'createdAt', 'updatedAt'
+                       ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
@@ -132,7 +163,7 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(playlistId);
       }
 
-      // Cloud-backed favorites & catalog tracks
+      // Cloud-backed favorites, listening stats & catalog tracks
       match /saved_tracks/{trackId} {
         allow get: if isOwner(userId) && isValidId(trackId);
         allow list: if isOwner(userId);
@@ -140,7 +171,12 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(trackId) &&
                          incoming().keys().hasAll(['userId', 'title', 'artist', 'durationMs', 'favorite', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'title', 'artist', 'album', 'releaseYear', 'durationMs', 'coverUrl', 'itunesTrackId', 'favorite', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
+                           'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
+                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt',
+                           'createdAt', 'updatedAt'
+                         ]) &&
                          isValidCloudSavedTrack(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -148,10 +184,12 @@ service cloud.firestore {
                          isValidCloudSavedTrack(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'album', 'releaseYear', 'coverUrl', 'itunesTrackId', 'durationMs', 'favorite', 'updatedAt'])
-                         );
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
+                           'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
+                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt',
+                           'createdAt', 'updatedAt'
+                         ]);
 
         allow delete: if isOwner(userId) && isValidId(trackId);
       }

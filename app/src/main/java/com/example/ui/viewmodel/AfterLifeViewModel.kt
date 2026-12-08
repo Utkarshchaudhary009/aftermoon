@@ -25,6 +25,7 @@ import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SearchCatalogResults
 import com.example.data.discovery.SuggestedPlaylist
+import com.example.data.discovery.UserTasteProfile
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
 import com.example.playback.PlaybackUiState
@@ -249,9 +250,24 @@ class AfterLifeViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val suggestedPlaylists: StateFlow<List<SuggestedPlaylist>> = allTracks
-        .map { tracks -> recommendationRepository.buildSuggestedPlaylists(tracks) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val userTasteProfile: StateFlow<UserTasteProfile> = combine(
+        allTracks,
+        musicRepository.recentListeningEvents,
+        appSettings.map { it.recentSearches }
+    ) { tracks, events, recentSearches ->
+        UserTasteProfile.build(
+            tracks = tracks,
+            events = events,
+            recentSearches = recentSearches
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserTasteProfile())
+
+    val suggestedPlaylists: StateFlow<List<SuggestedPlaylist>> = combine(
+        allTracks,
+        userTasteProfile
+    ) { tracks, taste ->
+        recommendationRepository.buildSuggestedPlaylists(tracks, taste)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val _selectedArtistName = MutableStateFlow<String?>(null)
     val selectedArtistName: StateFlow<String?> = _selectedArtistName.asStateFlow()
@@ -429,7 +445,7 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             allTracks.collect { tracks ->
                 val key = tracks.joinToString("|") {
-                    "${it.id}:${it.playCount}:${it.isFavorite}"
+                    "${it.id}:${it.playCount}:${it.skipCount}:${it.isFavorite}"
                 }
                 if (key == homeFeedKey) return@collect
                 homeFeedKey = key
@@ -489,7 +505,12 @@ class AfterLifeViewModel(
         if (forceLoading || _homeFeedState.value !is UiLoadState.Success) {
             _homeFeedState.value = UiLoadState.Loading
         }
-        val result = runCatching { recommendationRepository.recommendTracks(tracks) }
+        val result = runCatching {
+            recommendationRepository.recommendTracks(
+                tracks = tracks,
+                tasteProfile = userTasteProfile.value
+            )
+        }
         _homeFeedState.value = result.fold(
             onSuccess = { UiLoadState.Success(it) },
             onFailure = { UiLoadState.Error(it.message ?: "Could not refresh your feed") }
@@ -498,6 +519,7 @@ class AfterLifeViewModel(
 
     fun smartShufflePlaylist(playlistId: Long, tracks: List<TrackEntity>) {
         if (tracks.isEmpty()) return
+        playbackController.setPlaybackSourceContext("smart_shuffle")
         playbackController.playSmartShuffled(tracks = tracks, playlistId = playlistId)
         recordTrackPlay()
         val summary = com.example.playback.SmartShuffler.analyze(tracks)
@@ -508,6 +530,16 @@ class AfterLifeViewModel(
                 "Smart Shuffle • Prioritizing least-played tracks for variety"
         }
         showSnackbar(msg)
+    }
+
+    fun resetTasteHistory() {
+        viewModelScope.launch {
+            musicRepository.clearListeningHistory()
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+            showSnackbar("Listening taste history reset")
+        }
     }
 
     fun consumeSnackbar() {
@@ -523,15 +555,24 @@ class AfterLifeViewModel(
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
             playbackPreferences.setThemeMode(mode)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
         }
     }
 
     fun setGaplessPlayback(enabled: Boolean) {
         playbackController.setGaplessPlayback(enabled)
+        if (!currentUserId.isNullOrBlank()) {
+            localSyncService.scheduleSyncAfterLocalChange()
+        }
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
         playbackController.setCrossfadeSeconds(seconds)
+        if (!currentUserId.isNullOrBlank()) {
+            localSyncService.scheduleSyncAfterLocalChange()
+        }
     }
 
     fun setFilterLocalRecordings(enabled: Boolean) {
@@ -873,6 +914,7 @@ class AfterLifeViewModel(
                 }.getOrDefault(emptyList())
                 if (tracks.isNotEmpty()) {
                     val randomIndex = tracks.indices.random()
+                    playbackController.setPlaybackSourceContext("playlist")
                     playbackController.playTracks(tracks, randomIndex, shuffle = false)
                     recordTrackPlay()
                 }
@@ -885,6 +927,7 @@ class AfterLifeViewModel(
         _selectedSuggestedPlaylistId.value = mix.id
         if (mix.tracks.isNotEmpty()) {
             val randomIndex = mix.tracks.indices.random()
+            playbackController.setPlaybackSourceContext("mix")
             playbackController.playTracks(mix.tracks, randomIndex, shuffle = false)
             recordTrackPlay()
         }
@@ -1182,18 +1225,27 @@ class AfterLifeViewModel(
         if (cleaned.length < 2) return
         viewModelScope.launch {
             playbackPreferences.addRecentSearch(cleaned)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
         }
     }
 
     fun removeRecentSearch(query: String) {
         viewModelScope.launch {
             playbackPreferences.removeRecentSearch(query)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
         }
     }
 
     fun clearRecentSearches() {
         viewModelScope.launch {
             playbackPreferences.clearRecentSearches()
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
         }
     }
 
@@ -1243,6 +1295,7 @@ class AfterLifeViewModel(
             }
         }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        playbackController.setPlaybackSourceContext("stream")
         playbackController.playTracks(entities, startIndex, shuffle = false)
         recordTrackPlay()
     }

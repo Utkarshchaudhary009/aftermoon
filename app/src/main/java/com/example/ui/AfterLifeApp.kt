@@ -80,6 +80,7 @@ fun AfterLifeApp(
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
     val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
     val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
+    val userTasteProfile by viewModel.userTasteProfile.collectAsStateWithLifecycle()
     val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
     val selectedArtistTracks by viewModel.selectedArtistTracks.collectAsStateWithLifecycle()
     val artistProfileState by viewModel.artistProfileState.collectAsStateWithLifecycle()
@@ -289,6 +290,7 @@ fun AfterLifeApp(
                         onScanDeviceAudio = viewModel::scanDeviceAudio,
                         onPlayTrackAt = { list, idx, shuffle ->
                             ensureNotificationPermission()
+                            viewModel.playbackController.setPlaybackSourceContext("library")
                             viewModel.playbackController.playTracks(list, idx, shuffle)
                             viewModel.recordTrackPlay()
                         },
@@ -412,6 +414,7 @@ fun AfterLifeApp(
                             onRefreshProfile = viewModel::refreshArtistProfile,
                             onPlayLocalTracks = { list, idx, shuffle ->
                                 ensureNotificationPermission()
+                                viewModel.playbackController.setPlaybackSourceContext("artist")
                                 viewModel.playbackController.playTracks(list, idx, shuffle)
                                 viewModel.recordTrackPlay()
                             },
@@ -452,6 +455,7 @@ fun AfterLifeApp(
                         onlineState = onlineSearchState,
                         downloadTasks = downloadTasks,
                         playbackState = playbackState,
+                        tasteProfile = userTasteProfile,
                         onQueryChange = viewModel::setUnifiedSearchQuery,
                         onSubmitSearch = viewModel::submitUnifiedSearch,
                         onSelectSearchSuggestion = viewModel::selectSearchSuggestion,
@@ -465,6 +469,7 @@ fun AfterLifeApp(
                         },
                         onPlayLocalTracks = { list, idx ->
                             ensureNotificationPermission()
+                            viewModel.playbackController.setPlaybackSourceContext("search")
                             viewModel.playbackController.playTracks(list, idx, null)
                             viewModel.recordTrackPlay()
                         },
@@ -529,6 +534,7 @@ fun AfterLifeApp(
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,
                 imageCacheSizeLabel = imageCacheSizeLabel,
                 memorySnapshot = memorySnapshot,
+                tasteProfile = userTasteProfile,
                 onBack = { isSettingsOpen = false },
                 onSyncNow = viewModel::syncLibraryToCloud,
                 onRestoreCloudTrack = { cloudTrack ->
@@ -544,6 +550,11 @@ fun AfterLifeApp(
                 onSignOut = {
                     signOutUser(credentialManager = credentialManager, scope = scope)
                 },
+                onOpenArtist = { artistName ->
+                    isSettingsOpen = false
+                    viewModel.openArtist(artistName)
+                },
+                onResetTasteHistory = viewModel::resetTasteHistory,
                 onThemeModeChange = viewModel::setThemeMode,
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
                 onGaplessPlaybackChange = viewModel::setGaplessPlayback,

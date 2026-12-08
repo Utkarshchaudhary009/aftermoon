@@ -161,6 +161,108 @@ class CloudSyncRepository(
         }
     }
 
+    suspend fun fetchUserProfileOnce(userId: String): Result<CloudUserProfile?> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snapshot = db.collection("users").document(uid).get().await()
+            val profile = if (snapshot.exists()) {
+                snapshot.toObject(
+                    CloudUserProfile::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else null
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertUserTasteAndPreferences(
+        userId: String,
+        displayName: String,
+        totalListenTimeMs: Long,
+        topArtists: List<String>,
+        topGenres: List<String>,
+        skippedArtists: List<String>,
+        peakListeningSlot: String,
+        recentSearches: List<String>,
+        themeMode: Int,
+        playbackSpeed: Float,
+        gaplessPlayback: Boolean,
+        crossfadeSeconds: Int,
+        shuffleEnabled: Boolean,
+        repeatMode: Int
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
+            val safeListenMs = totalListenTimeMs.coerceIn(0L, 1_000_000_000_000L)
+            val safeTopArtists = topArtists.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(12)
+            val safeTopGenres = topGenres.map { it.trim().take(48) }.filter { it.isNotEmpty() }.take(8)
+            val safeSkipped = skippedArtists.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(15)
+            val safeSearches = recentSearches.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(15)
+            val safeSlot = peakListeningSlot.trim().take(32)
+            val safeSpeed = playbackSpeed.toDouble().coerceIn(0.5, 2.0)
+
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                val existingListenMs = snapshot.getLong("totalListenTimeMs") ?: 0L
+                val updatePayload = mapOf(
+                    "displayName" to safeName,
+                    "totalListenTimeMs" to maxOf(existingListenMs, safeListenMs),
+                    "topArtists" to safeTopArtists,
+                    "topGenres" to safeTopGenres,
+                    "skippedArtists" to safeSkipped,
+                    "peakListeningSlot" to safeSlot,
+                    "recentSearches" to safeSearches,
+                    "themeMode" to themeMode.coerceIn(0, 5),
+                    "playbackSpeed" to safeSpeed,
+                    "gaplessPlayback" to gaplessPlayback,
+                    "crossfadeSeconds" to crossfadeSeconds.coerceIn(0, 15),
+                    "shuffleEnabled" to shuffleEnabled,
+                    "repeatMode" to repeatMode.coerceIn(0, 3),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updatePayload).await()
+            } else {
+                val createPayload = mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "totalPlays" to 0L,
+                    "totalListenTimeMs" to safeListenMs,
+                    "topArtists" to safeTopArtists,
+                    "topGenres" to safeTopGenres,
+                    "skippedArtists" to safeSkipped,
+                    "peakListeningSlot" to safeSlot,
+                    "recentSearches" to safeSearches,
+                    "themeMode" to themeMode.coerceIn(0, 5),
+                    "playbackSpeed" to safeSpeed,
+                    "gaplessPlayback" to gaplessPlayback,
+                    "crossfadeSeconds" to crossfadeSeconds.coerceIn(0, 15),
+                    "shuffleEnabled" to shuffleEnabled,
+                    "repeatMode" to repeatMode.coerceIn(0, 3),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -306,7 +408,12 @@ class CloudSyncRepository(
         durationMs: Long,
         coverUrl: String?,
         itunesTrackId: String?,
-        favorite: Boolean
+        favorite: Boolean,
+        genre: String? = null,
+        playCount: Int = 0,
+        skipCount: Int = 0,
+        totalListenedMs: Long = 0L,
+        lastPlayedAt: Long? = null
     ): Result<Unit> {
         val safeDocId = buildTrackDocId(title = title, artist = artist, itunesTrackId = itunesTrackId)
         val path = "users/$userId/saved_tracks/$safeDocId"
@@ -316,24 +423,43 @@ class CloudSyncRepository(
             val safeTitle = title.trim().ifBlank { "Untitled Track" }.take(160)
             val safeArtist = artist.trim().ifBlank { "Unknown Artist" }.take(160)
             val safeAlbum = album?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+            val safeGenre = genre?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
             val safeYear = releaseYear?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
             val safeCover = coverUrl?.trim()?.take(600)?.takeIf { it.startsWith("http") }
             val safeItunesId = itunesTrackId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
             val safeDuration = durationMs.coerceIn(0L, 86_400_000L)
+            val safePlays = playCount.toLong().coerceIn(0L, 1_000_000L)
+            val safeSkips = skipCount.toLong().coerceIn(0L, 1_000_000L)
+            val safeListened = totalListenedMs.coerceIn(0L, 1_000_000_000_000L)
+            val safeLastPlayed = lastPlayedAt?.takeIf { it > 0L }
 
             val docRef = db.collection("users").document(uid)
                 .collection("saved_tracks").document(safeDocId)
             val snapshot = docRef.get().await()
             if (snapshot.exists()) {
+                val existingPlays = snapshot.getLong("playCount") ?: 0L
+                val existingSkips = snapshot.getLong("skipCount") ?: 0L
+                val existingListened = snapshot.getLong("totalListenedMs") ?: 0L
+                val existingLastPlayed = snapshot.getLong("lastPlayedAt")
+                val mergedLastPlayed = when {
+                    safeLastPlayed == null -> existingLastPlayed
+                    existingLastPlayed == null -> safeLastPlayed
+                    else -> maxOf(safeLastPlayed, existingLastPlayed)
+                }
                 val updateMap = mutableMapOf<String, Any?>(
                     "title" to safeTitle,
                     "artist" to safeArtist,
                     "album" to safeAlbum,
+                    "genre" to safeGenre,
                     "releaseYear" to safeYear,
                     "durationMs" to safeDuration,
                     "coverUrl" to safeCover,
                     "itunesTrackId" to safeItunesId,
                     "favorite" to favorite,
+                    "playCount" to maxOf(existingPlays, safePlays),
+                    "skipCount" to maxOf(existingSkips, safeSkips),
+                    "totalListenedMs" to maxOf(existingListened, safeListened),
+                    "lastPlayedAt" to mergedLastPlayed,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updateMap).await()
@@ -343,11 +469,16 @@ class CloudSyncRepository(
                     "title" to safeTitle,
                     "artist" to safeArtist,
                     "album" to safeAlbum,
+                    "genre" to safeGenre,
                     "releaseYear" to safeYear,
                     "durationMs" to safeDuration,
                     "coverUrl" to safeCover,
                     "itunesTrackId" to safeItunesId,
                     "favorite" to favorite,
+                    "playCount" to safePlays,
+                    "skipCount" to safeSkips,
+                    "totalListenedMs" to safeListened,
+                    "lastPlayedAt" to safeLastPlayed,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }

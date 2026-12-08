@@ -7,17 +7,20 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.AfterLifeApplication
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 
 /**
- * Bidirectional WorkManager background task that synchronizes local Room SQLite data
- * with Firebase Firestore when the user is signed in:
- * 1) Pulls cloud playlists & cloud favorites into local Room (restoring playlists and favorite flags).
- * 2) Pushes local Room playlists, favorites, and catalog/downloaded tracks up to Firestore.
+ * Bidirectional WorkManager background task that synchronizes local Room SQLite,
+ * DataStore preferences, and computed User Taste Profile with Firebase Firestore:
+ * 1) Pulls cloud preferences, recent searches, cloud playlists, favorites, and listening stats into local Room/DataStore.
+ * 2) Pushes computed User Taste Profile (top artists/genres, skipped artists, peak vibe, listen time),
+ *    app preferences, playlists, and tracks with user signals up to Firestore.
  */
 class FirestoreSyncWorker(
     appContext: Context,
@@ -43,6 +46,7 @@ class FirestoreSyncWorker(
         val app = applicationContext as? AfterLifeApplication ?: return Result.failure()
         val musicRepository = app.container.musicRepository
         val cloudSyncRepository = app.container.cloudSyncRepository
+        val playbackPreferences = app.container.playbackPreferences
 
         var pushedCount = 0
         var pulledCount = 0
@@ -50,13 +54,31 @@ class FirestoreSyncWorker(
         val playlistTrackIds = mutableSetOf<Long>()
 
         return try {
-            // 1. Ensure user profile exists in Firestore
-            val profileResult = cloudSyncRepository.ensureUserProfile(uid, displayName)
-            if (profileResult.isFailure) {
-                failedCount++
+            // 1. PULL PROFILE & SYNCED PREFERENCES -> LOCAL DATASTORE
+            val cloudProfileResult = cloudSyncRepository.fetchUserProfileOnce(uid)
+            val cloudProfile = cloudProfileResult.getOrNull()
+            if (cloudProfile != null) {
+                val hasCloudPrefs = cloudProfile.themeMode != null ||
+                    cloudProfile.playbackSpeed != null ||
+                    cloudProfile.recentSearches.isNotEmpty()
+                if (hasCloudPrefs) {
+                    playbackPreferences.applyCloudPreferences(
+                        themeMode = cloudProfile.themeMode,
+                        playbackSpeed = cloudProfile.playbackSpeed?.toFloat(),
+                        gaplessPlayback = cloudProfile.gaplessPlayback,
+                        crossfadeSeconds = cloudProfile.crossfadeSeconds,
+                        shuffleEnabled = cloudProfile.shuffleEnabled,
+                        repeatMode = cloudProfile.repeatMode,
+                        cloudRecentSearches = cloudProfile.recentSearches
+                    )
+                    pulledCount++
+                }
+            } else {
+                val profileResult = cloudSyncRepository.ensureUserProfile(uid, displayName)
+                if (profileResult.isFailure) failedCount++
             }
 
-            // 2. PULL FROM CLOUD -> LOCAL: Restore cloud favorites & cloud playlists into local Room
+            // 2. PULL CLOUD TRACKS -> LOCAL ROOM (favorites + merged play/skip/listen-time stats)
             val initialLocalTracks = musicRepository.getAllTracksOnce()
             val localByKey = mutableMapOf<String, TrackEntity>()
             val localByCatalogId = mutableMapOf<String, TrackEntity>()
@@ -67,16 +89,28 @@ class FirestoreSyncWorker(
                 }
             }
 
-            // 2a. Apply cloud favorites onto matching local tracks
             val cloudTracksResult = cloudSyncRepository.fetchCloudSavedTracksOnce(uid)
             if (cloudTracksResult.isSuccess) {
                 val cloudTracks = cloudTracksResult.getOrDefault(emptyList())
                 for (cloudTrack in cloudTracks) {
-                    if (!cloudTrack.favorite) continue
                     val localMatch = cloudTrack.itunesTrackId?.let { localByCatalogId[it] }
                         ?: localByKey[trackSyncKey(cloudTrack.title, cloudTrack.artist)]
-                    if (localMatch != null && !localMatch.isFavorite) {
+                        ?: continue
+                    if (cloudTrack.favorite && !localMatch.isFavorite) {
                         musicRepository.setFavorite(localMatch.id, true)
+                        pulledCount++
+                    }
+                    if (cloudTrack.playCount > localMatch.playCount ||
+                        cloudTrack.skipCount > localMatch.skipCount ||
+                        cloudTrack.totalListenedMs > localMatch.totalListenedMs
+                    ) {
+                        musicRepository.mergeCloudListeningStats(
+                            trackId = localMatch.id,
+                            playCount = cloudTrack.playCount.toInt().coerceAtLeast(0),
+                            skipCount = cloudTrack.skipCount.toInt().coerceAtLeast(0),
+                            totalListenedMs = cloudTrack.totalListenedMs.coerceAtLeast(0L),
+                            lastPlayedAt = cloudTrack.lastPlayedAt
+                        )
                         pulledCount++
                     }
                 }
@@ -84,7 +118,7 @@ class FirestoreSyncWorker(
                 failedCount++
             }
 
-            // 2b. Restore cloud playlists into local Room and link matching local songs
+            // 3. PULL CLOUD PLAYLISTS -> LOCAL ROOM
             val cloudPlaylistsResult = cloudSyncRepository.fetchCloudPlaylistsOnce(uid)
             if (cloudPlaylistsResult.isSuccess) {
                 val cloudPlaylists = cloudPlaylistsResult.getOrDefault(emptyList())
@@ -131,7 +165,7 @@ class FirestoreSyncWorker(
                 failedCount++
             }
 
-            // 3. PUSH FROM LOCAL -> CLOUD: Upload all local Room playlists & their ordered track keys
+            // 4. PUSH LOCAL PLAYLISTS -> CLOUD
             val playlists = musicRepository.getAllPlaylistsOnce()
             for (playlist in playlists) {
                 val tracksInPlaylist = musicRepository.getTracksForPlaylistOnce(playlist.id)
@@ -150,10 +184,13 @@ class FirestoreSyncWorker(
                 if (res.isSuccess) pushedCount++ else failedCount++
             }
 
-            // 4. PUSH FROM LOCAL -> CLOUD: Upload local favorites, playlist members, and downloaded tracks
+            // 5. PUSH LOCAL TRACKS WITH SIGNALS -> CLOUD (favorites, plays, skips, playlists, downloads)
             val allLocalTracks = musicRepository.getAllTracksOnce()
             val tracksToSync = allLocalTracks.filter { track ->
                 track.isFavorite ||
+                    track.playCount > 0 ||
+                    track.skipCount > 0 ||
+                    track.totalListenedMs > 0L ||
                     track.id in playlistTrackIds ||
                     track.sourceType == TrackSourceType.YT_DOWNLOAD ||
                     !track.spotifyTrackId.isNullOrBlank()
@@ -173,10 +210,41 @@ class FirestoreSyncWorker(
                     durationMs = track.durationMs,
                     coverUrl = remoteCoverUrl,
                     itunesTrackId = track.spotifyTrackId,
-                    favorite = track.isFavorite
+                    favorite = track.isFavorite,
+                    genre = track.genre,
+                    playCount = track.playCount,
+                    skipCount = track.skipCount,
+                    totalListenedMs = track.totalListenedMs,
+                    lastPlayedAt = track.lastPlayedAt
                 )
                 if (res.isSuccess) pushedCount++ else failedCount++
             }
+
+            // 6. PUSH COMPUTED TASTE PROFILE & APP PREFERENCES -> CLOUD
+            val currentSettings = playbackPreferences.settingsFlow.first()
+            val recentEvents = musicRepository.getRecentListeningEventsOnce(1000)
+            val tasteProfile = UserTasteProfile.build(
+                tracks = allLocalTracks,
+                events = recentEvents,
+                recentSearches = currentSettings.recentSearches
+            )
+            val tasteRes = cloudSyncRepository.upsertUserTasteAndPreferences(
+                userId = uid,
+                displayName = displayName,
+                totalListenTimeMs = tasteProfile.totalListenTimeMs,
+                topArtists = tasteProfile.topArtistNames,
+                topGenres = tasteProfile.topGenres,
+                skippedArtists = tasteProfile.skippedArtists.toList(),
+                peakListeningSlot = tasteProfile.peakTimeSlot.label,
+                recentSearches = currentSettings.recentSearches,
+                themeMode = currentSettings.themeMode.value,
+                playbackSpeed = currentSettings.playbackSpeed,
+                gaplessPlayback = currentSettings.gaplessPlayback,
+                crossfadeSeconds = currentSettings.crossfadeSeconds,
+                shuffleEnabled = currentSettings.shuffleEnabled,
+                repeatMode = currentSettings.repeatMode.value
+            )
+            if (tasteRes.isSuccess) pushedCount++ else failedCount++
 
             if (failedCount > 0 && pushedCount == 0 && pulledCount == 0 && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Log.w(TAG, "Sync failed for all $failedCount items; scheduling WorkManager retry.")

@@ -164,7 +164,38 @@ class PlaybackPreferences(private val context: Context) {
         context.playbackDataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
     }
 
+    suspend fun applyCloudPreferences(
+        themeMode: Int?,
+        playbackSpeed: Float?,
+        gaplessPlayback: Boolean?,
+        crossfadeSeconds: Int?,
+        shuffleEnabled: Boolean?,
+        repeatMode: Int?,
+        cloudRecentSearches: List<String>
+    ) {
+        context.playbackDataStore.edit { prefs ->
+            themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
+            playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
+            gaplessPlayback?.let { prefs[Keys.GAPLESS_PLAYBACK] = it }
+            crossfadeSeconds?.let { prefs[Keys.CROSSFADE_SECONDS] = it.coerceIn(0, 12) }
+            shuffleEnabled?.let { prefs[Keys.SHUFFLE_ENABLED] = it }
+            repeatMode?.let { prefs[Keys.REPEAT_MODE] = RepeatModeState.fromInt(it).value }
+            if (cloudRecentSearches.isNotEmpty()) {
+                val localRecent = prefs[Keys.RECENT_SEARCHES]
+                    .orEmpty()
+                    .split("\n")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val merged = (localRecent + cloudRecentSearches.map { it.replace("\n", " ").trim() })
+                    .filter { it.length >= 2 }
+                    .distinctBy { it.lowercase() }
+                    .take(MAX_RECENT_SEARCHES)
+                prefs[Keys.RECENT_SEARCHES] = merged.joinToString("\n")
+            }
+        }
+    }
+
     companion object {
-        private const val MAX_RECENT_SEARCHES = 6
+        private const val MAX_RECENT_SEARCHES = 15
     }
 }

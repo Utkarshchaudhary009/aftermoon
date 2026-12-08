@@ -28,10 +28,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
@@ -85,6 +87,7 @@ import com.example.R
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudUserProfile
+import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.TrackEntity
 import com.example.ui.auth.onGoogleSignInClicked
@@ -160,11 +163,14 @@ fun SettingsScreen(
     minTrackDurationSeconds: Int,
     imageCacheSizeLabel: String,
     memorySnapshot: AppMemorySnapshot,
+    tasteProfile: UserTasteProfile,
     onBack: () -> Unit,
     onSyncNow: () -> Unit,
     onRestoreCloudTrack: (CloudSavedTrack) -> Unit,
     onRestoreAllCloudTracks: (List<CloudSavedTrack>) -> Unit,
     onSignOut: () -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onResetTasteHistory: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onGaplessPlaybackChange: (Boolean) -> Unit,
@@ -592,7 +598,155 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. APPEARANCE — Theme Switcher (Light / Dark / System)
+                // 2. YOUR TASTE PROFILE — Live listening signals powering recommendations & mixes
+                item(key = "settings_taste_profile") {
+                    SettingsSectionHeader(title = "Your Taste Profile")
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_taste_profile_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Personalization Engine",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (tasteProfile.hasMeaningfulData) {
+                                            "Tailoring your Home feed, time-of-day mixes & Search"
+                                        } else {
+                                            "Listen to songs to build your personalized taste profile"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    SettingsStatItem("Listened", tasteProfile.formattedListenTime)
+                                    SettingsStatItem("Sessions", tasteProfile.totalSessions.toString())
+                                    SettingsStatItem("Completed", "${tasteProfile.completionRatePercent}%")
+                                    SettingsStatItem("Peak Vibe", tasteProfile.peakTimeSlot.label)
+                                }
+                            }
+
+                            if (tasteProfile.topArtists.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Top Artists",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(tasteProfile.topArtists.take(8), key = { it.name }) { affinity ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { onOpenArtist(affinity.name) }
+                                                    .testTag("taste_artist_pill_${affinity.name}")
+                                            ) {
+                                                Text(
+                                                    text = affinity.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (tasteProfile.topGenres.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Top Genres",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(tasteProfile.topGenres.take(6), key = { it }) { genre ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surface
+                                            ) {
+                                                Text(
+                                                    text = genre,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (tasteProfile.hasMeaningfulData) {
+                                FilledTonalButton(
+                                    onClick = onResetTasteHistory,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(42.dp)
+                                        .testTag("settings_reset_taste_btn")
+                                ) {
+                                    Icon(Icons.Filled.DeleteOutline, null, Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reset Taste History", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. APPEARANCE — Theme Switcher (Light / Dark / System)
                 item {
                     SettingsSectionHeader(title = stringResource(R.string.settings_appearance))
                     Spacer(Modifier.height(8.dp))
