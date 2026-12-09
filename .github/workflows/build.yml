@@ -90,18 +90,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create latest \
-                 --repo "$GITHUB_REPOSITORY" \
-                 --target "$GITHUB_SHA" \
-                 --title "After Life — build #${{ github.run_number }}" \
-                 --notes "Automatically built from commit ${GITHUB_SHA::7} (build #${{ github.run_number }}). Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)."
-          gh release edit latest \
+          # Recreate the rolling "latest" release on every build so its published
+          # date, target commit, title, notes, and assets all match this run.
+          gh release delete latest \
+            --repo "$GITHUB_REPOSITORY" \
+            --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "After Life — build #${{ github.run_number }}" \
-            --notes "Automatically built from commit ${GITHUB_SHA::7} (build #${{ github.run_number }}). Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)."
+            --notes "Automatically built from commit ${GITHUB_SHA::7} (build #${{ github.run_number }}). Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)." \
+            --latest
           gh release upload latest dist/AfterLife.apk dist/version.json \
             --repo "$GITHUB_REPOSITORY" --clobber
-          gh release delete-asset latest PulseDeck.apk \
-            --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
