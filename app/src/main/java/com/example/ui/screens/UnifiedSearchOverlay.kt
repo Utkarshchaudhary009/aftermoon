@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -71,8 +74,7 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.data.local.TrackSourceType
-import com.example.playback.PlaybackUiState
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.AnimatedEqualizerBars
 import com.example.ui.components.ArtistRowListSkeleton
@@ -193,7 +195,7 @@ fun UnifiedSearchOverlay(
     onlineState: UiLoadState<SearchCatalogResults>,
     isOnline: Boolean = true,
     downloadTasks: List<DownloadTaskEntity>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     tasteProfile: UserTasteProfile = UserTasteProfile(),
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
@@ -696,7 +698,12 @@ fun UnifiedSearchOverlay(
                 when (selectedTab) {
                     SearchFilterTab.ALL -> {
                         if (unifiedArtists.isNotEmpty()) {
-                            item(key = "section_artists_carousel") {
+                            item(key = "section_artists_carousel", contentType = "search_artists_rail") {
+                                val artistsRowState = rememberLazyListState()
+                                val artistsFling = rememberSnapFlingBehavior(
+                                    lazyListState = artistsRowState,
+                                    snapPosition = SnapPosition.Start
+                                )
                                 Column(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -707,9 +714,15 @@ fun UnifiedSearchOverlay(
                                         onSeeAll = { selectedTab = SearchFilterTab.ARTISTS }
                                     )
                                     LazyRow(
+                                        state = artistsRowState,
+                                        flingBehavior = artistsFling,
                                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        items(unifiedArtists.take(10), key = { it.stableKey }) { artist ->
+                                        items(
+                                            items = unifiedArtists.take(10),
+                                            key = { it.stableKey },
+                                            contentType = { "search_artist_card" }
+                                        ) { artist ->
                                             ArtistSearchCircleCard(
                                                 artist = artist,
                                                 onClick = {
@@ -725,7 +738,12 @@ fun UnifiedSearchOverlay(
                         }
 
                         if (unifiedAlbums.isNotEmpty()) {
-                            item(key = "section_albums_carousel") {
+                            item(key = "section_albums_carousel", contentType = "search_albums_rail") {
+                                val albumsRowState = rememberLazyListState()
+                                val albumsFling = rememberSnapFlingBehavior(
+                                    lazyListState = albumsRowState,
+                                    snapPosition = SnapPosition.Start
+                                )
                                 Column(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -736,9 +754,15 @@ fun UnifiedSearchOverlay(
                                         onSeeAll = { selectedTab = SearchFilterTab.ALBUMS }
                                     )
                                     LazyRow(
+                                        state = albumsRowState,
+                                        flingBehavior = albumsFling,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        items(unifiedAlbums.take(10), key = { it.stableKey }) { entry ->
+                                        items(
+                                            items = unifiedAlbums.take(10),
+                                            key = { it.stableKey },
+                                            contentType = { "search_album_card" }
+                                        ) { entry ->
                                             AlbumSearchSquareCard(
                                                 entry = entry,
                                                 onClick = {
@@ -761,7 +785,12 @@ fun UnifiedSearchOverlay(
                         }
 
                         if (unifiedPlaylists.isNotEmpty()) {
-                            item(key = "section_playlists_carousel") {
+                            item(key = "section_playlists_carousel", contentType = "search_playlists_rail") {
+                                val playlistsRowState = rememberLazyListState()
+                                val playlistsFling = rememberSnapFlingBehavior(
+                                    lazyListState = playlistsRowState,
+                                    snapPosition = SnapPosition.Start
+                                )
                                 Column(
                                     modifier = Modifier.padding(bottom = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -772,9 +801,15 @@ fun UnifiedSearchOverlay(
                                         onSeeAll = { selectedTab = SearchFilterTab.PLAYLISTS }
                                     )
                                     LazyRow(
+                                        state = playlistsRowState,
+                                        flingBehavior = playlistsFling,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        items(unifiedPlaylists.take(10), key = { it.stableKey }) { entry ->
+                                        items(
+                                            items = unifiedPlaylists.take(10),
+                                            key = { it.stableKey },
+                                            contentType = { "search_playlist_card" }
+                                        ) { entry ->
                                             PlaylistSearchSquareCard(
                                                 entry = entry,
                                                 onClick = {
@@ -799,7 +834,7 @@ fun UnifiedSearchOverlay(
                         if (unifiedSongs.isNotEmpty() &&
                             (unifiedArtists.isNotEmpty() || unifiedAlbums.isNotEmpty() || unifiedPlaylists.isNotEmpty())
                         ) {
-                            item(key = "section_songs_header") {
+                            item(key = "section_songs_header", contentType = "section_header") {
                                 SearchSectionHeader(
                                     title = "Songs",
                                     showSeeAll = false,
@@ -808,14 +843,18 @@ fun UnifiedSearchOverlay(
                             }
                         }
 
-                        items(unifiedSongs, key = { it.stableKey }) { entry ->
+                        items(
+                            items = unifiedSongs,
+                            key = { it.stableKey },
+                            contentType = { "search_song_row" }
+                        ) { entry ->
                             UnifiedSongEntryRow(
                                 entry = entry,
                                 query = query,
                                 localMatches = localMatches,
                                 allLibraryTracks = allLibraryTracks,
                                 onlineSongs = onlineSongs,
-                                playbackState = playbackState,
+                                activeTrackStatus = activeTrackStatus,
                                 onHideKeyboard = { keyboard?.hide() },
                                 onRecordRecentSearch = onRecordRecentSearch,
                                 onPlayLocalTracks = onPlayLocalTracks,
@@ -834,14 +873,18 @@ fun UnifiedSearchOverlay(
                     }
 
                     SearchFilterTab.SONGS -> {
-                        items(unifiedSongs, key = { it.stableKey }) { entry ->
+                        items(
+                            items = unifiedSongs,
+                            key = { it.stableKey },
+                            contentType = { "search_song_row" }
+                        ) { entry ->
                             UnifiedSongEntryRow(
                                 entry = entry,
                                 query = query,
                                 localMatches = localMatches,
                                 allLibraryTracks = allLibraryTracks,
                                 onlineSongs = onlineSongs,
-                                playbackState = playbackState,
+                                activeTrackStatus = activeTrackStatus,
                                 onHideKeyboard = { keyboard?.hide() },
                                 onRecordRecentSearch = onRecordRecentSearch,
                                 onPlayLocalTracks = onPlayLocalTracks,
@@ -858,14 +901,18 @@ fun UnifiedSearchOverlay(
                             )
                         }
                         if (unifiedSongs.isEmpty() && onlineState is UiLoadState.Success) {
-                            item(key = "songs_empty") {
+                            item(key = "songs_empty", contentType = "empty_msg") {
                                 SearchEmptyText("No songs found for \"$query\".")
                             }
                         }
                     }
 
                     SearchFilterTab.ARTISTS -> {
-                        items(unifiedArtists, key = { it.stableKey }) { artist ->
+                        items(
+                            items = unifiedArtists,
+                            key = { it.stableKey },
+                            contentType = { "search_artist_row" }
+                        ) { artist ->
                             ArtistSearchListRow(
                                 artist = artist,
                                 onClick = {
@@ -876,14 +923,18 @@ fun UnifiedSearchOverlay(
                             )
                         }
                         if (unifiedArtists.isEmpty() && onlineState is UiLoadState.Success) {
-                            item(key = "artists_empty") {
+                            item(key = "artists_empty", contentType = "empty_msg") {
                                 SearchEmptyText("No artists found for \"$query\".")
                             }
                         }
                     }
 
                     SearchFilterTab.ALBUMS -> {
-                        items(unifiedAlbums, key = { it.stableKey }) { entry ->
+                        items(
+                            items = unifiedAlbums,
+                            key = { it.stableKey },
+                            contentType = { "search_album_row" }
+                        ) { entry ->
                             AlbumSearchListRow(
                                 entry = entry,
                                 onClick = {
@@ -897,14 +948,18 @@ fun UnifiedSearchOverlay(
                             )
                         }
                         if (unifiedAlbums.isEmpty() && onlineState is UiLoadState.Success) {
-                            item(key = "albums_empty") {
+                            item(key = "albums_empty", contentType = "empty_msg") {
                                 SearchEmptyText("No albums found for \"$query\".")
                             }
                         }
                     }
 
                     SearchFilterTab.PLAYLISTS -> {
-                        items(unifiedPlaylists, key = { it.stableKey }) { entry ->
+                        items(
+                            items = unifiedPlaylists,
+                            key = { it.stableKey },
+                            contentType = { "search_playlist_row" }
+                        ) { entry ->
                             PlaylistSearchListRow(
                                 entry = entry,
                                 onClick = {
@@ -922,7 +977,7 @@ fun UnifiedSearchOverlay(
                             )
                         }
                         if (unifiedPlaylists.isEmpty() && onlineState is UiLoadState.Success) {
-                            item(key = "playlists_empty") {
+                            item(key = "playlists_empty", contentType = "empty_msg") {
                                 SearchEmptyText("No playlists found for \"$query\".")
                             }
                         }
@@ -1355,7 +1410,7 @@ private fun UnifiedSongEntryRow(
     localMatches: List<TrackEntity>,
     allLibraryTracks: List<TrackEntity>,
     onlineSongs: List<OnlineTrack>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onHideKeyboard: () -> Unit,
     onRecordRecentSearch: (String) -> Unit,
     onPlayLocalTracks: (List<TrackEntity>, Int) -> Unit,
@@ -1375,8 +1430,8 @@ private fun UnifiedSongEntryRow(
             val track = entry.track
             TrackRowItem(
                 track = track,
-                isCurrentTrack = playbackState.currentTrack?.id == track.id,
-                isPlaying = playbackState.isPlaying,
+                isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                isPlaying = activeTrackStatus.isPlaying,
                 onClick = {
                     onHideKeyboard()
                     onRecordRecentSearch(query)
@@ -1409,16 +1464,13 @@ private fun UnifiedSongEntryRow(
 
         is UnifiedSearchEntry.CatalogEntry -> {
             val song = entry.song
-            val currentTrack = playbackState.currentTrack
-            val isCurrent = currentTrack != null &&
-                currentTrack.sourceType == TrackSourceType.ONLINE_STREAM &&
-                currentTrack.spotifyTrackId == song.id
+            val isCurrent = activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
 
             UnifiedSongSearchRow(
                 song = song,
                 isCurrentTrack = isCurrent,
-                isPlaying = isCurrent && playbackState.isPlaying,
-                isBuffering = isCurrent && playbackState.isBuffering,
+                isPlaying = isCurrent && activeTrackStatus.isPlaying,
+                isBuffering = isCurrent && activeTrackStatus.isBuffering,
                 onTapRow = {
                     onHideKeyboard()
                     onRecordRecentSearch(query)

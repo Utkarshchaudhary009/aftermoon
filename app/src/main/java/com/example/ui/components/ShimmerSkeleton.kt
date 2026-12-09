@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,8 +39,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
+ * Single app-wide shared shimmer progress clock. Reading its value inside `drawBehind`
+ * avoids per-frame recompositions across dozens of loading artwork cards during fast scrolls.
+ */
+val LocalShimmerProgress = staticCompositionLocalOf<State<Float>?> { null }
+
+@Composable
+fun ProvideSharedShimmerClock(content: @Composable () -> Unit) {
+    val sharedProgress = rememberShimmerProgress()
+    CompositionLocalProvider(LocalShimmerProgress provides sharedProgress) {
+        content()
+    }
+}
+
+/**
  * Shared sweeping shimmer progress (0f..1f) modeled on YouTube / YouTube Music skeleton loaders.
- * A single InfiniteTransition per skeleton container keeps all placeholder blocks sweeping in sync.
  */
 @Composable
 fun rememberShimmerProgress(durationMillis: Int = 1250): State<Float> {
@@ -56,7 +71,7 @@ fun rememberShimmerProgress(durationMillis: Int = 1250): State<Float> {
 
 @Composable
 fun ShimmerBlock(
-    progress: Float,
+    progressProvider: () -> Float,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(8.dp),
     baseColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -72,6 +87,7 @@ fun ShimmerBlock(
         modifier = modifier
             .clip(shape)
             .drawBehind {
+                val progress = progressProvider()
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
                 val bandWidth = (w * 0.75f).coerceAtLeast(180f)
@@ -87,16 +103,39 @@ fun ShimmerBlock(
     )
 }
 
+@Composable
+fun ShimmerBlock(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(8.dp),
+    baseColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    highlightColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+) {
+    ShimmerBlock(
+        progressProvider = { progress },
+        modifier = modifier,
+        shape = shape,
+        baseColor = baseColor,
+        highlightColor = highlightColor
+    )
+}
+
 /**
  * Standalone shimmer surface (for artwork placeholders or single pills).
+ * Uses the app-wide shared shimmer clock inside `drawBehind` so loading covers never
+ * cause per-frame recompositions while swiping.
  */
 @Composable
 fun ShimmerSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(10.dp)
 ) {
-    val progress by rememberShimmerProgress()
-    ShimmerBlock(progress = progress, modifier = modifier, shape = shape)
+    val sharedState = LocalShimmerProgress.current ?: rememberShimmerProgress()
+    ShimmerBlock(
+        progressProvider = { sharedState.value },
+        modifier = modifier,
+        shape = shape
+    )
 }
 
 private val TitleWidths = listOf(0.68f, 0.54f, 0.76f, 0.60f, 0.72f, 0.50f, 0.65f)
@@ -401,16 +440,8 @@ fun ArtistProfileSkeleton(modifier: Modifier = Modifier) {
                 ) {
                     ShimmerBlock(
                         progress = progress,
-                        modifier = Modifier
-                            .width(18.dp)
-                            .height(14.dp),
-                        shape = RoundedCornerShape(4.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    ShimmerBlock(
-                        progress = progress,
                         modifier = Modifier.size(48.dp),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(11.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(
@@ -563,7 +594,7 @@ fun ArtistProfileSkeleton(modifier: Modifier = Modifier) {
 }
 
 /**
- * Album / Online Playlist tracklist sheet skeleton.
+ * Full-screen Album / Online Playlist / Online Mix tracklist skeleton (artwork-first, zero numbering).
  */
 @Composable
 fun AlbumTracklistSkeleton(
@@ -574,32 +605,21 @@ fun AlbumTracklistSkeleton(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 4.dp)
             .testTag("skeleton_album_tracklist"),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        // Primary action button placeholder
-        ShimmerBlock(
-            progress = progress,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-            shape = RoundedCornerShape(22.dp)
-        )
-        Spacer(Modifier.height(10.dp))
         repeat(count) { index ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 9.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ShimmerBlock(
                     progress = progress,
-                    modifier = Modifier
-                        .width(20.dp)
-                        .height(13.dp),
-                    shape = RoundedCornerShape(4.dp)
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(11.dp)
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(
@@ -621,14 +641,6 @@ fun AlbumTracklistSkeleton(
                         shape = RoundedCornerShape(5.dp)
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                ShimmerBlock(
-                    progress = progress,
-                    modifier = Modifier
-                        .width(34.dp)
-                        .height(11.dp),
-                    shape = RoundedCornerShape(5.dp)
-                )
             }
         }
     }

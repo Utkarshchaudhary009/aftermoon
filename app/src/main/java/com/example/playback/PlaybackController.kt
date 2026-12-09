@@ -15,6 +15,7 @@ import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
+import com.example.data.local.TrackSourceType
 import java.util.Calendar
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.Immutable
 import java.io.File
 
 data class PlaybackUiState(
@@ -55,6 +57,50 @@ data class PlaybackUiState(
     companion object {
         const val DEFAULT_ACCENT_ARGB: Int = 0xFF1ED760.toInt()
     }
+}
+
+/**
+ * Lightweight, position-free projection of the currently playing track.
+ * Passed to scrollable lists and horizontal shelves so 250ms [PlaybackUiState.positionMs]
+ * progress ticks never trigger recompositions while scrolling.
+ */
+@Immutable
+data class ActiveTrackStatus(
+    val currentTrackId: Long? = null,
+    val currentSpotifyTrackId: String? = null,
+    val currentTitle: String? = null,
+    val currentArtist: String? = null,
+    val isOnlineStream: Boolean = false,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isSmartShuffleActive: Boolean = false,
+    val activeSmartShufflePlaylistId: Long? = null
+) {
+    fun matchesLocalTrack(trackId: Long): Boolean = currentTrackId == trackId
+
+    fun matchesOnlineTrack(trackId: String, title: String, artists: String): Boolean {
+        if (!isOnlineStream) return false
+        return currentSpotifyTrackId == trackId ||
+            (currentTitle != null &&
+                currentArtist != null &&
+                currentTitle.equals(title, ignoreCase = true) &&
+                currentArtist.equals(artists, ignoreCase = true))
+    }
+}
+
+fun PlaybackUiState.toActiveTrackStatus(): ActiveTrackStatus {
+    val track = currentTrack
+    return ActiveTrackStatus(
+        currentTrackId = track?.id,
+        currentSpotifyTrackId = track?.spotifyTrackId,
+        currentTitle = track?.title,
+        currentArtist = track?.artist,
+        isOnlineStream = track?.sourceType == TrackSourceType.ONLINE_STREAM,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        isSmartShuffleActive = isSmartShuffleActive,
+        activeSmartShufflePlaylistId = activeSmartShufflePlaylistId
+    )
 }
 
 class PlaybackController(

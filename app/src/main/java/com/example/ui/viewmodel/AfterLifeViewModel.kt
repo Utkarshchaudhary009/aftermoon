@@ -32,9 +32,9 @@ import com.example.data.api.SearchCatalogResults
 import com.example.data.api.SimilarArtistItem
 import com.example.data.discovery.HomeDiscoveryBundle
 import com.example.data.discovery.HomeDiscoveryShelf
-import com.example.data.discovery.HomeMoodFilter
 import com.example.data.discovery.OnboardingArtistCatalog
 import com.example.data.discovery.OnboardingRegionFilter
+import com.example.data.discovery.OnlineMixItem
 import com.example.data.discovery.RecommendedArtistItem
 import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
@@ -44,8 +44,12 @@ import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
 import com.example.data.update.AppUpdateState
 import com.example.data.update.GitHubAppUpdateChecker
+import com.example.playback.ActiveTrackStatus
 import com.example.playback.PlaybackUiState
+import com.example.playback.toActiveTrackStatus
+import com.example.ui.components.ArtworkTier
 import com.example.ui.components.formatByteSize
+import com.example.ui.components.prefetchArtworkUrls
 import com.example.ui.theme.ArtworkSwatchCache
 import com.example.util.AppMemorySnapshot
 import com.example.util.MemoryMonitor
@@ -102,16 +106,6 @@ sealed interface UiLoadState<out T> {
     data class Error(val message: String) : UiLoadState<Nothing>
 }
 
-data class HomeFeedPage(
-    val pageIndex: Int,
-    val playlists: List<RecommendedPlaylistItem> = emptyList(),
-    val tracks: List<OnlineTrack> = emptyList(),
-    val similarArtists: List<RecommendedArtistItem> = emptyList()
-) {
-    val isEmpty: Boolean
-        get() = playlists.isEmpty() && tracks.isEmpty() && similarArtists.isEmpty()
-}
-
 data class OnboardingArtistSlot(
     val slotId: Int,
     val name: String,
@@ -149,6 +143,7 @@ class AfterLifeViewModel(
     private val apiRepository = container.afterLifeApiRepository
     private val artistImageRepository = container.artistImageRepository
     private val recommendationRepository = container.recommendationRepository
+    private val homeSnapshotCache = container.homeSnapshotCache
     private val downloadManager = container.downloadManager
     private val lyricsRepository = container.lyricsRepository
     private val cloudSyncRepository by lazy { container.cloudSyncRepository }
@@ -169,6 +164,15 @@ class AfterLifeViewModel(
         get() = downloadManager.downloadDirectoryPath
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.uiState
+
+    /**
+     * Lightweight, positionMs-free playback status for scrollable lists/grids across the entire app.
+     * Prevents 250ms seekbar progress ticks from recomposing Home, Library, Search, Artist, or Playlist lists.
+     */
+    val activeTrackStatus: StateFlow<ActiveTrackStatus> = playbackState
+        .map { it.toActiveTrackStatus() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ActiveTrackStatus())
 
     val appSettings: StateFlow<PlaybackSettings> = playbackPreferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), PlaybackSettings())
@@ -267,35 +271,66 @@ class AfterLifeViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val libraryArtists: StateFlow<List<ArtistSummary>> = allTracks
-        .map { tracks ->
-            tracks
-                .filter {
-                    it.artist.isNotBlank() &&
-                        !it.artist.equals("Unknown Artist", ignoreCase = true)
-                }
-                .groupBy { it.artist.trim() }
-                .map { (name, artistTracks) ->
-                    ArtistSummary(
-                        name = name,
-                        trackCount = artistTracks.size,
-                        albumCount = artistTracks
-                            .map { it.album.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .size,
-                        fallbackCoverPath = artistTracks
-                            .asSequence()
-                            .mapNotNull { it.coverArtPath?.takeIf(String::isNotBlank) }
-                            .firstOrNull()
-                    )
-                }
-                .sortedWith(
-                    compareByDescending<ArtistSummary> { it.trackCount }
-                        .thenBy { it.name.lowercase() }
-                )
+    val libraryArtists: StateFlow<List<ArtistSummary>> = combine(
+        allTracks,
+        appSettings.map { it.selectedOnboardingArtists }.distinctUntilChanged()
+    ) { tracks, pickedArtists ->
+        val byNorm = LinkedHashMap<String, MutableList<TrackEntity>>()
+        val displayNames = HashMap<String, String>()
+
+        for (track in tracks) {
+            val raw = track.artist.trim()
+            if (raw.isBlank() || raw.equals("Unknown Artist", ignoreCase = true)) continue
+            val credits = raw
+                .split(",", "feat.", "ft.", "featuring", "×", ignoreCase = true)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+                .ifEmpty { listOf(raw) }
+            for (artistName in credits) {
+                val norm = artistName.lowercase()
+                displayNames.putIfAbsent(norm, artistName)
+                byNorm.getOrPut(norm) { mutableListOf() }.add(track)
+            }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+        val downloadedArtists = byNorm.map { (norm, artistTracks) ->
+            ArtistSummary(
+                name = displayNames[norm] ?: norm,
+                trackCount = artistTracks.size,
+                albumCount = artistTracks
+                    .map { it.album.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .size,
+                fallbackCoverPath = artistTracks
+                    .asSequence()
+                    .mapNotNull { it.coverArtPath?.takeIf(String::isNotBlank) }
+                    .firstOrNull()
+            )
+        }.sortedWith(
+            compareByDescending<ArtistSummary> { it.trackCount }
+                .thenBy { it.name.lowercase() }
+        )
+
+        val seenNorms = byNorm.keys.toMutableSet()
+        val pickedOnlyArtists = pickedArtists
+            .map { it.trim() }
+            .filter { name ->
+                name.isNotBlank() &&
+                    !name.equals("Unknown Artist", ignoreCase = true) &&
+                    seenNorms.add(name.lowercase())
+            }
+            .map { name ->
+                ArtistSummary(
+                    name = name,
+                    trackCount = 0,
+                    albumCount = 0,
+                    fallbackCoverPath = null
+                )
+            }
+
+        downloadedArtists + pickedOnlyArtists
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val userTasteProfile: StateFlow<UserTasteProfile> = combine(
         allTracks,
@@ -471,9 +506,6 @@ class AfterLifeViewModel(
     private val _snackbarHasInternetAction = MutableStateFlow(false)
     val snackbarHasInternetAction: StateFlow<Boolean> = _snackbarHasInternetAction.asStateFlow()
 
-    private val _selectedHomeMood = MutableStateFlow(HomeMoodFilter.ALL)
-    val selectedHomeMood: StateFlow<HomeMoodFilter> = _selectedHomeMood.asStateFlow()
-
     private val _homeDiscoveryState =
         MutableStateFlow<UiLoadState<HomeDiscoveryBundle>>(UiLoadState.Idle)
     val homeDiscoveryState: StateFlow<UiLoadState<HomeDiscoveryBundle>> =
@@ -487,7 +519,17 @@ class AfterLifeViewModel(
     val endlessDiscoveryShelves: StateFlow<List<HomeDiscoveryShelf>> =
         _endlessDiscoveryShelves.asStateFlow()
 
+    private val _onlineMixes = MutableStateFlow<List<OnlineMixItem>>(emptyList())
+    val onlineMixes: StateFlow<List<OnlineMixItem>> = _onlineMixes.asStateFlow()
+
+    private val _extendingShelfIds = MutableStateFlow<Set<String>>(emptySet())
+    val extendingShelfIds: StateFlow<Set<String>> = _extendingShelfIds.asStateFlow()
+
     private var loadedDiscoveryChapterCount: Int = 0
+    private var nextChapterPageToPrefetch: Int = 1
+    private val prefetchedChapters = ArrayDeque<List<HomeDiscoveryShelf>>()
+    private var chapterPrefetchJob: Job? = null
+    private val shelfExtensionJobs = mutableMapOf<String, Job>()
 
     private val _isLoadingMoreFeed = MutableStateFlow(false)
     val isLoadingMoreFeed: StateFlow<Boolean> = _isLoadingMoreFeed.asStateFlow()
@@ -535,6 +577,25 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             runCatching { musicRepository.repairMissingLocalCovers() }
         }
+        // Stale-While-Revalidate (0ms startup): instantly paint the last cached Home feed & Online Mixes
+        viewModelScope.launch {
+            val cached = runCatching { homeSnapshotCache.load() }.getOrNull()
+            if (cached != null && _homeDiscoveryShelves.value.isEmpty()) {
+                if (cached.shelves.isNotEmpty()) {
+                    _homeDiscoveryShelves.value = cached.shelves
+                    _homeDiscoveryState.value = UiLoadState.Success(HomeDiscoveryBundle())
+                    prefetchShelvesArtwork(cached.shelves.take(3))
+                }
+                if (cached.onlineMixes.isNotEmpty() && _onlineMixes.value.isEmpty()) {
+                    _onlineMixes.value = cached.onlineMixes
+                    prefetchArtworkUrls(
+                        appContext,
+                        cached.onlineMixes.flatMap { it.coverUrls }.take(16),
+                        ArtworkTier.MOSAIC_TILE
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             localMediaWatcher.newlyDetectedTracks.collect { count ->
                 if (count > 0) {
@@ -562,7 +623,10 @@ class AfterLifeViewModel(
                     }
                     if (key == homeFeedKey) return@collect
                     homeFeedKey = key
-                    loadHomeFeed(tracks, onboardingArtists = onboardingArtists)
+                    homeFeedJob?.cancel()
+                    homeFeedJob = viewModelScope.launch {
+                        loadHomeFeed(tracks, onboardingArtists = onboardingArtists)
+                    }
                 }
         }
         // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
@@ -626,9 +690,12 @@ class AfterLifeViewModel(
                     }
                     // Silently auto-recover any online surface that was waiting for connection
                     if (_homeDiscoveryShelves.value.isEmpty() ||
-                        _homeDiscoveryState.value !is UiLoadState.Success
+                        _homeDiscoveryState.value !is UiLoadState.Success ||
+                        _onlineMixes.value.isEmpty()
                     ) {
                         refreshHomeFeed()
+                    } else {
+                        ensureChapterBufferWarmed()
                     }
                     if (_selectedArtistName.value != null &&
                         _artistProfileState.value !is UiLoadState.Success
@@ -1066,19 +1133,14 @@ class AfterLifeViewModel(
         _isEditingTasteArtists.value = false
     }
 
-    fun selectHomeMood(mood: HomeMoodFilter) {
-        if (_selectedHomeMood.value == mood) return
-        if (!connectivityObserver.isCurrentlyOnline()) {
-            showOfflineNotice("switch discovery moods")
-            return
-        }
-        _selectedHomeMood.value = mood
-        refreshHomeFeed()
-    }
-
     fun refreshHomeFeed() {
         homeFeedJob?.cancel()
         loadMoreFeedJob?.cancel()
+        chapterPrefetchJob?.cancel()
+        shelfExtensionJobs.values.forEach { it.cancel() }
+        shelfExtensionJobs.clear()
+        _extendingShelfIds.value = emptySet()
+
         if (!connectivityObserver.isCurrentlyOnline()) {
             if (_homeDiscoveryShelves.value.isEmpty()) {
                 _homeDiscoveryState.value = UiLoadState.Idle
@@ -1086,7 +1148,8 @@ class AfterLifeViewModel(
             _isLoadingMoreFeed.value = false
             return
         }
-        _homeDiscoveryShelves.value = emptyList()
+        prefetchedChapters.clear()
+        nextChapterPageToPrefetch = 1
         _endlessDiscoveryShelves.value = emptyList()
         loadedDiscoveryChapterCount = 0
         _isLoadingMoreFeed.value = false
@@ -1095,7 +1158,7 @@ class AfterLifeViewModel(
             loadHomeFeed(
                 tracks = allTracks.value,
                 onboardingArtists = appSettings.value.selectedOnboardingArtists,
-                forceLoading = true
+                forceLoading = _homeDiscoveryShelves.value.isEmpty()
             )
         }
     }
@@ -1122,56 +1185,318 @@ class AfterLifeViewModel(
         } else {
             userTasteProfile.value
         }
-        val activeMood = _selectedHomeMood.value
         val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
-        if (forceLoading || _homeDiscoveryState.value !is UiLoadState.Success) {
+        if ((forceLoading || _homeDiscoveryState.value !is UiLoadState.Success) &&
+            _homeDiscoveryShelves.value.isEmpty()
+        ) {
             _homeDiscoveryState.value = UiLoadState.Loading
         }
-        val result = runCatching {
-            recommendationRepository.fetchRichHomeFeed(
+
+        chapterPrefetchJob?.cancel()
+        prefetchedChapters.clear()
+        nextChapterPageToPrefetch = 1
+        loadedDiscoveryChapterCount = 0
+        _endlessDiscoveryShelves.value = emptyList()
+        _canLoadMoreFeed.value = true
+
+        try {
+            var latestShelves: List<HomeDiscoveryShelf> = _homeDiscoveryShelves.value
+            var latestMixes: List<OnlineMixItem> = _onlineMixes.value
+
+            recommendationRepository.streamRichHomeFeed(
                 tracks = tracks,
                 tasteProfile = effectiveTaste,
                 backendBaseUrl = backendUrl,
-                moodFilter = activeMood,
                 countryCode = deviceCountry
-            )
-        }
-        _homeDiscoveryState.value = result.fold(
-            onSuccess = { rich ->
-                _homeDiscoveryShelves.value = rich.shelves
-                _endlessDiscoveryShelves.value = emptyList()
-                loadedDiscoveryChapterCount = 0
-                _canLoadMoreFeed.value = true
-                UiLoadState.Success(rich.legacyBundle)
-            },
-            onFailure = {
-                if (!connectivityObserver.isCurrentlyOnline()) {
-                    UiLoadState.Idle
-                } else {
-                    UiLoadState.Error(it.message ?: "Could not refresh your feed")
+            ).collect { update ->
+                if (update.shelves.isNotEmpty()) {
+                    latestShelves = update.shelves
+                    _homeDiscoveryShelves.value = update.shelves
+                    prefetchShelvesArtwork(update.shelves)
+                }
+                if (update.onlineMixes.isNotEmpty()) {
+                    latestMixes = update.onlineMixes
+                    _onlineMixes.value = update.onlineMixes
+                    prefetchArtworkUrls(
+                        appContext,
+                        update.onlineMixes.flatMap { it.coverUrls }.take(24),
+                        ArtworkTier.MOSAIC_TILE
+                    )
+                }
+                _homeDiscoveryState.value = UiLoadState.Success(update.legacyBundle)
+
+                if (update.isComplete) {
+                    if (latestShelves.isNotEmpty() || latestMixes.isNotEmpty()) {
+                        viewModelScope.launch {
+                            homeSnapshotCache.save(latestShelves, latestMixes)
+                        }
+                    }
+                    // Immediately pre-warm Chapter 1 & Chapter 2 silently in the background!
+                    ensureChapterBufferWarmed()
                 }
             }
-        )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (_homeDiscoveryShelves.value.isEmpty()) {
+                _homeDiscoveryState.value = if (!connectivityObserver.isCurrentlyOnline()) {
+                    UiLoadState.Idle
+                } else {
+                    UiLoadState.Error(e.message ?: "Could not refresh your feed")
+                }
+            }
+        }
+    }
+
+    /**
+     * Double-buffered vertical endless scroll (depth = 2):
+     * Silently pre-fetches the next 1–2 discovery chapters in the background AND pre-warms
+     * their Coil cover artwork so scrolling down pops ready chapters in 0ms!
+     */
+    private fun ensureChapterBufferWarmed() {
+        if (!connectivityObserver.isCurrentlyOnline()) return
+        if (prefetchedChapters.size >= CHAPTER_PREFETCH_BUFFER_DEPTH) return
+        if (nextChapterPageToPrefetch > MAX_ENDLESS_FEED_PAGES) return
+        if (chapterPrefetchJob?.isActive == true) return
+
+        val pageToFetch = nextChapterPageToPrefetch
+        val exclusions = collectAllFeedExclusions()
+        val tracks = allTracks.value
+        val taste = userTasteProfile.value
+        val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
+
+        chapterPrefetchJob = viewModelScope.launch {
+            val result = runCatching {
+                recommendationRepository.fetchDiscoveryChapter(
+                    pageIndex = pageToFetch,
+                    tracks = tracks,
+                    tasteProfile = taste,
+                    countryCode = deviceCountry,
+                    excludeTrackKeys = exclusions.trackKeys,
+                    excludeAlbumIds = exclusions.albumIds,
+                    excludePlaylistIds = exclusions.playlistIds,
+                    excludeArtistNames = exclusions.artistNames
+                )
+            }
+            result.onSuccess { newShelves ->
+                nextChapterPageToPrefetch = pageToFetch + 1
+                if (newShelves.isNotEmpty()) {
+                    prefetchedChapters.addLast(newShelves)
+                    prefetchShelvesArtwork(newShelves)
+                }
+                if (prefetchedChapters.size < CHAPTER_PREFETCH_BUFFER_DEPTH &&
+                    nextChapterPageToPrefetch <= MAX_ENDLESS_FEED_PAGES
+                ) {
+                    chapterPrefetchJob = null
+                    ensureChapterBufferWarmed()
+                }
+            }
+        }
     }
 
     fun loadNextHomeFeedPage() {
         if (!connectivityObserver.isCurrentlyOnline()) return
-        if (_isLoadingMoreFeed.value || !_canLoadMoreFeed.value) return
+        if (!_canLoadMoreFeed.value) return
         if (_homeDiscoveryState.value !is UiLoadState.Success) return
         if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
             _canLoadMoreFeed.value = false
             return
         }
 
-        val tracks = allTracks.value
-        val activeMood = _selectedHomeMood.value
-        val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
+        // Fast 0ms path: pop a pre-fetched chapter directly from the double buffer!
+        if (prefetchedChapters.isNotEmpty()) {
+            val readyShelves = prefetchedChapters.removeFirst()
+            loadedDiscoveryChapterCount++
+            if (readyShelves.isNotEmpty()) {
+                _endlessDiscoveryShelves.update { it + readyShelves }
+            }
+            if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
+                _canLoadMoreFeed.value = false
+            } else {
+                ensureChapterBufferWarmed()
+            }
+            return
+        }
+
+        // Fallback when user scrolls faster than network: await in-flight prefetch or fetch directly
+        if (_isLoadingMoreFeed.value) return
+        loadMoreFeedJob?.cancel()
+        loadMoreFeedJob = viewModelScope.launch {
+            _isLoadingMoreFeed.value = true
+            try {
+                // If background prefetch is already running, let it finish instead of duplicating requests
+                chapterPrefetchJob?.join()
+                if (prefetchedChapters.isNotEmpty()) {
+                    val readyShelves = prefetchedChapters.removeFirst()
+                    loadedDiscoveryChapterCount++
+                    if (readyShelves.isNotEmpty()) {
+                        _endlessDiscoveryShelves.update { it + readyShelves }
+                    }
+                } else {
+                    val nextChapterIndex = maxOf(loadedDiscoveryChapterCount + 1, nextChapterPageToPrefetch)
+                    if (nextChapterIndex <= MAX_ENDLESS_FEED_PAGES) {
+                        val exclusions = collectAllFeedExclusions()
+                        val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
+                        val newShelves = runCatching {
+                            recommendationRepository.fetchDiscoveryChapter(
+                                pageIndex = nextChapterIndex,
+                                tracks = allTracks.value,
+                                tasteProfile = userTasteProfile.value,
+                                countryCode = deviceCountry,
+                                excludeTrackKeys = exclusions.trackKeys,
+                                excludeAlbumIds = exclusions.albumIds,
+                                excludePlaylistIds = exclusions.playlistIds,
+                                excludeArtistNames = exclusions.artistNames
+                            )
+                        }.getOrDefault(emptyList())
+                        loadedDiscoveryChapterCount = nextChapterIndex
+                        nextChapterPageToPrefetch = nextChapterIndex + 1
+                        if (newShelves.isNotEmpty()) {
+                            prefetchShelvesArtwork(newShelves)
+                            _endlessDiscoveryShelves.update { it + newShelves }
+                        }
+                    }
+                }
+                if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
+                    _canLoadMoreFeed.value = false
+                } else {
+                    ensureChapterBufferWarmed()
+                }
+            } finally {
+                _isLoadingMoreFeed.value = false
+            }
+        }
+    }
+
+    /**
+     * Seamless horizontal shelf extension:
+     * When the user swipes near the end of Quick Picks, Album Rail, Artist Rail, or Curated Playlists,
+     * appends fresh items from the warm Session Pool in 0ms (or via a single 1-hop refill) and pre-warms covers.
+     */
+    fun extendHorizontalShelf(shelfId: String) {
+        if (!connectivityObserver.isCurrentlyOnline()) return
+        if (shelfId in _extendingShelfIds.value) return
+
+        val primaryMatch = _homeDiscoveryShelves.value.firstOrNull { it.id == shelfId }
+        val endlessMatch = _endlessDiscoveryShelves.value.firstOrNull { it.id == shelfId }
+        val targetShelf = primaryMatch ?: endlessMatch ?: return
+        val inPrimary = primaryMatch != null
+
+        val canExtendNow = when (targetShelf) {
+            is HomeDiscoveryShelf.QuickPicks -> targetShelf.canExtend && targetShelf.tracks.size < MAX_QUICK_PICKS_TRACKS
+            is HomeDiscoveryShelf.AlbumRail -> targetShelf.canExtend && targetShelf.albums.size < MAX_RAIL_ITEMS
+            is HomeDiscoveryShelf.ArtistRail -> targetShelf.canExtend && targetShelf.artists.size < MAX_RAIL_ITEMS
+            is HomeDiscoveryShelf.CuratedPlaylists -> targetShelf.canExtend && targetShelf.playlists.size < MAX_PLAYLIST_RAIL_ITEMS
+            else -> false
+        }
+        if (!canExtendNow) return
+
+        _extendingShelfIds.update { it + shelfId }
+        shelfExtensionJobs[shelfId]?.cancel()
+        shelfExtensionJobs[shelfId] = viewModelScope.launch {
+            try {
+                val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
+                val exclusions = collectAllFeedExclusions()
+                val updatedShelf: HomeDiscoveryShelf = when (targetShelf) {
+                    is HomeDiscoveryShelf.QuickPicks -> {
+                        val extra = recommendationRepository.extendQuickPicksTracks(
+                            tracks = allTracks.value,
+                            tasteProfile = userTasteProfile.value,
+                            countryCode = deviceCountry,
+                            excludeTrackKeys = exclusions.trackKeys,
+                            desiredCount = 9
+                        )
+                        if (extra.isNotEmpty()) {
+                            prefetchArtworkUrls(appContext, extra.map { it.coverUrl }, ArtworkTier.THUMBNAIL)
+                        }
+                        val merged = (targetShelf.tracks + extra).take(MAX_QUICK_PICKS_TRACKS)
+                        targetShelf.copy(
+                            tracks = merged,
+                            canExtend = extra.size >= 3 && merged.size < MAX_QUICK_PICKS_TRACKS
+                        )
+                    }
+                    is HomeDiscoveryShelf.AlbumRail -> {
+                        val extra = recommendationRepository.extendAlbumRail(
+                            countryCode = deviceCountry,
+                            excludeAlbumIds = exclusions.albumIds,
+                            desiredCount = 8
+                        )
+                        if (extra.isNotEmpty()) {
+                            prefetchArtworkUrls(appContext, extra.map { it.artworkUrl }, ArtworkTier.PORTRAIT)
+                        }
+                        val merged = (targetShelf.albums + extra).distinctBy { it.id }.take(MAX_RAIL_ITEMS)
+                        targetShelf.copy(
+                            albums = merged,
+                            canExtend = extra.isNotEmpty() && merged.size < MAX_RAIL_ITEMS
+                        )
+                    }
+                    is HomeDiscoveryShelf.ArtistRail -> {
+                        val extra = recommendationRepository.extendArtistRail(
+                            countryCode = deviceCountry,
+                            excludeArtistNamesLower = exclusions.artistNames,
+                            desiredCount = 8
+                        )
+                        if (extra.isNotEmpty()) {
+                            prefetchArtworkUrls(appContext, extra.map { it.imageUrl }, ArtworkTier.PORTRAIT)
+                        }
+                        val merged = (targetShelf.artists + extra)
+                            .distinctBy { it.name.trim().lowercase() }
+                            .take(MAX_RAIL_ITEMS)
+                        targetShelf.copy(
+                            artists = merged,
+                            canExtend = extra.isNotEmpty() && merged.size < MAX_RAIL_ITEMS
+                        )
+                    }
+                    is HomeDiscoveryShelf.CuratedPlaylists -> {
+                        val extra = recommendationRepository.extendPlaylistRail(
+                            countryCode = deviceCountry,
+                            excludePlaylistIds = exclusions.playlistIds,
+                            desiredCount = 8
+                        )
+                        if (extra.isNotEmpty()) {
+                            prefetchArtworkUrls(appContext, extra.map { it.artworkUrl }, ArtworkTier.PORTRAIT)
+                        }
+                        val merged = (targetShelf.playlists + extra)
+                            .distinctBy { it.id }
+                            .take(MAX_PLAYLIST_RAIL_ITEMS)
+                        targetShelf.copy(
+                            playlists = merged,
+                            canExtend = extra.isNotEmpty() && merged.size < MAX_PLAYLIST_RAIL_ITEMS
+                        )
+                    }
+                    else -> targetShelf
+                }
+
+                if (inPrimary) {
+                    _homeDiscoveryShelves.update { list ->
+                        list.map { if (it.id == shelfId) updatedShelf else it }
+                    }
+                } else {
+                    _endlessDiscoveryShelves.update { list ->
+                        list.map { if (it.id == shelfId) updatedShelf else it }
+                    }
+                }
+            } finally {
+                _extendingShelfIds.update { it - shelfId }
+                shelfExtensionJobs.remove(shelfId)
+            }
+        }
+    }
+
+    private data class FeedExclusions(
+        val trackKeys: Set<String>,
+        val albumIds: Set<String>,
+        val playlistIds: Set<String>,
+        val artistNames: Set<String>
+    )
+
+    private fun collectAllFeedExclusions(): FeedExclusions {
         val seenTrackKeys = mutableSetOf<String>()
         val seenAlbumIds = mutableSetOf<String>()
         val seenPlaylistIds = mutableSetOf<String>()
         val seenArtistNames = mutableSetOf<String>()
 
-        fun collectShelfExclusions(shelf: HomeDiscoveryShelf) {
+        fun collectShelf(shelf: HomeDiscoveryShelf) {
             when (shelf) {
                 is HomeDiscoveryShelf.HeroSpotlight -> {
                     shelf.track?.let {
@@ -1193,38 +1518,36 @@ class AfterLifeViewModel(
             }
         }
 
-        _homeDiscoveryShelves.value.forEach(::collectShelfExclusions)
-        _endlessDiscoveryShelves.value.forEach(::collectShelfExclusions)
+        _homeDiscoveryShelves.value.forEach(::collectShelf)
+        _endlessDiscoveryShelves.value.forEach(::collectShelf)
+        prefetchedChapters.forEach { chapter -> chapter.forEach(::collectShelf) }
 
-        val nextChapterIndex = loadedDiscoveryChapterCount + 1
-        loadMoreFeedJob?.cancel()
-        loadMoreFeedJob = viewModelScope.launch {
-            _isLoadingMoreFeed.value = true
-            val result = runCatching {
-                recommendationRepository.fetchDiscoveryChapter(
-                    pageIndex = nextChapterIndex,
-                    tracks = tracks,
-                    tasteProfile = userTasteProfile.value,
-                    moodFilter = activeMood,
-                    countryCode = deviceCountry,
-                    excludeTrackKeys = seenTrackKeys,
-                    excludeAlbumIds = seenAlbumIds,
-                    excludePlaylistIds = seenPlaylistIds,
-                    excludeArtistNames = seenArtistNames
-                )
+        return FeedExclusions(
+            trackKeys = seenTrackKeys,
+            albumIds = seenAlbumIds,
+            playlistIds = seenPlaylistIds,
+            artistNames = seenArtistNames
+        )
+    }
+
+    private fun prefetchShelvesArtwork(shelves: List<HomeDiscoveryShelf>) {
+        val thumbUrls = mutableListOf<String>()
+        val portraitUrls = mutableListOf<String>()
+        shelves.forEach { shelf ->
+            when (shelf) {
+                is HomeDiscoveryShelf.QuickPicks -> thumbUrls += shelf.tracks.take(12).mapNotNull { it.coverUrl }
+                is HomeDiscoveryShelf.TrackDeck -> thumbUrls += shelf.tracks.take(6).mapNotNull { it.coverUrl }
+                is HomeDiscoveryShelf.HeroSpotlight -> shelf.artworkUrl?.let { portraitUrls += it }
+                is HomeDiscoveryShelf.AlbumRail -> portraitUrls += shelf.albums.take(8).mapNotNull { it.artworkUrl }
+                is HomeDiscoveryShelf.ArtistRail -> portraitUrls += shelf.artists.take(8).mapNotNull { it.imageUrl }
+                is HomeDiscoveryShelf.CuratedPlaylists -> portraitUrls += shelf.playlists.take(8).mapNotNull { it.artworkUrl }
             }
-            result.onSuccess { newShelves ->
-                loadedDiscoveryChapterCount = nextChapterIndex
-                if (newShelves.isNotEmpty()) {
-                    _endlessDiscoveryShelves.update { it + newShelves }
-                }
-                if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
-                    _canLoadMoreFeed.value = false
-                }
-            }.onFailure {
-                // Keep canLoadMoreFeed true so a later scroll retry can recover when back online
-            }
-            _isLoadingMoreFeed.value = false
+        }
+        if (thumbUrls.isNotEmpty()) {
+            prefetchArtworkUrls(appContext, thumbUrls.take(18), ArtworkTier.THUMBNAIL)
+        }
+        if (portraitUrls.isNotEmpty()) {
+            prefetchArtworkUrls(appContext, portraitUrls.take(16), ArtworkTier.PORTRAIT)
         }
     }
 
@@ -1338,22 +1661,6 @@ class AfterLifeViewModel(
                 AutoDownloadMode.OFF -> "Auto-save streamed songs: Off"
             }
             showSnackbar(description)
-        }
-    }
-
-    fun setRecommendationApiBaseUrl(url: String) {
-        viewModelScope.launch {
-            val cleaned = url.trim().trimEnd('/')
-            playbackPreferences.setRecommendationApiBaseUrl(cleaned)
-            homeFeedKey = ""
-            refreshHomeFeed()
-            showSnackbar(
-                if (cleaned.isBlank()) {
-                    "Recommendation server cleared • Using built-in feed"
-                } else {
-                    "Recommendation server saved • Refreshing Home"
-                }
-            )
         }
     }
 
@@ -1776,6 +2083,23 @@ class AfterLifeViewModel(
         loadAlbumTracks(album)
     }
 
+    fun openOnlineMix(mix: OnlineMixItem) {
+        if (mix.tracks.isEmpty()) return
+        albumTracksJob?.cancel()
+        albumTracksJob = null
+        _selectedAlbum.value = OnlineAlbum(
+            id = mix.id,
+            title = mix.title,
+            artist = mix.subtitle,
+            type = "mix",
+            year = null,
+            trackCount = mix.tracks.size,
+            artworkUrl = mix.coverUrls.firstOrNull(),
+            albumUrl = "$ONLINE_MIX_URL_PREFIX${mix.id}"
+        )
+        _albumTracksState.value = UiLoadState.Success(mix.tracks)
+    }
+
     fun openOnlinePlaylist(playlist: OnlinePlaylist) {
         openAlbum(playlist.toOnlineAlbum())
     }
@@ -1797,6 +2121,7 @@ class AfterLifeViewModel(
 
     fun retrySelectedAlbum() {
         val album = _selectedAlbum.value ?: return
+        if (album.albumUrl.startsWith(ONLINE_MIX_URL_PREFIX)) return
         if (!connectivityObserver.isCurrentlyOnline()) {
             showOfflineNotice("load this tracklist")
             return
@@ -2429,23 +2754,6 @@ class AfterLifeViewModel(
         lrcLibResult?.lyrics ?: apiLyrics
     }
 
-    fun downloadStreamingTrack(track: TrackEntity) {
-        val online = streamingTracksById[track.id]
-        if (online != null) {
-            downloadOnlineTrack(online, preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics)
-        } else {
-            downloadManager.enqueueRestoreByQuery(
-                title = track.title,
-                artist = track.artist,
-                album = track.album,
-                releaseYear = track.releaseYear,
-                trackId = track.spotifyTrackId,
-                coverUrl = track.coverArtPath
-            )
-            showSnackbar("Downloading \"${track.title}\" by ${track.artist}")
-        }
-    }
-
     private fun syntheticStreamId(track: OnlineTrack): Long {
         val rawHash = (track.id + "|" + track.trackUrl).hashCode().toLong()
         val positive = kotlin.math.abs(if (rawHash == Long.MIN_VALUE) 1L else rawHash).coerceAtLeast(1L)
@@ -2707,7 +3015,12 @@ class AfterLifeViewModel(
     companion object {
         private const val TAG = "AfterLifeVM"
         private const val YTM_PLAYLIST_URL_PREFIX = "ytm_playlist:"
+        private const val ONLINE_MIX_URL_PREFIX = "online_mix:"
         private const val MAX_ENDLESS_FEED_PAGES = 12
+        private const val CHAPTER_PREFETCH_BUFFER_DEPTH = 2
+        private const val MAX_QUICK_PICKS_TRACKS = 36
+        private const val MAX_RAIL_ITEMS = 24
+        private const val MAX_PLAYLIST_RAIL_ITEMS = 20
         // Hardcoded recommendations backend URL fallback when BuildConfig.RECOMMENDATIONS_API_URL is unset
         private const val HARDCODED_RECOMMENDATIONS_API_URL = ""
 

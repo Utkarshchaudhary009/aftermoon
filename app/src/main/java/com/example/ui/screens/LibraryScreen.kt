@@ -79,14 +79,14 @@ import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.discovery.HomeDiscoveryBundle
 import com.example.data.discovery.HomeDiscoveryShelf
-import com.example.data.discovery.HomeMoodFilter
+import com.example.data.discovery.OnlineMixItem
 import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.playback.PlaybackUiState
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.ArtworkTier
@@ -115,13 +115,14 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
-    selectedHomeMood: HomeMoodFilter,
     homeDiscoveryState: UiLoadState<HomeDiscoveryBundle>,
     homeDiscoveryShelves: List<HomeDiscoveryShelf>,
     endlessDiscoveryShelves: List<HomeDiscoveryShelf>,
     isLoadingMoreFeed: Boolean,
     canLoadMoreFeed: Boolean,
     suggestedPlaylists: List<SuggestedPlaylist>,
+    onlineMixes: List<OnlineMixItem>,
+    extendingShelfIds: Set<String>,
     pickedArtistNames: List<String>,
     downloadTasks: List<DownloadTaskEntity>,
     filter: LibraryFilter,
@@ -133,11 +134,11 @@ fun LibraryScreen(
     hasAppUpdate: Boolean,
     isOnline: Boolean,
     recentlyReconnected: Boolean,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onFilterChange: (LibraryFilter) -> Unit,
-    onSelectHomeMood: (HomeMoodFilter) -> Unit,
     onRefreshHomeFeed: () -> Unit,
     onLoadMoreFeed: () -> Unit,
+    onExtendShelf: (String) -> Unit,
     onOpenInternetSettings: () -> Unit,
     onGoToLibrary: () -> Unit,
     onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
@@ -159,6 +160,7 @@ fun LibraryScreen(
     onDeleteTrack: (TrackEntity) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
     onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
+    onOpenOnlineMix: (OnlineMixItem) -> Unit,
     onOpenRecommendedPlaylist: (RecommendedPlaylistItem) -> Unit,
     onOpenOnlineAlbum: (OnlineAlbum) -> Unit,
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
@@ -331,13 +333,20 @@ fun LibraryScreen(
                         )
                     } else {
                         val homeListState = rememberLazyListState()
+                        val latestTaskByTrack = remember(downloadTasks) {
+                            downloadTasks
+                                .filter { !it.spotifyTrackId.isNullOrBlank() }
+                                .groupBy { it.spotifyTrackId!! }
+                                .mapValues { (_, tasks) -> tasks.maxByOrNull { it.id } }
+                        }
 
+                        // Early trigger (total - 5) pops pre-fetched chapters in 0ms before user hits bottom
                         LaunchedEffect(homeListState, canLoadMoreFeed, isLoadingMoreFeed) {
                             snapshotFlow {
                                 val info = homeListState.layoutInfo
                                 val total = info.totalItemsCount
                                 val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                total > 0 && lastVisible >= total - 2
+                                total > 0 && lastVisible >= (total - 5).coerceAtLeast(1)
                             }
                                 .distinctUntilChanged()
                                 .filter { it }
@@ -361,28 +370,30 @@ fun LibraryScreen(
                             )
                         ) {
                             homeEndlessFeedItems(
-                                selectedMood = selectedHomeMood,
                                 isOnline = isOnline,
                                 discoveryState = homeDiscoveryState,
                                 primaryShelves = homeDiscoveryShelves,
                                 endlessShelves = endlessDiscoveryShelves,
                                 isLoadingMore = isLoadingMoreFeed,
                                 suggestedPlaylists = suggestedPlaylists,
+                                onlineMixes = onlineMixes,
+                                extendingShelfIds = extendingShelfIds,
                                 artists = artists,
                                 pickedArtistNames = pickedArtistNames,
                                 artistAvatarUrls = artistAvatarUrls,
-                                downloadTasks = downloadTasks,
-                                playbackState = playbackState,
-                                onSelectMood = onSelectHomeMood,
+                                latestTaskByTrack = latestTaskByTrack,
+                                activeTrackStatus = activeTrackStatus,
                                 onRefresh = onRefreshHomeFeed,
                                 onOpenInternetSettings = onOpenInternetSettings,
                                 onGoToLibrary = onGoToLibrary,
                                 onResolveArtistAvatar = onResolveArtistAvatar,
                                 onOpenArtist = onOpenArtist,
                                 onOpenSuggestedMix = onOpenSuggestedMix,
+                                onOpenOnlineMix = onOpenOnlineMix,
                                 onOpenRecommendedPlaylist = onOpenRecommendedPlaylist,
                                 onOpenOnlineAlbum = onOpenOnlineAlbum,
                                 onOpenOnlinePlaylist = onOpenOnlinePlaylist,
+                                onExtendShelf = onExtendShelf,
                                 onStreamTrack = onStreamOnlineTrack,
                                 onDownloadTrack = onDownloadOnlineTrack
                             )
@@ -560,7 +571,7 @@ fun LibraryScreen(
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    item(key = "library_actions") {
+                                    item(key = "library_actions", contentType = "library_actions") {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -619,11 +630,15 @@ fun LibraryScreen(
                                         }
                                     }
 
-                                    itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+                                    itemsIndexed(
+                                        items = tracks,
+                                        key = { _, t -> t.id },
+                                        contentType = { _, _ -> "library_track_row" }
+                                    ) { index, track ->
                                         TrackRowItem(
                                             track = track,
-                                            isCurrentTrack = playbackState.currentTrack?.id == track.id,
-                                            isPlaying = playbackState.isPlaying,
+                                            isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                                            isPlaying = activeTrackStatus.isPlaying,
                                             onClick = { onPlayTrackAt(tracks, index, null) },
                                             onToggleFavorite = { onToggleFavorite(track) },
                                             onPlayNext = { onPlayNext(track) },
@@ -774,7 +789,11 @@ private fun ArtistGridSection(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        gridItems(artists, key = { it.name }) { artist ->
+        gridItems(
+            items = artists,
+            key = { it.name },
+            contentType = { "artist_grid_card" }
+        ) { artist ->
             LaunchedEffect(artist.name) {
                 onResolveArtistAvatar(artist.name)
             }

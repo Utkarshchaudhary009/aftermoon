@@ -51,7 +51,6 @@ import com.example.data.local.TrackEntity
 import com.example.data.update.AppUpdateState
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AddTrackToPlaylistSheet
-import com.example.ui.components.AlbumTracklistSheet
 import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.EditTrackMetadataDialog
 import com.example.ui.components.FloatingAcousticDock
@@ -60,6 +59,8 @@ import com.example.ui.components.InAppLyricsBrowserOverlay
 import com.example.ui.components.MatchCoverSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.NotificationsModalSheet
+import com.example.ui.components.OnlineCollectionDetailScreen
+import com.example.ui.components.ProvideSharedShimmerClock
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.ArtistOnboardingScreen
 import com.example.ui.screens.LibraryScreen
@@ -90,13 +91,14 @@ fun AfterLifeApp(
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
     val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
-    val selectedHomeMood by viewModel.selectedHomeMood.collectAsStateWithLifecycle()
     val homeDiscoveryState by viewModel.homeDiscoveryState.collectAsStateWithLifecycle()
     val homeDiscoveryShelves by viewModel.homeDiscoveryShelves.collectAsStateWithLifecycle()
     val endlessDiscoveryShelves by viewModel.endlessDiscoveryShelves.collectAsStateWithLifecycle()
     val isLoadingMoreFeed by viewModel.isLoadingMoreFeed.collectAsStateWithLifecycle()
     val canLoadMoreFeed by viewModel.canLoadMoreFeed.collectAsStateWithLifecycle()
     val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
+    val onlineMixes by viewModel.onlineMixes.collectAsStateWithLifecycle()
+    val extendingShelfIds by viewModel.extendingShelfIds.collectAsStateWithLifecycle()
     val isOnboardingReady by viewModel.isOnboardingReady.collectAsStateWithLifecycle()
     val isEditingTasteArtists by viewModel.isEditingTasteArtists.collectAsStateWithLifecycle()
     val selectedOnboardingRegion by viewModel.selectedOnboardingRegion.collectAsStateWithLifecycle()
@@ -125,6 +127,7 @@ fun AfterLifeApp(
     val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
 
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val activeTrackStatus by viewModel.activeTrackStatus.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
 
     val matchingTrack by viewModel.matchingTrack.collectAsStateWithLifecycle()
@@ -185,7 +188,8 @@ fun AfterLifeApp(
         !isSettingsOpen &&
         selectedPlaylist == null &&
         selectedSuggestedPlaylist == null &&
-        selectedArtistName == null
+        selectedArtistName == null &&
+        selectedAlbum == null
 
     BackHandler(enabled = isOnRootSurface && activeSurfaceMode == AppSurfaceMode.LIBRARY) {
         activeSurfaceMode = AppSurfaceMode.LISTEN
@@ -284,6 +288,7 @@ fun AfterLifeApp(
 
     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+    ProvideSharedShimmerClock {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -350,13 +355,14 @@ fun AfterLifeApp(
                         playlists = playlists,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
-                        selectedHomeMood = selectedHomeMood,
                         homeDiscoveryState = homeDiscoveryState,
                         homeDiscoveryShelves = homeDiscoveryShelves,
                         endlessDiscoveryShelves = endlessDiscoveryShelves,
                         isLoadingMoreFeed = isLoadingMoreFeed,
                         canLoadMoreFeed = canLoadMoreFeed,
                         suggestedPlaylists = suggestedPlaylists,
+                        onlineMixes = onlineMixes,
+                        extendingShelfIds = extendingShelfIds,
                         pickedArtistNames = appSettings.selectedOnboardingArtists,
                         downloadTasks = downloadTasks,
                         filter = libraryFilter,
@@ -368,11 +374,11 @@ fun AfterLifeApp(
                         hasAppUpdate = appUpdateState is AppUpdateState.UpdateAvailable,
                         isOnline = isOnline,
                         recentlyReconnected = recentlyReconnected,
-                        playbackState = playbackState,
+                        activeTrackStatus = activeTrackStatus,
                         onFilterChange = viewModel::setLibraryFilter,
-                        onSelectHomeMood = viewModel::selectHomeMood,
                         onRefreshHomeFeed = viewModel::refreshHomeFeed,
                         onLoadMoreFeed = viewModel::loadNextHomeFeedPage,
+                        onExtendShelf = viewModel::extendHorizontalShelf,
                         onOpenInternetSettings = openInternetSettings,
                         onGoToLibrary = { activeSurfaceMode = AppSurfaceMode.LIBRARY },
                         onStreamOnlineTrack = { track, queue ->
@@ -408,6 +414,7 @@ fun AfterLifeApp(
                             ensureNotificationPermission()
                             viewModel.openSuggestedMix(mix)
                         },
+                        onOpenOnlineMix = viewModel::openOnlineMix,
                         onOpenRecommendedPlaylist = viewModel::openRecommendedPlaylist,
                         onOpenOnlineAlbum = viewModel::openAlbum,
                         onOpenOnlinePlaylist = viewModel::openOnlinePlaylist,
@@ -454,7 +461,7 @@ fun AfterLifeApp(
                             playlist = openPlaylist,
                             tracks = selectedPlaylistTracks,
                             allLibraryTracks = allTracks,
-                            playbackState = playbackState,
+                            activeTrackStatus = activeTrackStatus,
                             onBack = { viewModel.openPlaylist(null, playRandomTrack = false) },
                             onRenamePlaylist = viewModel::renamePlaylist,
                             onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
@@ -495,7 +502,7 @@ fun AfterLifeApp(
                             playlist = mixEntity,
                             tracks = openMix.tracks,
                             allLibraryTracks = allTracks,
-                            playbackState = playbackState,
+                            activeTrackStatus = activeTrackStatus,
                             onBack = viewModel::closeSuggestedMix,
                             onRenamePlaylist = { _, _, _ -> },
                             onAddTrackToPlaylist = { _, _, _ -> },
@@ -534,7 +541,7 @@ fun AfterLifeApp(
                             isOnline = isOnline,
                             fallbackCoverPath = artistFallbackCover,
                             downloadTasks = downloadTasks,
-                            playbackState = playbackState,
+                            activeTrackStatus = activeTrackStatus,
                             onBack = viewModel::closeArtist,
                             onRefreshProfile = viewModel::refreshArtistProfile,
                             onOpenInternetSettings = openInternetSettings,
@@ -581,7 +588,7 @@ fun AfterLifeApp(
                         onlineState = onlineSearchState,
                         isOnline = isOnline,
                         downloadTasks = downloadTasks,
-                        playbackState = playbackState,
+                        activeTrackStatus = activeTrackStatus,
                         tasteProfile = userTasteProfile,
                         onQueryChange = viewModel::setUnifiedSearchQuery,
                         onSubmitSearch = viewModel::submitUnifiedSearch,
@@ -634,6 +641,42 @@ fun AfterLifeApp(
                         onOpenDownloadsSheet = { isNotificationsSheetOpen = true },
                         bottomInsetPadding = contentBottomPadding
                     )
+                }
+
+                val openCollection = selectedAlbum
+                AnimatedVisibility(
+                    visible = openCollection != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    if (openCollection != null) {
+                        OnlineCollectionDetailScreen(
+                            album = openCollection,
+                            tracksState = albumTracksState,
+                            isOnline = isOnline,
+                            allLibraryTracks = allTracks,
+                            downloadTasks = downloadTasks,
+                            activeTrackStatus = activeTrackStatus,
+                            onBack = viewModel::closeAlbum,
+                            onRetry = viewModel::retrySelectedAlbum,
+                            onOpenInternetSettings = openInternetSettings,
+                            onPlayLocalTrack = { track ->
+                                ensureNotificationPermission()
+                                viewModel.playbackController.playTracks(listOf(track), 0, false)
+                                viewModel.recordTrackPlay()
+                            },
+                            onStreamOnlineTrack = { track, queue ->
+                                ensureNotificationPermission()
+                                viewModel.streamOnlineTrack(track, queue)
+                            },
+                            onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
+                            onOpenDownloadsSheet = {
+                                viewModel.closeAlbum()
+                                isNotificationsSheetOpen = true
+                            },
+                            bottomInsetPadding = contentBottomPadding
+                        )
+                    }
                 }
             }
         }
@@ -861,32 +904,5 @@ fun AfterLifeApp(
             onDismiss = viewModel::closeCoverMatcher
         )
     }
-
-    selectedAlbum?.let { album ->
-        AlbumTracklistSheet(
-            album = album,
-            tracksState = albumTracksState,
-            isOnline = isOnline,
-            allLibraryTracks = allTracks,
-            downloadTasks = downloadTasks,
-            playbackState = playbackState,
-            onDismiss = viewModel::closeAlbum,
-            onRetry = viewModel::retrySelectedAlbum,
-            onOpenInternetSettings = openInternetSettings,
-            onPlayLocalTrack = { track ->
-                ensureNotificationPermission()
-                viewModel.playbackController.playTracks(listOf(track), 0, false)
-                viewModel.recordTrackPlay()
-            },
-            onStreamOnlineTrack = { track, queue ->
-                ensureNotificationPermission()
-                viewModel.streamOnlineTrack(track, queue)
-            },
-            onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
-            onOpenDownloadsSheet = {
-                viewModel.closeAlbum()
-                isNotificationsSheetOpen = true
-            }
-        )
     }
 }

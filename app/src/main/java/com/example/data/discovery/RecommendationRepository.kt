@@ -11,6 +11,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -22,93 +25,142 @@ data class SuggestedPlaylist(
 )
 
 /**
- * Lightweight recommendation engine seeded from the local library (top artists by play count,
- * favorites, and recency), expanded exclusively via the Afterlife OpenAPI `/api/v1/search`.
+ * Session-scoped discovery pool holding already-fetched related artists and surplus tracks/albums/playlists
+ * so horizontal shelf extensions (Quick Picks, Album/Artist/Playlist rails) and vertical endless chapters
+ * can drain in 0ms or perform a single fast 1-hop fetch instead of repeating 2-hop waterfalls.
+ */
+private class DiscoverySessionPool {
+    val relatedArtists = mutableListOf<SimilarArtistItem>()
+    val spareTracks = ArrayDeque<OnlineTrack>()
+    val spareAlbums = ArrayDeque<OnlineAlbum>()
+    val sparePlaylists = ArrayDeque<OnlinePlaylist>()
+    var nextArtistCursor: Int = 0
+
+    @Synchronized
+    fun clear() {
+        relatedArtists.clear()
+        spareTracks.clear()
+        spareAlbums.clear()
+        sparePlaylists.clear()
+        nextArtistCursor = 0
+    }
+
+    @Synchronized
+    fun addRelatedArtists(items: List<SimilarArtistItem>) {
+        val existing = relatedArtists.map { it.name.trim().lowercase() }.toMutableSet()
+        for (item in items) {
+            val norm = item.name.trim().lowercase()
+            if (norm.isNotBlank() && existing.add(norm)) {
+                relatedArtists += item
+            }
+        }
+    }
+
+    @Synchronized
+    fun nextArtistBatch(count: Int, excludeLower: Set<String>): List<SimilarArtistItem> {
+        val out = mutableListOf<SimilarArtistItem>()
+        while (nextArtistCursor < relatedArtists.size && out.size < count) {
+            val candidate = relatedArtists[nextArtistCursor++]
+            if (candidate.name.trim().lowercase() !in excludeLower) {
+                out += candidate
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun snapshotRelatedArtists(): List<SimilarArtistItem> = relatedArtists.toList()
+
+    @Synchronized
+    fun offerTracks(items: List<OnlineTrack>) {
+        if (spareTracks.size >= 80) return
+        val seen = spareTracks.map { it.id }.toMutableSet()
+        for (item in items) {
+            if (spareTracks.size >= 80) break
+            if (seen.add(item.id)) spareTracks.addLast(item)
+        }
+    }
+
+    @Synchronized
+    fun drainTracks(count: Int, excludeTrackKeys: Set<String>, ownedKeys: Set<String>, skippedKeys: Set<String>, skippedArtists: Set<String>): List<OnlineTrack> {
+        val out = mutableListOf<OnlineTrack>()
+        val perArtist = mutableMapOf<String, Int>()
+        val remaining = ArrayDeque<OnlineTrack>()
+        while (spareTracks.isNotEmpty()) {
+            val t = spareTracks.removeFirst()
+            if (out.size >= count) {
+                remaining.addLast(t)
+                continue
+            }
+            val key = "${t.title.trim().lowercase()}|${t.artists.trim().lowercase()}"
+            val artistNorm = t.artists.split(",", "&", "feat.", "ft.").firstOrNull()?.trim()?.lowercase().orEmpty()
+            if (key in excludeTrackKeys || key in ownedKeys || key in skippedKeys || artistNorm in skippedArtists) {
+                continue
+            }
+            val c = perArtist[artistNorm] ?: 0
+            if (c >= 1) {
+                remaining.addLast(t)
+                continue
+            }
+            perArtist[artistNorm] = c + 1
+            out += t
+        }
+        while (remaining.isNotEmpty()) spareTracks.addLast(remaining.removeFirst())
+        return out
+    }
+
+    @Synchronized
+    fun offerAlbums(items: List<OnlineAlbum>) {
+        if (spareAlbums.size >= 40) return
+        val seen = spareAlbums.map { it.id }.toMutableSet()
+        for (item in items) {
+            if (spareAlbums.size >= 40) break
+            if (seen.add(item.id)) spareAlbums.addLast(item)
+        }
+    }
+
+    @Synchronized
+    fun drainAlbums(count: Int, excludeIds: Set<String>): List<OnlineAlbum> {
+        val out = mutableListOf<OnlineAlbum>()
+        while (spareAlbums.isNotEmpty() && out.size < count) {
+            val a = spareAlbums.removeFirst()
+            if (a.id !in excludeIds && !a.artworkUrl.isNullOrBlank()) out += a
+        }
+        return out
+    }
+
+    @Synchronized
+    fun offerPlaylists(items: List<OnlinePlaylist>) {
+        if (sparePlaylists.size >= 30) return
+        val seen = sparePlaylists.map { it.id }.toMutableSet()
+        for (item in items) {
+            if (sparePlaylists.size >= 30) break
+            if (seen.add(item.id)) sparePlaylists.addLast(item)
+        }
+    }
+
+    @Synchronized
+    fun drainPlaylists(count: Int, excludeIds: Set<String>): List<OnlinePlaylist> {
+        val out = mutableListOf<OnlinePlaylist>()
+        while (sparePlaylists.isNotEmpty() && out.size < count) {
+            val p = sparePlaylists.removeFirst()
+            if (p.id !in excludeIds && p.title.isNotBlank()) out += p
+        }
+        return out
+    }
+}
+
+/**
+ * High-speed recommendation & discovery engine with session artist-graph pooling,
+ * progressive Home feed streaming, 0ms horizontal shelf extensions, and unified
+ * Personal (always available online + offline) and Online Discovery mixes.
  */
 class RecommendationRepository(
     private val apiRepository: AfterLifeApiRepository,
     private val backendClient: RecommendationsBackendClient? = null
 ) {
-
-    /**
-     * Fetches the unified 4-section Home discovery bundle from the `ytmusic-api` backend when
-     * [backendBaseUrl] is configured, and falls back gracefully to the on-device Afterlife
-     * catalog recommender whenever unconfigured or offline.
-     */
-    suspend fun fetchHomeDiscoveryBundle(
-        tracks: List<TrackEntity>,
-        tasteProfile: UserTasteProfile,
-        backendBaseUrl: String,
-        countryCode: String = java.util.Locale.getDefault().country.ifBlank { "US" },
-        excludeVideoIds: Set<String> = emptySet(),
-        excludePlaylistIds: Set<String> = emptySet(),
-        excludeArtistNames: Set<String> = emptySet(),
-        excludeTrackKeys: Set<String> = emptySet()
-    ): HomeDiscoveryBundle = withContext(Dispatchers.IO) {
-        val cleanedUrl = backendBaseUrl.trim()
-        if (cleanedUrl.isNotBlank() && backendClient != null) {
-            val remote = backendClient.fetchHomeDiscovery(
-                baseUrl = cleanedUrl,
-                tasteProfile = tasteProfile,
-                ownedTracks = tracks,
-                countryCode = countryCode,
-                excludeVideoIds = excludeVideoIds,
-                excludePlaylistIds = excludePlaylistIds,
-                excludeArtistNames = excludeArtistNames
-            ).getOrNull()
-
-            if (remote != null && !remote.isEmpty) {
-                val suggested = if (remote.suggestedTracks.isNotEmpty()) {
-                    remote.suggestedTracks
-                } else {
-                    recommendTracks(tracks, tasteProfile, excludeTrackKeys = excludeTrackKeys)
-                }
-                return@withContext remote.copy(suggestedTracks = suggested)
-            }
-        }
-
-        // Seamless fallback when backend URL is not set or temporarily unreachable
-        val hasTasteSeeds = tracks.isNotEmpty() || tasteProfile.topArtists.isNotEmpty()
-        val fallbackTracks = if (hasTasteSeeds) {
-            recommendTracks(tracks, tasteProfile, excludeTrackKeys = excludeTrackKeys)
-        } else {
-            emptyList()
-        }
-        val fallbackSimilarArtists = if (tasteProfile.topArtists.isNotEmpty()) {
-            val seedArtist = tasteProfile.topArtists.take(5).shuffled().firstOrNull()?.name
-            if (!seedArtist.isNullOrBlank()) {
-                val ownedLower = tasteProfile.topArtists.map { it.name.trim().lowercase() }.toSet()
-                val excludeLower = excludeArtistNames.map { it.trim().lowercase() }.toSet()
-                runCatching {
-                    apiRepository.fetchRelatedArtistsForOnboarding(seedArtist)
-                }.getOrDefault(emptyList())
-                    .filter { cand ->
-                        val norm = cand.name.trim().lowercase()
-                        norm !in ownedLower && norm !in excludeLower
-                    }
-                    .take(10)
-                    .map { item ->
-                        RecommendedArtistItem(
-                            artistId = item.id,
-                            name = item.name,
-                            imageUrl = item.artworkUrl,
-                            reason = "Similar to $seedArtist"
-                        )
-                    }
-            } else {
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
-        HomeDiscoveryBundle(
-            suggestedTracks = fallbackTracks,
-            trendingTracks = emptyList(),
-            recommendedPlaylists = emptyList(),
-            similarArtists = fallbackSimilarArtists,
-            fromBackend = false
-        )
-    }
+    private val sessionPool = DiscoverySessionPool()
+    private val onlineMixBuilder = OnlineMixBuilder(apiRepository)
 
     suspend fun fetchRecommendedPlaylistTracks(
         playlistId: String,
@@ -151,95 +203,10 @@ class RecommendationRepository(
             .take(limit)
     }
 
-    suspend fun recommendTracks(
-        tracks: List<TrackEntity>,
-        tasteProfile: UserTasteProfile? = null,
-        limit: Int = 18,
-        excludeTrackKeys: Set<String> = emptySet()
-    ): List<OnlineTrack> = withContext(Dispatchers.IO) {
-        if (tracks.isEmpty() && tasteProfile?.topArtists.isNullOrEmpty()) return@withContext emptyList()
-        val skippedArtistSet = tasteProfile?.skippedArtists
-            ?.map { it.trim().lowercase() }
-            ?.toSet()
-            .orEmpty()
-        val skippedTrackKeys = tasteProfile?.skippedTrackKeys.orEmpty()
-
-        val rankedPool = buildList {
-            tasteProfile?.topArtistNames?.forEach { artist ->
-                if (artist.trim().lowercase() !in skippedArtistSet) add(artist)
-            }
-            topSeedArtists(tracks, limit = 15).forEach { artist ->
-                if (artist.trim().lowercase() !in skippedArtistSet) add(artist)
-            }
-        }
-            .distinctBy { it.trim().lowercase() }
-            .take(15)
-
-        val seeds = buildList {
-            // 1. One shuffled anchor from Top 5
-            val top5 = rankedPool.take(5).shuffled()
-            val anchor = top5.firstOrNull()
-            if (anchor != null) add(anchor)
-
-            // 2. Two shuffled explorers from ranks 6–15 (falling back to remaining Top 5)
-            val explorers = (rankedPool.drop(5).shuffled() + top5.drop(1))
-                .filter { cand -> none { it.equals(cand, ignoreCase = true) } }
-                .take(2)
-            addAll(explorers)
-
-            // 3. Optional time-of-day vibe artist if not already selected
-            val slotSeed = tasteProfile?.currentSlotTopArtists
-                ?.firstOrNull { cand ->
-                    cand.trim().lowercase() !in skippedArtistSet &&
-                        none { it.equals(cand, ignoreCase = true) }
-                }
-            if (slotSeed != null) add(slotSeed)
-        }
-            .distinctBy { it.trim().lowercase() }
-            .take(4)
-
-        if (seeds.isEmpty()) return@withContext emptyList()
-
-        val ownedKeys = tracks.map { trackKey(it.title, it.artist) }.toSet()
-
-        runCatching {
-            coroutineScope {
-                val batches = seeds.map { seed ->
-                    async {
-                        seed to apiRepository.searchSongs(seed, limit = 15).getOrDefault(emptyList())
-                    }
-                }.awaitAll()
-
-                val picks = mutableListOf<OnlineTrack>()
-                val seenIds = mutableSetOf<String>()
-                val perArtistCount = mutableMapOf<String, Int>()
-
-                for ((seed, items) in batches) {
-                    val ranked = items.sortedByDescending { seedMatchScore(seed, it.artists) }
-                    var takenFromSeed = 0
-                    for (item in ranked) {
-                        if (takenFromSeed >= 5) break
-                        val idKey = "id:${item.id}"
-                        if (idKey in seenIds) continue
-                        val tKey = trackKey(item.title, item.artists)
-                        if (tKey in ownedKeys || tKey in skippedTrackKeys || tKey in excludeTrackKeys) continue
-
-                        val artistKey = item.artists.trim().lowercase()
-                        if (artistKey in skippedArtistSet) continue
-                        val artistCount = perArtistCount[artistKey] ?: 0
-                        if (artistCount >= 2) continue
-
-                        seenIds += idKey
-                        perArtistCount[artistKey] = artistCount + 1
-                        picks += item
-                        takenFromSeed++
-                    }
-                }
-                picks.take(limit)
-            }
-        }.getOrElse { emptyList() }
-    }
-
+    /**
+     * Builds all 12 Always-Available Personal Mixes from the user's library & listening history.
+     * Shown BOTH when online (alongside Online Discovery Mixes) AND when offline (100% playable).
+     */
     fun buildSuggestedPlaylists(
         tracks: List<TrackEntity>,
         tasteProfile: UserTasteProfile? = null
@@ -252,7 +219,32 @@ class RecommendationRepository(
         fun isSuppressed(t: TrackEntity): Boolean =
             !t.isFavorite && trackKey(t.title, t.artist) in skippedKeys
 
-        // 1. Time-of-Day Mix (Morning / Afternoon / Evening / Late Night)
+        // 1. Your Favorites (always near the front online & offline)
+        val favorites = tracks.filter { it.isFavorite }
+        if (favorites.size >= 2) {
+            suggestions += SuggestedPlaylist(
+                id = "favorites",
+                title = "Your Favorites",
+                subtitle = "${favorites.size} songs you love",
+                tracks = favorites
+            )
+        }
+
+        // 2. Recent: most recently listened songs
+        val recent = tracks
+            .filter { it.lastPlayedAt != null || it.playCount > 0 }
+            .sortedByDescending { it.lastPlayedAt ?: 0L }
+            .take(25)
+        if (recent.isNotEmpty()) {
+            suggestions += SuggestedPlaylist(
+                id = "recent",
+                title = "Recent",
+                subtitle = "Recently listened",
+                tracks = recent
+            )
+        }
+
+        // 3. Time-of-Day Mix (Morning Boost / Afternoon Flow / Evening Unwind / Late Night Drive)
         if (tasteProfile != null) {
             val slot = tasteProfile.currentTimeSlot
             val slotArtistSet = tasteProfile.currentSlotTopArtists
@@ -279,21 +271,7 @@ class RecommendationRepository(
             }
         }
 
-        // 2. Recent: most recently listened songs
-        val recent = tracks
-            .filter { it.lastPlayedAt != null || it.playCount > 0 }
-            .sortedByDescending { it.lastPlayedAt ?: 0L }
-            .take(25)
-        if (recent.isNotEmpty()) {
-            suggestions += SuggestedPlaylist(
-                id = "recent",
-                title = "Recent",
-                subtitle = "Recently listened",
-                tracks = recent
-            )
-        }
-
-        // 3. Heavy Rotation: weighted by plays, listen time, and low skips
+        // 4. Heavy Rotation: weighted by plays, listen time, and low skips
         val heavyRotation = tracks
             .filter { (it.playCount > 0 || it.totalListenedMs > 30_000L) && !isSuppressed(it) }
             .sortedByDescending { track ->
@@ -312,7 +290,7 @@ class RecommendationRepository(
             )
         }
 
-        // 4. Rediscover: loved tracks not played in the last 7 days
+        // 5. Rediscover: loved tracks not played in the last 7 days
         val sevenDaysAgo = now - (7L * DAY_MS)
         val rediscover = tracks
             .filter { track ->
@@ -332,7 +310,21 @@ class RecommendationRepository(
             )
         }
 
-        // 5. Fresh: newly downloaded songs
+        // 6. Deep Cuts (Unplayed Gems): songs in library with 0-1 plays so nothing gets forgotten
+        val deepCuts = tracks
+            .filter { it.playCount <= 1 && !isSuppressed(it) }
+            .sortedBy { it.playCount }
+            .take(25)
+        if (deepCuts.size >= 3) {
+            suggestions += SuggestedPlaylist(
+                id = "deep-cuts",
+                title = "Deep Cuts",
+                subtitle = "Unplayed gems in your library",
+                tracks = deepCuts
+            )
+        }
+
+        // 7. Fresh Downloads: newly downloaded songs
         val fresh = tracks
             .filter { it.sourceType == TrackSourceType.YT_DOWNLOAD }
             .sortedByDescending { it.addedAt }
@@ -340,81 +332,121 @@ class RecommendationRepository(
         if (fresh.isNotEmpty()) {
             suggestions += SuggestedPlaylist(
                 id = "fresh",
-                title = "Fresh",
-                subtitle = "Newly downloaded",
+                title = "Fresh Downloads",
+                subtitle = "Newly saved to your phone",
                 tracks = fresh
             )
         }
 
-        // 6. Your favorites
-        val favorites = tracks.filter { it.isFavorite }
-        if (favorites.size >= 2) {
-            suggestions += SuggestedPlaylist(
-                id = "favorites",
-                title = "Your favorites",
-                subtitle = "${favorites.size} songs you love",
-                tracks = favorites
-            )
-        }
-
-        // 7. Because you like top artist
-        val seed = tasteProfile?.topArtistNames?.firstOrNull()
-            ?: topSeedArtists(tracks, limit = 1).firstOrNull()
-        if (seed != null) {
+        // 8. Top 2 Local Artist Mixes
+        val topArtists = buildList {
+            tasteProfile?.topArtistNames?.forEach { add(it) }
+            topSeedArtists(tracks, limit = 4).forEach { add(it) }
+        }.distinctBy { it.trim().lowercase() }
+        var addedArtistMixes = 0
+        for (artistSeed in topArtists) {
+            if (addedArtistMixes >= 2) break
             val artistTracks = tracks.filter {
-                it.artist.trim().equals(seed, ignoreCase = true) && !isSuppressed(it)
+                it.artist.trim().equals(artistSeed, ignoreCase = true) && !isSuppressed(it)
             }
             if (artistTracks.size >= 2) {
                 suggestions += SuggestedPlaylist(
-                    id = "artist:${seed.lowercase()}",
-                    title = "Because you like $seed",
-                    subtitle = "${artistTracks.size} songs",
+                    id = "artist:${artistSeed.lowercase()}",
+                    title = "$artistSeed Mix",
+                    subtitle = "${artistTracks.size} songs in your library",
                     tracks = artistTracks
                 )
+                addedArtistMixes++
             }
         }
 
-        // 8. Top Genre Mix (prioritizing taste profile's top genre)
-        val preferredGenre = tasteProfile?.topGenres?.firstOrNull()
-        val preferredGenreTracks = preferredGenre?.let { genre ->
-            tracks.filter { it.genre.trim().equals(genre, ignoreCase = true) && !isSuppressed(it) }
-        }
-        if (preferredGenre != null && preferredGenreTracks != null && preferredGenreTracks.size >= 3) {
+        // 9. Top 2 Local Genre Mixes
+        val genreGroups = tracks
+            .filter { it.genre.isNotBlank() && !isSuppressed(it) }
+            .groupBy { it.genre.trim() }
+            .entries
+            .filter { it.value.size >= 3 }
+            .sortedByDescending { (genre, list) ->
+                val tasteBoost = if (tasteProfile?.topGenres?.any { it.equals(genre, ignoreCase = true) } == true) 100 else 0
+                tasteBoost + list.size
+            }
+            .take(2)
+        genreGroups.forEach { (genre, genreTracks) ->
             suggestions += SuggestedPlaylist(
-                id = "genre:${preferredGenre.lowercase()}",
-                title = "$preferredGenre mix",
-                subtitle = "${preferredGenreTracks.size} songs",
-                tracks = preferredGenreTracks
+                id = "genre:${genre.lowercase()}",
+                title = "$genre Mix",
+                subtitle = "${genreTracks.size} songs",
+                tracks = genreTracks.take(25)
             )
-        } else {
-            val genreGroup = tracks
-                .filter { it.genre.isNotBlank() && !isSuppressed(it) }
-                .groupBy { it.genre.trim() }
-                .maxByOrNull { it.value.size }
-            if (genreGroup != null && genreGroup.value.size >= 3) {
-                suggestions += SuggestedPlaylist(
-                    id = "genre:${genreGroup.key.lowercase()}",
-                    title = "${genreGroup.key} mix",
-                    subtitle = "${genreGroup.value.size} songs",
-                    tracks = genreGroup.value
-                )
-            }
         }
 
-        return suggestions.distinctBy { it.id }.take(8)
+        // 10. Quick Commute: punchy tracks under 3m30s
+        val quickCommute = tracks
+            .filter { it.durationMs in 45_000L..210_000L && !isSuppressed(it) }
+            .sortedByDescending { (if (it.isFavorite) 6L else 0L) + it.playCount * 2L }
+            .take(25)
+        if (quickCommute.size >= 4) {
+            suggestions += SuggestedPlaylist(
+                id = "quick-commute",
+                title = "Quick Commute",
+                subtitle = "Short & punchy tracks under 3.5 min",
+                tracks = quickCommute
+            )
+        }
+
+        // 11. Long Play: extended tracks 4m30s+
+        val longPlay = tracks
+            .filter { it.durationMs >= 270_000L && !isSuppressed(it) }
+            .sortedByDescending { it.durationMs }
+            .take(25)
+        if (longPlay.size >= 3) {
+            suggestions += SuggestedPlaylist(
+                id = "long-play",
+                title = "Long Play",
+                subtitle = "Extended tracks for deep listening",
+                tracks = longPlay
+            )
+        }
+
+        // 12. Era / Decade Mix (from tagged release years)
+        val decadeGroup = tracks
+            .filter { !isSuppressed(it) }
+            .mapNotNull { t ->
+                val yr = Regex("(19|20)\\d{2}").find(t.releaseYear)?.value?.toIntOrNull()
+                if (yr != null) ((yr / 10) * 10) to t else null
+            }
+            .groupBy({ it.first }, { it.second })
+            .entries
+            .filter { it.value.size >= 3 }
+            .maxByOrNull { it.value.size }
+        if (decadeGroup != null) {
+            val decadeLabel = "${decadeGroup.key}s"
+            suggestions += SuggestedPlaylist(
+                id = "decade_${decadeGroup.key}",
+                title = "$decadeLabel Throwback",
+                subtitle = "${decadeGroup.value.size} songs from the $decadeLabel",
+                tracks = decadeGroup.value.take(25)
+            )
+        }
+
+        return suggestions.distinctBy { it.id }.take(12)
     }
 
     /**
-     * Builds an Apple Music / Spotify style multi-format Home discovery feed with true 2-hop
-     * new-artist & new-song exploration, real albums, curated playlists, and mood filtering.
+     * Progressive streaming Home feed:
+     *  - Stage 1: Emits Quick Picks + More Like <Anchor> as soon as the first fast batch resolves
+     *             while seeding [sessionPool] with surplus tracks & related artists (for 0ms horizontal swipes).
+     *  - Stage 2: Streams Hero Spotlight, Albums to Explore, Curated Playlists, and Breakout Deck.
+     *  - Stage 3: Streams all 8 Online Discovery Mixes right alongside Always-Available Personal Mixes.
      */
-    suspend fun fetchRichHomeFeed(
+    fun streamRichHomeFeed(
         tracks: List<TrackEntity>,
         tasteProfile: UserTasteProfile,
         backendBaseUrl: String,
-        moodFilter: HomeMoodFilter = HomeMoodFilter.ALL,
         countryCode: String = Locale.getDefault().country.ifBlank { "US" }
-    ): RichHomeFeedResult = withContext(Dispatchers.IO) {
+    ): Flow<HomeFeedProgressiveUpdate> = flow {
+        sessionPool.clear()
+
         val ownedKeys = tracks.map { trackKey(it.title, it.artist) }.toSet()
         val skippedTrackKeys = tasteProfile.skippedTrackKeys
         val skippedArtists = tasteProfile.skippedArtists.map { it.trim().lowercase() }.toSet()
@@ -426,9 +458,41 @@ class RecommendationRepository(
         val primaryAnchor = knownArtists.firstOrNull() ?: "Arijit Singh"
         val secondaryAnchor = knownArtists.drop(1).shuffled().firstOrNull() ?: primaryAnchor
         val regionTag = regionalQueryPrefix(countryCode)
-        val moodQuery = buildMoodQuery(moodFilter, tasteProfile, regionTag)
+        val regionDisplay = regionalDisplayLabel(countryCode)
+        val vibeQuery = buildDefaultTimeSlotQuery(tasteProfile, regionTag)
 
-        coroutineScope {
+        val usedTrackKeys = mutableSetOf<String>()
+        fun filterFreshTracks(
+            candidates: List<OnlineTrack>,
+            maxPerArtist: Int,
+            limit: Int,
+            excludeKnownArtists: Boolean = false
+        ): List<OnlineTrack> {
+            val perArtist = mutableMapOf<String, Int>()
+            val out = mutableListOf<OnlineTrack>()
+            val leftovers = mutableListOf<OnlineTrack>()
+            for (item in candidates) {
+                val tKey = trackKey(item.title, item.artists)
+                if (tKey in ownedKeys || tKey in skippedTrackKeys || tKey in usedTrackKeys) continue
+                val artistNorm = primaryArtistNorm(item.artists)
+                if (artistNorm in skippedArtists) continue
+                if (excludeKnownArtists && artistNorm in knownArtistLower) continue
+                val count = perArtist[artistNorm] ?: 0
+                if (out.size >= limit || count >= maxPerArtist) {
+                    leftovers += item
+                    continue
+                }
+                perArtist[artistNorm] = count + 1
+                usedTrackKeys += tKey
+                out += item
+            }
+            // Save surplus tracks into Session Pool so horizontal Quick Picks extension is 0ms!
+            if (leftovers.isNotEmpty()) sessionPool.offerTracks(leftovers)
+            return out
+        }
+
+        // --- Stage 1: Kick off ALL fast initial requests concurrently ---
+        val stage1 = coroutineScope {
             val backendDeferred = async {
                 val cleanedUrl = backendBaseUrl.trim()
                 if (cleanedUrl.isNotBlank() && backendClient != null) {
@@ -438,12 +502,8 @@ class RecommendationRepository(
                         ownedTracks = tracks,
                         countryCode = countryCode
                     ).getOrNull()
-                } else {
-                    null
-                }
+                } else null
             }
-
-            // Hop 1: Discover brand-new related artists from two different taste anchors
             val relatedPrimaryDeferred = async {
                 runCatching { apiRepository.fetchRelatedArtistsForOnboarding(primaryAnchor) }
                     .getOrDefault(emptyList())
@@ -452,31 +512,23 @@ class RecommendationRepository(
                 if (!secondaryAnchor.equals(primaryAnchor, ignoreCase = true)) {
                     runCatching { apiRepository.fetchRelatedArtistsForOnboarding(secondaryAnchor) }
                         .getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
+                } else emptyList()
             }
-
-            // Curated playlists & mood/time-of-day tracks in parallel
-            val playlistQuery = if (moodFilter != HomeMoodFilter.ALL) {
-                "$regionTag ${moodFilter.queryHint}".trim()
-            } else {
-                "$regionTag ${timeSlotPlaylistQuery(tasteProfile.currentTimeSlot)}".trim()
+            val anchorSongsDeferred = async {
+                apiRepository.searchSongs(secondaryAnchor, limit = 10).getOrDefault(emptyList())
             }
+            val vibeTracksDeferred = async {
+                if (vibeQuery.isNotBlank()) {
+                    apiRepository.searchSongs(vibeQuery, limit = 16).getOrDefault(emptyList())
+                } else emptyList()
+            }
+            val playlistQuery = "$regionTag ${timeSlotPlaylistQuery(tasteProfile.currentTimeSlot)}".trim()
             val curatedPlaylistsDeferred = async {
-                apiRepository.searchPlaylists(playlistQuery, limit = 10)
-            }
-            val moodTracksDeferred = async {
-                if (moodQuery.isNotBlank()) {
-                    apiRepository.searchSongs(moodQuery, limit = 16).getOrDefault(emptyList())
-                } else {
-                    emptyList()
-                }
+                apiRepository.searchPlaylists(playlistQuery, limit = 14)
             }
 
             val relatedPrimary = relatedPrimaryDeferred.await()
             val relatedSecondary = relatedSecondaryDeferred.await()
-
             val brandNewArtists: List<SimilarArtistItem> = (relatedPrimary + relatedSecondary)
                 .filter { item ->
                     val norm = item.name.trim().lowercase()
@@ -484,139 +536,36 @@ class RecommendationRepository(
                 }
                 .distinctBy { it.name.trim().lowercase() }
 
-            // Hop 2: Pull songs AND albums from those brand-new artists (true discovery!)
-            val hop2Artists = brandNewArtists.shuffled().take(4).map { it.name }.ifEmpty {
+            // Cache related artist graph in Session Pool so future extensions skip Hop 1!
+            sessionPool.addRelatedArtists(brandNewArtists)
+
+            val hop2Artists = brandNewArtists.shuffled().take(5).map { it.name }.ifEmpty {
                 OnboardingArtistCatalog.buildStarterArtists(
                     countryCode = countryCode,
-                    targetCount = 4,
+                    targetCount = 5,
                     excludeLowercase = knownArtistLower
                 )
             }
-
-            val hop2SongsDeferred = hop2Artists.take(3).map { newArtist ->
-                async { apiRepository.searchSongs(newArtist, limit = 8).getOrDefault(emptyList()) }
+            val hop2SongsDeferred = hop2Artists.take(4).map { newArtist ->
+                async { apiRepository.searchSongs(newArtist, limit = 10).getOrDefault(emptyList()) }
             }
-            val anchorSongsDeferred = async {
-                apiRepository.searchSongs(secondaryAnchor, limit = 8).getOrDefault(emptyList())
-            }
-            val albumsDeferred = (hop2Artists.take(2) + primaryAnchor).distinct().map { artistName ->
-                async { apiRepository.searchAlbums(artistName, limit = 6) }
+            val albumsDeferred = (hop2Artists.take(3) + primaryAnchor).distinct().map { artistName ->
+                async { apiRepository.searchAlbums(artistName, limit = 8) }
             }
 
             val hop2Songs = hop2SongsDeferred.awaitAll().flatten()
             val anchorSongs = anchorSongsDeferred.await()
-            val moodTracks = moodTracksDeferred.await()
-            val curatedPlaylists = curatedPlaylistsDeferred.await()
-            val rawAlbums = albumsDeferred.awaitAll().flatten()
+            val vibeTracks = vibeTracksDeferred.await()
             val remoteBundle = backendDeferred.await()
 
-            val usedTrackKeys = mutableSetOf<String>()
-            fun filterFreshTracks(
-                candidates: List<OnlineTrack>,
-                maxPerArtist: Int,
-                limit: Int,
-                excludeKnownArtists: Boolean = false
-            ): List<OnlineTrack> {
-                val perArtist = mutableMapOf<String, Int>()
-                val out = mutableListOf<OnlineTrack>()
-                for (item in candidates) {
-                    if (out.size >= limit) break
-                    val tKey = trackKey(item.title, item.artists)
-                    if (tKey in ownedKeys || tKey in skippedTrackKeys || tKey in usedTrackKeys) continue
-                    val artistNorm = primaryArtistNorm(item.artists)
-                    if (artistNorm in skippedArtists) continue
-                    if (excludeKnownArtists && artistNorm in knownArtistLower) continue
-                    val count = perArtist[artistNorm] ?: 0
-                    if (count >= maxPerArtist) continue
-                    perArtist[artistNorm] = count + 1
-                    usedTrackKeys += tKey
-                    out += item
-                }
-                return out
-            }
-
-            val shelves = mutableListOf<HomeDiscoveryShelf>()
-
-            // 1. Quick Picks (YT Music / Spotify style 3-row swipeable columns): 70% NEW artists + 30% fresh cuts
+            // Build Stage 1 shelves immediately (Quick Picks + New Voices) while albums/playlists finish
             val quickPickCandidates = buildList {
-                if (moodFilter != HomeMoodFilter.ALL) {
-                    addAll(moodTracks)
-                }
                 addAll(hop2Songs.shuffled())
                 remoteBundle?.suggestedTracks?.let { addAll(it) }
-                addAll(anchorSongs.shuffled().take(4))
-                if (moodFilter == HomeMoodFilter.ALL) {
-                    addAll(moodTracks)
-                }
+                addAll(anchorSongs.shuffled().take(5))
+                addAll(vibeTracks)
             }
             val quickPicks = filterFreshTracks(quickPickCandidates, maxPerArtist = 1, limit = 12)
-            if (quickPicks.size >= 3) {
-                shelves += HomeDiscoveryShelf.QuickPicks(
-                    id = "quick_picks_${moodFilter.name}",
-                    title = if (moodFilter == HomeMoodFilter.ALL) "Quick picks" else "${moodFilter.label} picks",
-                    subtitle = if (moodFilter == HomeMoodFilter.ALL) {
-                        "Fresh mixes & new voices"
-                    } else {
-                        "Tailored for ${moodFilter.label.lowercase()}"
-                    },
-                    tracks = quickPicks
-                )
-            }
-
-            // 2. Editorial Hero Spotlight (Apple Music style feature card for a NEW artist album or song)
-            val freshAlbums = rawAlbums
-                .filter { it.title.isNotBlank() && !it.artworkUrl.isNullOrBlank() }
-                .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
-                .sortedByDescending { it.year ?: 0 }
-
-            val spotlightAlbum = freshAlbums.firstOrNull {
-                primaryArtistNorm(it.artist) !in knownArtistLower
-            } ?: freshAlbums.firstOrNull()
-
-            val spotlightTrack = if (spotlightAlbum == null) {
-                filterFreshTracks(hop2Songs, maxPerArtist = 1, limit = 1, excludeKnownArtists = true).firstOrNull()
-            } else {
-                null
-            }
-
-            if (spotlightAlbum != null) {
-                val yearSuffix = spotlightAlbum.year?.let { " • $it" }.orEmpty()
-                shelves += HomeDiscoveryShelf.HeroSpotlight(
-                    id = "hero_album_${spotlightAlbum.id}",
-                    eyebrow = if (moodFilter == HomeMoodFilter.ALL) {
-                        "BECAUSE YOU LIKE ${primaryAnchor.uppercase(Locale.US)}"
-                    } else {
-                        "${moodFilter.label.uppercase(Locale.US)} SPOTLIGHT"
-                    },
-                    title = spotlightAlbum.title,
-                    subtitle = "${spotlightAlbum.artist}$yearSuffix",
-                    artworkUrl = spotlightAlbum.artworkUrl,
-                    album = spotlightAlbum
-                )
-            } else if (spotlightTrack != null) {
-                shelves += HomeDiscoveryShelf.HeroSpotlight(
-                    id = "hero_track_${spotlightTrack.id}",
-                    eyebrow = "FRESH DISCOVERY",
-                    title = spotlightTrack.title,
-                    subtitle = spotlightTrack.artists,
-                    artworkUrl = spotlightTrack.coverUrl,
-                    track = spotlightTrack,
-                    queueTracks = listOf(spotlightTrack) + quickPicks
-                )
-            }
-
-            // 3. Albums to Explore (Apple Music square cover rail)
-            val railAlbums = freshAlbums.filter { it.id != spotlightAlbum?.id }.take(10)
-            if (railAlbums.isNotEmpty()) {
-                shelves += HomeDiscoveryShelf.AlbumRail(
-                    id = "albums_to_explore_${moodFilter.name}",
-                    title = if (moodFilter == HomeMoodFilter.ALL) "Albums to explore" else "${moodFilter.label} albums",
-                    subtitle = "Full projects beyond your library",
-                    albums = railAlbums
-                )
-            }
-
-            // 4. New Voices to Explore (strictly artists NOT in user's library/picks)
             val newVoiceItems = brandNewArtists.take(10).map { item ->
                 RecommendedArtistItem(
                     artistId = item.id,
@@ -625,79 +574,379 @@ class RecommendationRepository(
                     reason = "Because you like $primaryAnchor"
                 )
             }
+
+            val initialShelves = mutableListOf<HomeDiscoveryShelf>()
+            if (quickPicks.size >= 3) {
+                initialShelves += HomeDiscoveryShelf.QuickPicks(
+                    id = "quick_picks_home",
+                    title = "Quick picks",
+                    subtitle = "Fresh mixes & new voices",
+                    tracks = quickPicks,
+                    canExtend = true
+                )
+            }
             if (newVoiceItems.isNotEmpty()) {
-                shelves += HomeDiscoveryShelf.ArtistRail(
+                initialShelves += HomeDiscoveryShelf.ArtistRail(
                     id = "new_voices_${primaryAnchor.lowercase()}",
                     title = "More like $primaryAnchor",
                     subtitle = "New artists to discover",
-                    artists = newVoiceItems
+                    artists = newVoiceItems,
+                    canExtend = true
                 )
             }
 
-            // 5. Curated Playlists Rail (real catalog playlists matching time-of-day / mood / region)
-            val cleanPlaylists = curatedPlaylists
-                .filter { it.title.isNotBlank() }
-                .distinctBy { it.id }
-                .take(10)
-            if (cleanPlaylists.isNotEmpty()) {
-                val plTitle = if (moodFilter == HomeMoodFilter.ALL) {
-                    "${tasteProfile.currentTimeSlot.label} playlists"
-                } else {
-                    "${moodFilter.label} playlists"
-                }
-                shelves += HomeDiscoveryShelf.CuratedPlaylists(
-                    id = "curated_playlists_${moodFilter.name}",
-                    title = plTitle,
-                    subtitle = "Curated sets to press play on",
-                    playlists = cleanPlaylists
-                )
-            }
+            // Finish Stage 2 data in the same structured scope
+            val rawAlbums = albumsDeferred.awaitAll().flatten()
+            val curatedPlaylists = curatedPlaylistsDeferred.await()
 
-            // 6. Breakout Discovery Deck (strictly tracks by NEW artists outside the user's bubble)
-            val breakoutCandidates = buildList {
-                addAll(hop2Songs)
-                remoteBundle?.trendingTracks?.let { addAll(it) }
-                addAll(moodTracks)
-            }.shuffled()
-            val breakoutTracks = filterFreshTracks(
-                breakoutCandidates,
-                maxPerArtist = 1,
-                limit = 5,
-                excludeKnownArtists = true
-            )
-            if (breakoutTracks.isNotEmpty()) {
-                shelves += HomeDiscoveryShelf.TrackDeck(
-                    id = "breakout_tracks_${moodFilter.name}",
-                    title = "Fresh outside your bubble",
-                    subtitle = "Songs from artists you haven't played yet",
-                    tracks = breakoutTracks
-                )
-            }
-
-            val legacyBundle = remoteBundle ?: HomeDiscoveryBundle(
-                suggestedTracks = quickPicks,
-                trendingTracks = breakoutTracks,
-                recommendedPlaylists = emptyList(),
-                similarArtists = newVoiceItems,
-                fromBackend = false
-            )
-            RichHomeFeedResult(
-                shelves = shelves,
-                legacyBundle = legacyBundle
+            Stage1And2Bundle(
+                initialShelves = initialShelves,
+                quickPicks = quickPicks,
+                newVoiceItems = newVoiceItems,
+                brandNewArtists = brandNewArtists,
+                hop2Songs = hop2Songs,
+                vibeTracks = vibeTracks,
+                rawAlbums = rawAlbums,
+                curatedPlaylists = curatedPlaylists,
+                remoteBundle = remoteBundle
             )
         }
+
+        // Emit Stage 1 right away so Quick Picks appear fast!
+        if (stage1.initialShelves.isNotEmpty()) {
+            emit(
+                HomeFeedProgressiveUpdate(
+                    shelves = stage1.initialShelves,
+                    onlineMixes = emptyList(),
+                    legacyBundle = stage1.remoteBundle ?: HomeDiscoveryBundle(
+                        suggestedTracks = stage1.quickPicks,
+                        similarArtists = stage1.newVoiceItems,
+                        fromBackend = false
+                    ),
+                    isComplete = false
+                )
+            )
+        }
+
+        // --- Stage 2: Assemble full editorial shelf stack (Hero + Albums + Artists + Playlists + Deck) ---
+        val freshAlbums = stage1.rawAlbums
+            .filter { it.title.isNotBlank() && !it.artworkUrl.isNullOrBlank() }
+            .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+            .sortedByDescending { it.year ?: 0 }
+
+        val spotlightAlbum = freshAlbums.firstOrNull {
+            primaryArtistNorm(it.artist) !in knownArtistLower
+        } ?: freshAlbums.firstOrNull()
+
+        val spotlightTrack = if (spotlightAlbum == null) {
+            filterFreshTracks(stage1.hop2Songs, maxPerArtist = 1, limit = 1, excludeKnownArtists = true).firstOrNull()
+        } else null
+
+        val fullShelves = mutableListOf<HomeDiscoveryShelf>()
+        if (stage1.quickPicks.size >= 3) {
+            fullShelves += HomeDiscoveryShelf.QuickPicks(
+                id = "quick_picks_home",
+                title = "Quick picks",
+                subtitle = "Fresh mixes & new voices",
+                tracks = stage1.quickPicks,
+                canExtend = true
+            )
+        }
+        if (spotlightAlbum != null) {
+            val yearSuffix = spotlightAlbum.year?.let { " • $it" }.orEmpty()
+            fullShelves += HomeDiscoveryShelf.HeroSpotlight(
+                id = "hero_album_${spotlightAlbum.id}",
+                eyebrow = "BECAUSE YOU LIKE ${primaryAnchor.uppercase(Locale.US)}",
+                title = spotlightAlbum.title,
+                subtitle = "${spotlightAlbum.artist}$yearSuffix",
+                artworkUrl = spotlightAlbum.artworkUrl,
+                album = spotlightAlbum
+            )
+        } else if (spotlightTrack != null) {
+            fullShelves += HomeDiscoveryShelf.HeroSpotlight(
+                id = "hero_track_${spotlightTrack.id}",
+                eyebrow = "FRESH DISCOVERY",
+                title = spotlightTrack.title,
+                subtitle = spotlightTrack.artists,
+                artworkUrl = spotlightTrack.coverUrl,
+                track = spotlightTrack,
+                queueTracks = listOf(spotlightTrack) + stage1.quickPicks
+            )
+        }
+
+        val allNonSpotlightAlbums = freshAlbums.filter { it.id != spotlightAlbum?.id }
+        val railAlbums = allNonSpotlightAlbums.take(10)
+        if (allNonSpotlightAlbums.size > 10) {
+            sessionPool.offerAlbums(allNonSpotlightAlbums.drop(10))
+        }
+        if (railAlbums.isNotEmpty()) {
+            fullShelves += HomeDiscoveryShelf.AlbumRail(
+                id = "albums_to_explore_home",
+                title = "Albums to explore",
+                subtitle = "Full projects beyond your library",
+                albums = railAlbums,
+                canExtend = true
+            )
+        }
+
+        if (stage1.newVoiceItems.isNotEmpty()) {
+            fullShelves += HomeDiscoveryShelf.ArtistRail(
+                id = "new_voices_${primaryAnchor.lowercase()}",
+                title = "More like $primaryAnchor",
+                subtitle = "New artists to discover",
+                artists = stage1.newVoiceItems,
+                canExtend = true
+            )
+        }
+
+        val cleanPlaylists = stage1.curatedPlaylists
+            .filter { it.title.isNotBlank() }
+            .distinctBy { it.id }
+        val initialPlaylists = cleanPlaylists.take(10)
+        if (cleanPlaylists.size > 10) {
+            sessionPool.offerPlaylists(cleanPlaylists.drop(10))
+        }
+        if (initialPlaylists.isNotEmpty()) {
+            fullShelves += HomeDiscoveryShelf.CuratedPlaylists(
+                id = "curated_playlists_home",
+                title = "${tasteProfile.currentTimeSlot.label} playlists",
+                subtitle = "Curated sets to press play on",
+                playlists = initialPlaylists,
+                canExtend = true
+            )
+        }
+
+        val breakoutCandidates = buildList {
+            addAll(stage1.hop2Songs)
+            stage1.remoteBundle?.trendingTracks?.let { addAll(it) }
+            addAll(stage1.vibeTracks)
+        }.shuffled()
+        val breakoutTracks = filterFreshTracks(
+            breakoutCandidates,
+            maxPerArtist = 1,
+            limit = 5,
+            excludeKnownArtists = true
+        )
+        if (breakoutTracks.isNotEmpty()) {
+            fullShelves += HomeDiscoveryShelf.TrackDeck(
+                id = "breakout_tracks_home",
+                title = "Fresh outside your bubble",
+                subtitle = "Songs from artists you haven't played yet",
+                tracks = breakoutTracks
+            )
+        }
+
+        val legacyBundle = stage1.remoteBundle ?: HomeDiscoveryBundle(
+            suggestedTracks = stage1.quickPicks,
+            trendingTracks = breakoutTracks,
+            recommendedPlaylists = emptyList(),
+            similarArtists = stage1.newVoiceItems,
+            fromBackend = false
+        )
+
+        emit(
+            HomeFeedProgressiveUpdate(
+                shelves = fullShelves,
+                onlineMixes = emptyList(),
+                legacyBundle = legacyBundle,
+                isComplete = false
+            )
+        )
+
+        // --- Stage 3: Build all 8 Online Discovery Mixes right alongside Personal Mixes ---
+        val onlineMixes = runCatching {
+            onlineMixBuilder.buildOnlineMixes(
+                tracks = tracks,
+                tasteProfile = tasteProfile,
+                knownAnchors = knownArtists,
+                discoveredRelatedArtists = stage1.brandNewArtists,
+                preloadedDiscoveryTracks = (stage1.hop2Songs + stage1.vibeTracks).shuffled(),
+                regionTag = regionTag,
+                regionDisplay = regionDisplay
+            )
+        }.getOrDefault(emptyList())
+
+        emit(
+            HomeFeedProgressiveUpdate(
+                shelves = fullShelves,
+                onlineMixes = onlineMixes,
+                legacyBundle = legacyBundle,
+                isComplete = true
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+
+    private data class Stage1And2Bundle(
+        val initialShelves: List<HomeDiscoveryShelf>,
+        val quickPicks: List<OnlineTrack>,
+        val newVoiceItems: List<RecommendedArtistItem>,
+        val brandNewArtists: List<SimilarArtistItem>,
+        val hop2Songs: List<OnlineTrack>,
+        val vibeTracks: List<OnlineTrack>,
+        val rawAlbums: List<OnlineAlbum>,
+        val curatedPlaylists: List<OnlinePlaylist>,
+        val remoteBundle: HomeDiscoveryBundle?
+    )
+
+    /**
+     * 0ms-first horizontal extension for Quick Picks shelves:
+     * Drains up to 9 fresh tracks (+3 full columns) immediately from [sessionPool],
+     * falling back to a single fast 1-hop parallel fetch using already-cached related artists.
+     */
+    suspend fun extendQuickPicksTracks(
+        tracks: List<TrackEntity>,
+        tasteProfile: UserTasteProfile,
+        countryCode: String,
+        excludeTrackKeys: Set<String>,
+        desiredCount: Int = 9
+    ): List<OnlineTrack> = withContext(Dispatchers.IO) {
+        val ownedKeys = tracks.map { trackKey(it.title, it.artist) }.toSet()
+        val skippedKeys = tasteProfile.skippedTrackKeys
+        val skippedArtists = tasteProfile.skippedArtists.map { it.trim().lowercase() }.toSet()
+
+        // 1. Instant 0ms drain from warm session pool
+        val fromPool = sessionPool.drainTracks(
+            count = desiredCount,
+            excludeTrackKeys = excludeTrackKeys,
+            ownedKeys = ownedKeys,
+            skippedKeys = skippedKeys,
+            skippedArtists = skippedArtists
+        )
+        if (fromPool.size >= desiredCount) {
+            return@withContext fromPool
+        }
+
+        // 2. Single fast 1-hop parallel refill using cached related-artist graph (NO Hop-1 waterfall!)
+        val seedArtists = sessionPool.nextArtistBatch(count = 3, excludeLower = skippedArtists)
+            .map { it.name }
+            .ifEmpty {
+                val knownLower = (tasteProfile.topArtistNames + tracks.map { it.artist })
+                    .map { it.trim().lowercase() }.toSet()
+                OnboardingArtistCatalog.buildStarterArtists(
+                    countryCode = countryCode,
+                    targetCount = 3,
+                    excludeLowercase = knownLower + skippedArtists
+                )
+            }
+
+        val fetched = coroutineScope {
+            seedArtists.map { artist ->
+                async { apiRepository.searchSongs(artist, limit = 10).getOrDefault(emptyList()) }
+            }.awaitAll().flatten().shuffled()
+        }
+
+        val seenKeys = (excludeTrackKeys + fromPool.map { trackKey(it.title, it.artists) }).toMutableSet()
+        val perArtist = mutableMapOf<String, Int>()
+        val result = fromPool.toMutableList()
+        val leftovers = mutableListOf<OnlineTrack>()
+        for (item in fetched) {
+            val k = trackKey(item.title, item.artists)
+            if (k in ownedKeys || k in skippedKeys || k in seenKeys) continue
+            val a = primaryArtistNorm(item.artists)
+            if (a in skippedArtists) continue
+            val c = perArtist[a] ?: 0
+            if (result.size >= desiredCount || c >= 1) {
+                leftovers += item
+                continue
+            }
+            perArtist[a] = c + 1
+            seenKeys += k
+            result += item
+        }
+        if (leftovers.isNotEmpty()) sessionPool.offerTracks(leftovers)
+        result
+    }
+
+    /** Seamless horizontal extension for Album Rails (0ms pool drain + 1-hop fallback). */
+    suspend fun extendAlbumRail(
+        countryCode: String,
+        excludeAlbumIds: Set<String>,
+        desiredCount: Int = 8
+    ): List<OnlineAlbum> = withContext(Dispatchers.IO) {
+        val fromPool = sessionPool.drainAlbums(desiredCount, excludeAlbumIds)
+        if (fromPool.size >= desiredCount) return@withContext fromPool
+
+        val seeds = sessionPool.nextArtistBatch(count = 2, excludeLower = emptySet())
+            .map { it.name }
+            .ifEmpty {
+                OnboardingArtistCatalog.buildStarterArtists(countryCode = countryCode, targetCount = 2)
+            }
+        val fetched = coroutineScope {
+            seeds.map { async { apiRepository.searchAlbums(it, limit = 8) } }
+                .awaitAll()
+                .flatten()
+                .filter { it.id !in excludeAlbumIds && !it.artworkUrl.isNullOrBlank() }
+                .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+        }
+        val combined = (fromPool + fetched).distinctBy { it.id }
+        if (combined.size > desiredCount) {
+            sessionPool.offerAlbums(combined.drop(desiredCount))
+        }
+        combined.take(desiredCount)
+    }
+
+    /** Seamless horizontal extension for Artist Rails using the cached related-artist graph. */
+    suspend fun extendArtistRail(
+        countryCode: String,
+        excludeArtistNamesLower: Set<String>,
+        desiredCount: Int = 8
+    ): List<RecommendedArtistItem> = withContext(Dispatchers.IO) {
+        val fromPool = sessionPool.snapshotRelatedArtists()
+            .filter { it.name.trim().lowercase() !in excludeArtistNamesLower }
+            .take(desiredCount)
+            .map { RecommendedArtistItem(it.id, it.name, it.artworkUrl, "Suggested for you") }
+        if (fromPool.size >= 4) return@withContext fromPool
+
+        val seed = sessionPool.snapshotRelatedArtists().shuffled().firstOrNull()?.name
+            ?: OnboardingArtistCatalog.buildStarterArtists(
+                countryCode = countryCode,
+                targetCount = 2,
+                excludeLowercase = excludeArtistNamesLower
+            ).firstOrNull()
+            ?: return@withContext fromPool
+        val more = runCatching { apiRepository.fetchRelatedArtistsForOnboarding(seed) }
+            .getOrDefault(emptyList())
+        sessionPool.addRelatedArtists(more)
+        (fromPool + more
+            .filter { it.name.trim().lowercase() !in excludeArtistNamesLower }
+            .map { RecommendedArtistItem(it.id, it.name, it.artworkUrl, "Similar to $seed") })
+            .distinctBy { it.name.trim().lowercase() }
+            .take(desiredCount)
+    }
+
+    /** Seamless horizontal extension for Curated Playlists rails. */
+    suspend fun extendPlaylistRail(
+        countryCode: String,
+        excludePlaylistIds: Set<String>,
+        desiredCount: Int = 8
+    ): List<OnlinePlaylist> = withContext(Dispatchers.IO) {
+        val fromPool = sessionPool.drainPlaylists(desiredCount, excludePlaylistIds)
+        if (fromPool.size >= desiredCount) return@withContext fromPool
+
+        val regionTag = regionalQueryPrefix(countryCode)
+        val queries = listOf(
+            "$regionTag chill vibes playlist".trim(),
+            "$regionTag indie essentials".trim(),
+            "$regionTag top hits mix".trim()
+        )
+        val fetched = apiRepository.searchPlaylists(queries.random(), limit = 12)
+            .filter { it.id !in excludePlaylistIds && it.title.isNotBlank() }
+            .distinctBy { it.id }
+        val combined = (fromPool + fetched).distinctBy { it.id }
+        if (combined.size > desiredCount) {
+            sessionPool.offerPlaylists(combined.drop(desiredCount))
+        }
+        combined.take(desiredCount)
     }
 
     /**
-     * Generates a distinct themed editorial chapter for endless scrolling — rotating through
-     * anchor-based 2-hop discovery, full albums, mood/scene vibes, outside-your-bubble
-     * serendipity, and regional breakouts so scrolling never repeats "Keep listening".
+     * Generates a distinct themed editorial chapter for endless vertical scrolling — reusing the
+     * session's cached related-artist graph wherever possible to cut network latency in half.
      */
     suspend fun fetchDiscoveryChapter(
         pageIndex: Int,
         tracks: List<TrackEntity>,
         tasteProfile: UserTasteProfile,
-        moodFilter: HomeMoodFilter = HomeMoodFilter.ALL,
         countryCode: String = Locale.getDefault().country.ifBlank { "US" },
         excludeTrackKeys: Set<String> = emptySet(),
         excludeAlbumIds: Set<String> = emptySet(),
@@ -716,37 +965,48 @@ class RecommendationRepository(
         fun takeFresh(candidates: List<OnlineTrack>, maxPerArtist: Int, limit: Int): List<OnlineTrack> {
             val perArtist = mutableMapOf<String, Int>()
             val out = mutableListOf<OnlineTrack>()
+            val leftovers = mutableListOf<OnlineTrack>()
             for (t in candidates) {
-                if (out.size >= limit) break
                 val k = trackKey(t.title, t.artists)
                 if (k in ownedKeys || k in skippedTrackKeys || k in usedKeys) continue
                 val a = primaryArtistNorm(t.artists)
                 if (a in skippedArtists) continue
                 val c = perArtist[a] ?: 0
-                if (c >= maxPerArtist) continue
+                if (out.size >= limit || c >= maxPerArtist) {
+                    leftovers += t
+                    continue
+                }
                 perArtist[a] = c + 1
                 usedKeys += k
                 out += t
             }
+            if (leftovers.isNotEmpty()) sessionPool.offerTracks(leftovers)
             return out
         }
 
         coroutineScope {
             val chapterShelves = mutableListOf<HomeDiscoveryShelf>()
             when (pageIndex % 5) {
-                // Chapter 1: 2-Hop "Because you like [Rotating Artist]" (Quick Picks + New Voices)
+                // Chapter 1: 1-Hop "Because you like [Rotating Artist]" (reuses session artist graph!)
                 1 -> {
                     val anchor = knownArtists.getOrNull((pageIndex + 1) % knownArtists.size.coerceAtLeast(1))
                         ?: knownArtists.firstOrNull()
                         ?: "Arijit Singh"
-                    val related = runCatching { apiRepository.fetchRelatedArtistsForOnboarding(anchor) }
-                        .getOrDefault(emptyList())
-                        .filter { item ->
-                            val norm = item.name.trim().lowercase()
-                            norm !in knownArtistLower && norm !in excludeArtistNames && norm !in skippedArtists
-                        }
+                    val cachedRelated = sessionPool.nextArtistBatch(
+                        count = 6,
+                        excludeLower = knownArtistLower + excludeArtistNames + skippedArtists
+                    )
+                    val related = cachedRelated.ifEmpty {
+                        runCatching { apiRepository.fetchRelatedArtistsForOnboarding(anchor) }
+                            .getOrDefault(emptyList())
+                            .also { sessionPool.addRelatedArtists(it) }
+                            .filter { item ->
+                                val norm = item.name.trim().lowercase()
+                                norm !in knownArtistLower && norm !in excludeArtistNames && norm !in skippedArtists
+                            }
+                    }
                     val songBatches = related.take(3).map { artist ->
-                        async { apiRepository.searchSongs(artist.name, limit = 6).getOrDefault(emptyList()) }
+                        async { apiRepository.searchSongs(artist.name, limit = 8).getOrDefault(emptyList()) }
                     }.awaitAll().flatten().shuffled()
                     val picks = takeFresh(songBatches, maxPerArtist = 1, limit = 9)
                     if (picks.size >= 3) {
@@ -754,7 +1014,8 @@ class RecommendationRepository(
                             id = "chapter_${pageIndex}_because_$anchor",
                             title = "Because you like $anchor",
                             subtitle = "New songs from kindred artists",
-                            tracks = picks
+                            tracks = picks,
+                            canExtend = true
                         )
                     }
                     val artistItems = related.take(8).map {
@@ -764,19 +1025,27 @@ class RecommendationRepository(
                         chapterShelves += HomeDiscoveryShelf.ArtistRail(
                             id = "chapter_${pageIndex}_voices_$anchor",
                             title = "Kindred artists",
-                            artists = artistItems
+                            artists = artistItems,
+                            canExtend = true
                         )
                     }
                 }
 
-                // Chapter 2: Full Albums Deep Dive (Hero Album Spotlight + Album Rail)
+                // Chapter 2: Full Albums Deep Dive (reuses session artist graph — 1-hop!)
                 2 -> {
                     val seedArtist = knownArtists.getOrNull((pageIndex + 2) % knownArtists.size.coerceAtLeast(1))
                         ?: knownArtists.firstOrNull()
                         ?: "The Weeknd"
-                    val related = runCatching { apiRepository.fetchRelatedArtistsForOnboarding(seedArtist) }
-                        .getOrDefault(emptyList())
-                        .filter { it.name.trim().lowercase() !in excludeArtistNames }
+                    val cachedRelated = sessionPool.nextArtistBatch(
+                        count = 3,
+                        excludeLower = excludeArtistNames + skippedArtists
+                    )
+                    val related = cachedRelated.ifEmpty {
+                        runCatching { apiRepository.fetchRelatedArtistsForOnboarding(seedArtist) }
+                            .getOrDefault(emptyList())
+                            .also { sessionPool.addRelatedArtists(it) }
+                            .filter { it.name.trim().lowercase() !in excludeArtistNames }
+                    }
                     val albumSeeds = (related.take(3).map { it.name } + seedArtist).distinct()
                     val albums = albumSeeds.map { name ->
                         async { apiRepository.searchAlbums(name, limit = 6) }
@@ -804,12 +1073,13 @@ class RecommendationRepository(
                             id = "chapter_${pageIndex}_albums",
                             title = "Albums you haven't heard",
                             subtitle = "Curated from your taste neighborhood",
-                            albums = rest
+                            albums = rest,
+                            canExtend = true
                         )
                     }
                 }
 
-                // Chapter 3: Mood & Scene Switcher (Curated Playlists + 5-song Vibe Deck)
+                // Chapter 3: Curated Scene Switcher (Curated Playlists + 5-song Vibe Deck)
                 3 -> {
                     val vibeOptions = listOf(
                         "Midnight Acoustics" to "$regionTag acoustic late night chill",
@@ -818,11 +1088,8 @@ class RecommendationRepository(
                         "Drive After Dark" to "$regionTag night drive synth chill",
                         "Soul & Lo-Fi Glow" to "$regionTag lo-fi r&b chill"
                     )
-                    val (vibeTitle, vibeQuery) = if (moodFilter != HomeMoodFilter.ALL) {
-                        "More ${moodFilter.label} sessions" to "$regionTag ${moodFilter.queryHint} essentials"
-                    } else {
+                    val (vibeTitle, vibeQuery) =
                         vibeOptions[(pageIndex / 5 + tasteProfile.currentTimeSlot.ordinal) % vibeOptions.size]
-                    }
                     val playlistsDeferred = async { apiRepository.searchPlaylists(vibeQuery, limit = 10) }
                     val songsDeferred = async { apiRepository.searchSongs(vibeQuery, limit = 14).getOrDefault(emptyList()) }
 
@@ -837,7 +1104,8 @@ class RecommendationRepository(
                             id = "chapter_${pageIndex}_vibe_playlists",
                             title = vibeTitle,
                             subtitle = "Switch the mood",
-                            playlists = playlists
+                            playlists = playlists,
+                            canExtend = true
                         )
                     }
                     if (vibeTracks.isNotEmpty()) {
@@ -858,9 +1126,9 @@ class RecommendationRepository(
                     ).shuffled().take(3)
 
                     val songBatches = wildcardArtists.map { name ->
-                        async { apiRepository.searchSongs(name, limit = 6).getOrDefault(emptyList()) }
+                        async { apiRepository.searchSongs(name, limit = 8).getOrDefault(emptyList()) }
                     }.awaitAll().flatten().shuffled()
-                    val freshWildcards = takeFresh(songBatches, maxPerArtist = 1, limit = 9)
+                    val freshWildcards = takeFresh(songBatches, maxPerArtist = 1, limit = 10)
 
                     val spotlight = freshWildcards.firstOrNull()
                     if (spotlight != null) {
@@ -880,7 +1148,8 @@ class RecommendationRepository(
                             id = "chapter_${pageIndex}_serendipity",
                             title = "Fresh voices to try",
                             subtitle = "Step outside your usual rotation",
-                            tracks = remaining
+                            tracks = remaining,
+                            canExtend = true
                         )
                     }
                 }
@@ -914,7 +1183,8 @@ class RecommendationRepository(
                         chapterShelves += HomeDiscoveryShelf.AlbumRail(
                             id = "chapter_${pageIndex}_region_albums",
                             title = "New releases & EPs",
-                            albums = newAlbums
+                            albums = newAlbums,
+                            canExtend = true
                         )
                     }
                 }
@@ -950,20 +1220,15 @@ class RecommendationRepository(
         )
     }
 
-    private fun buildMoodQuery(
-        moodFilter: HomeMoodFilter,
+    private fun buildDefaultTimeSlotQuery(
         tasteProfile: UserTasteProfile,
         regionTag: String
     ): String {
         val topGenre = tasteProfile.topGenres.firstOrNull().orEmpty()
-        return when (moodFilter) {
-            HomeMoodFilter.ALL -> listOf(regionTag, topGenre, timeSlotPlaylistQuery(tasteProfile.currentTimeSlot))
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-            else -> listOf(regionTag, moodFilter.queryHint, topGenre)
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-        }.trim()
+        return listOf(regionTag, topGenre, timeSlotPlaylistQuery(tasteProfile.currentTimeSlot))
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
     }
 
     private fun timeSlotPlaylistQuery(slot: TimeOfDaySlot): String = when (slot) {
@@ -1004,20 +1269,6 @@ class RecommendationRepository(
 
     private fun primaryArtistNorm(artists: String): String =
         artists.split(",", "&", "feat.", "ft.", "x ").firstOrNull()?.trim()?.lowercase().orEmpty()
-
-    private fun seedMatchScore(seed: String, artist: String): Int {
-        val normalizedSeed = seed.trim().lowercase()
-        val normalizedArtist = artist.trim().lowercase()
-        if (normalizedSeed.isBlank() || normalizedArtist.isBlank()) return 0
-        return when {
-            normalizedArtist == normalizedSeed -> 3
-            normalizedArtist.contains(normalizedSeed) || normalizedSeed.contains(normalizedArtist) -> 2
-            normalizedArtist.split(",", "&", "feat.", "ft.").any {
-                it.trim() == normalizedSeed
-            } -> 2
-            else -> 0
-        }
-    }
 
     private fun trackKey(title: String, artist: String): String =
         "${title.trim().lowercase()}|${artist.trim().lowercase()}"

@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,11 +37,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,16 +56,16 @@ import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.discovery.HomeDiscoveryBundle
 import com.example.data.discovery.HomeDiscoveryShelf
-import com.example.data.discovery.HomeMoodFilter
+import com.example.data.discovery.OnlineMixItem
 import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
-import com.example.data.local.TrackSourceType
-import com.example.playback.PlaybackUiState
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.UiLoadState
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val activeDownloadStatuses = setOf(
     DownloadStatus.QUEUED,
@@ -70,170 +75,91 @@ private val activeDownloadStatuses = setOf(
 )
 
 /**
- * Editorial, multi-format discovery Home feed modeled after Apple Music "Listen Now",
- * Spotify Home, and YouTube Music Quick Picks:
- *  - Top mood/vibe chips (All, Discover, Chill, Late Night, Focus, Workout, Romance, Party)
- *  - Your Artists rail at the top + 4-cover collage Mixes right below (in All mode)
- *  - Varied discovery shelves: Quick Picks swipeable 3-row columns, Hero Editorial Spotlights,
- *    Square Album Rails, Curated Playlists, New Voices Artist Rails, and Focused Discovery Decks
- *  - Endless themed chapters on scroll — never repeating "Keep listening"
+ * Editorial, multi-format discovery Home feed modeled after Apple Music, Spotify, and YouTube Music:
+ *  - Clean top start: Your Artists rail → Unified Mixes rail (Always-Available Personal Mixes + Online Discovery Mixes)
+ *  - Snapping, auto-extending horizontal shelves (Quick Picks, Album Rails, Artist Rails, Curated Playlists)
+ *  - Double-buffered endless themed chapters on vertical scroll with 0ms pop latency
+ *  - Position-free [ActiveTrackStatus] so 250ms playback ticks never recompose feed lists
  */
 fun LazyListScope.homeEndlessFeedItems(
-    selectedMood: HomeMoodFilter,
     isOnline: Boolean,
     discoveryState: UiLoadState<HomeDiscoveryBundle>,
     primaryShelves: List<HomeDiscoveryShelf>,
     endlessShelves: List<HomeDiscoveryShelf>,
     isLoadingMore: Boolean,
     suggestedPlaylists: List<SuggestedPlaylist>,
+    onlineMixes: List<OnlineMixItem>,
+    extendingShelfIds: Set<String>,
     artists: List<ArtistSummary>,
     pickedArtistNames: List<String>,
     artistAvatarUrls: Map<String, String>,
-    downloadTasks: List<DownloadTaskEntity>,
-    playbackState: PlaybackUiState,
-    onSelectMood: (HomeMoodFilter) -> Unit,
+    latestTaskByTrack: Map<String, DownloadTaskEntity?>,
+    activeTrackStatus: ActiveTrackStatus,
     onRefresh: () -> Unit,
     onOpenInternetSettings: () -> Unit,
     onGoToLibrary: () -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
+    onOpenOnlineMix: (OnlineMixItem) -> Unit,
     onOpenRecommendedPlaylist: (RecommendedPlaylistItem) -> Unit,
     onOpenOnlineAlbum: (OnlineAlbum) -> Unit,
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
+    onExtendShelf: (String) -> Unit,
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
-    val latestTaskByTrack = downloadTasks
-        .filter { !it.spotifyTrackId.isNullOrBlank() }
-        .groupBy { it.spotifyTrackId!! }
-        .mapValues { (_, tasks) -> tasks.maxByOrNull { it.id } }
-
-    // 0. Mood / Vibe Discovery Filter Pills
-    item(key = "home_mood_chips") {
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("home_mood_chips_row")
-        ) {
-            items(HomeMoodFilter.entries, key = { it.name }) { mood ->
-                val isSelected = mood == selectedMood
-                Surface(
-                    onClick = { onSelectMood(mood) },
-                    shape = CircleShape,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    border = if (isSelected) {
-                        null
-                    } else {
-                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
-                    },
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("home_mood_${mood.name.lowercase()}")
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 15.dp)
-                    ) {
-                        Text(
-                            text = mood.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
+    val topArtistsToDisplay: List<ArtistSummary> = buildList {
+        val seen = HashSet<String>()
+        for (artist in artists) {
+            if (seen.add(artist.name.trim().lowercase())) {
+                add(artist)
             }
         }
-    }
-
-    val topArtistsToDisplay: List<ArtistSummary> = if (artists.isNotEmpty()) {
-        artists.take(15)
-    } else {
-        pickedArtistNames.take(15).map { name ->
-            ArtistSummary(name = name, trackCount = 0, albumCount = 0, fallbackCoverPath = null)
+        for (picked in pickedArtistNames) {
+            val cleaned = picked.trim()
+            if (cleaned.isNotBlank() && seen.add(cleaned.lowercase())) {
+                add(ArtistSummary(name = cleaned, trackCount = 0, albumCount = 0, fallbackCoverPath = null))
+            }
         }
-    }
+    }.take(24)
 
-    // 1. Artists at top (shown in All mode; switching to a Mood jumps straight into fresh discovery)
-    if (selectedMood == HomeMoodFilter.ALL && topArtistsToDisplay.isNotEmpty()) {
-        item(key = "home_top_artists") {
-            CleanSectionHeader(
-                title = "Artists",
-                topPadding = 6.dp,
-                trailingAction = {
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("home_refresh_recommendations_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh discovery feed",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
+    // 1. Artists at top (crisp snapping horizontal rail)
+    if (topArtistsToDisplay.isNotEmpty()) {
+        item(key = "home_top_artists", contentType = "artists_rail") {
+            TopArtistsSnappingRail(
+                artists = topArtistsToDisplay,
+                artistAvatarUrls = artistAvatarUrls,
+                onRefresh = onRefresh,
+                onResolveArtistAvatar = onResolveArtistAvatar,
+                onOpenArtist = onOpenArtist
             )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
-                modifier = Modifier.testTag("home_top_artists_row")
-            ) {
-                items(topArtistsToDisplay, key = { it.name }) { artist ->
-                    LaunchedEffect(artist.name) { onResolveArtistAvatar(artist.name) }
-                    ArtistPortraitTile(
-                        name = artist.name,
-                        localFallbackPath = artist.fallbackCoverPath,
-                        remoteImageUrl = artistAvatarUrls[artist.name],
-                        onClick = { onOpenArtist(artist.name) }
-                    )
-                }
-            }
         }
     }
 
-    // 2. 4-Cover Collage Mixes right below Artists
-    if (selectedMood == HomeMoodFilter.ALL && suggestedPlaylists.isNotEmpty()) {
-        item(key = "home_mixes_row") {
-            CleanSectionHeader(
-                title = "Mixes",
-                topPadding = if (topArtistsToDisplay.isNotEmpty()) 18.dp else 6.dp
+    // 2. Unified Mixes rail: Always-Available Personal Mixes + Bonus Online Discovery Mixes right alongside
+    val visibleOnlineMixes = if (isOnline) onlineMixes else emptyList()
+    if (suggestedPlaylists.isNotEmpty() || visibleOnlineMixes.isNotEmpty()) {
+        item(key = "home_mixes_row", contentType = "mixes_rail") {
+            UnifiedMixesSnappingRail(
+                personalMixes = suggestedPlaylists,
+                onlineMixes = visibleOnlineMixes,
+                topPadding = if (topArtistsToDisplay.isNotEmpty()) 18.dp else 6.dp,
+                showRefreshAction = topArtistsToDisplay.isEmpty(),
+                onRefresh = onRefresh,
+                onOpenPersonalMix = onOpenSuggestedMix,
+                onOpenOnlineMix = onOpenOnlineMix
             )
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp),
-                modifier = Modifier.testTag("home_mixes_collage_row")
-            ) {
-                items(suggestedPlaylists, key = { it.id }) { mix ->
-                    FourCoverMixCard(
-                        playlist = mix,
-                        onClick = { onOpenSuggestedMix(mix) }
-                    )
-                }
-            }
         }
     }
 
     // 3. Offline / Loading / Error states for primary discovery shelves
     if (!isOnline && primaryShelves.isEmpty()) {
-        item(key = "home_discovery_offline") {
+        item(key = "home_discovery_offline", contentType = "offline_notice") {
             Spacer(Modifier.height(16.dp))
             OfflineNoticeCard(
                 title = "You're offline",
-                message = "Turn on Wi-Fi or mobile data to discover new songs, albums, and playlists.",
+                message = "Turn on Wi-Fi or mobile data to discover new songs, albums, and online mixes.",
                 onOpenInternetSettings = onOpenInternetSettings,
                 secondaryActionLabel = "Go to Library",
                 onSecondaryAction = onGoToLibrary
@@ -242,7 +168,7 @@ fun LazyListScope.homeEndlessFeedItems(
     } else when (discoveryState) {
         is UiLoadState.Loading, UiLoadState.Idle -> {
             if (primaryShelves.isEmpty()) {
-                item(key = "home_discovery_skeleton") {
+                item(key = "home_discovery_skeleton", contentType = "skeleton") {
                     Spacer(Modifier.height(14.dp))
                     FeedTrackDeckSurface {
                         TrackListSkeleton(
@@ -258,7 +184,7 @@ fun LazyListScope.homeEndlessFeedItems(
 
         is UiLoadState.Error -> {
             if (primaryShelves.isEmpty()) {
-                item(key = "home_discovery_error") {
+                item(key = "home_discovery_error", contentType = "error_card") {
                     Spacer(Modifier.height(14.dp))
                     FeedTrackDeckSurface {
                         Row(
@@ -283,14 +209,25 @@ fun LazyListScope.homeEndlessFeedItems(
         is UiLoadState.Success -> {
             val remotePlaylists = discoveryState.data.recommendedPlaylists
             if (remotePlaylists.isNotEmpty()) {
-                item(key = "home_remote_playlists") {
+                item(key = "home_remote_playlists", contentType = "remote_playlists_rail") {
+                    val rowState = rememberLazyListState()
+                    val fling = rememberSnapFlingBehavior(
+                        lazyListState = rowState,
+                        snapPosition = SnapPosition.Start
+                    )
                     CleanSectionHeader(title = "Playlists")
                     LazyRow(
+                        state = rowState,
+                        flingBehavior = fling,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         modifier = Modifier.testTag("home_recommended_playlists_row")
                     ) {
-                        items(remotePlaylists, key = { it.playlistId }) { playlist ->
+                        items(
+                            items = remotePlaylists,
+                            key = { it.playlistId },
+                            contentType = { "remote_playlist_card" }
+                        ) { playlist ->
                             CleanPlaylistArtworkCard(
                                 playlist = playlist,
                                 onClick = { onOpenRecommendedPlaylist(playlist) }
@@ -302,25 +239,27 @@ fun LazyListScope.homeEndlessFeedItems(
         }
     }
 
-    // 4. Primary Editorial Discovery Shelves + Endless Themed Chapters
+    // 4. Primary Editorial Discovery Shelves + Double-Buffered Endless Chapters
     val allShelves = primaryShelves + endlessShelves
     allShelves.forEachIndexed { idx, shelf ->
         discoveryShelfItem(
             shelf = shelf,
-            isFirstShelf = idx == 0 && selectedMood != HomeMoodFilter.ALL,
+            isFirstShelf = idx == 0 && topArtistsToDisplay.isEmpty() && suggestedPlaylists.isEmpty() && visibleOnlineMixes.isEmpty(),
+            isExtending = shelf.id in extendingShelfIds,
             latestTaskByTrack = latestTaskByTrack,
-            playbackState = playbackState,
+            activeTrackStatus = activeTrackStatus,
             onOpenArtist = onOpenArtist,
             onOpenOnlineAlbum = onOpenOnlineAlbum,
             onOpenOnlinePlaylist = onOpenOnlinePlaylist,
+            onExtendShelf = onExtendShelf,
             onStreamTrack = onStreamTrack,
             onDownloadTrack = onDownloadTrack
         )
     }
 
-    // 5. Subtle shimmer loader while fetching next themed chapter
+    // 5. Subtle shimmer loader only if the user outruns the double-buffered prefetcher
     if (isLoadingMore) {
-        item(key = "endless_feed_loader") {
+        item(key = "endless_feed_loader", contentType = "skeleton") {
             Spacer(Modifier.height(16.dp))
             FeedTrackDeckSurface(modifier = Modifier.testTag("endless_feed_loading")) {
                 TrackListSkeleton(
@@ -334,14 +273,164 @@ fun LazyListScope.homeEndlessFeedItems(
     }
 }
 
+@Composable
+private fun TopArtistsSnappingRail(
+    artists: List<ArtistSummary>,
+    artistAvatarUrls: Map<String, String>,
+    onRefresh: () -> Unit,
+    onResolveArtistAvatar: (String) -> Unit,
+    onOpenArtist: (String) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+    CleanSectionHeader(
+        title = "Artists",
+        topPadding = 6.dp,
+        trailingAction = {
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .size(40.dp)
+                    .testTag("home_refresh_recommendations_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Refresh discovery feed",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("home_top_artists_row")
+    ) {
+        items(
+            items = artists,
+            key = { it.name },
+            contentType = { "artist_tile" }
+        ) { artist ->
+            LaunchedEffect(artist.name) { onResolveArtistAvatar(artist.name) }
+            ArtistPortraitTile(
+                name = artist.name,
+                localFallbackPath = artist.fallbackCoverPath,
+                remoteImageUrl = artistAvatarUrls[artist.name],
+                onClick = { onOpenArtist(artist.name) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnifiedMixesSnappingRail(
+    personalMixes: List<SuggestedPlaylist>,
+    onlineMixes: List<OnlineMixItem>,
+    topPadding: Dp,
+    showRefreshAction: Boolean,
+    onRefresh: () -> Unit,
+    onOpenPersonalMix: (SuggestedPlaylist) -> Unit,
+    onOpenOnlineMix: (OnlineMixItem) -> Unit
+) {
+    val context = LocalContext.current
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    // Pre-warm upcoming online mix collage covers as user swipes horizontally
+    LaunchedEffect(rowState, personalMixes.size, onlineMixes) {
+        if (onlineMixes.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                val startOnlineIdx = (lastVisible - personalMixes.size).coerceAtLeast(0)
+                val upcomingUrls = onlineMixes
+                    .drop(startOnlineIdx)
+                    .take(4)
+                    .flatMap { it.coverUrls }
+                if (upcomingUrls.isNotEmpty()) {
+                    prefetchArtworkUrls(context, upcomingUrls, ArtworkTier.MOSAIC_TILE)
+                }
+            }
+    }
+
+    CleanSectionHeader(
+        title = "Mixes",
+        subtitle = if (personalMixes.isNotEmpty() && onlineMixes.isNotEmpty()) {
+            "Your library mixes & fresh online sets"
+        } else null,
+        topPadding = topPadding,
+        trailingAction = if (showRefreshAction) {
+            {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("home_refresh_recommendations_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Refresh discovery feed",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        } else null
+    )
+
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("home_mixes_collage_row")
+    ) {
+        // Personal Mixes first (always available offline AND online: Favorites, Recent, Time-of-Day, etc.)
+        items(
+            items = personalMixes,
+            key = { "personal_${it.id}" },
+            contentType = { "mix_card" }
+        ) { mix ->
+            FourCoverMixCard(
+                playlist = mix,
+                onClick = { onOpenPersonalMix(mix) }
+            )
+        }
+        // Bonus Online Discovery Mixes right alongside whenever online
+        items(
+            items = onlineMixes,
+            key = { "online_${it.id}" },
+            contentType = { "online_mix_card" }
+        ) { mix ->
+            OnlineFourCoverMixCard(
+                mix = mix,
+                onClick = { onOpenOnlineMix(mix) }
+            )
+        }
+    }
+}
+
 private fun LazyListScope.discoveryShelfItem(
     shelf: HomeDiscoveryShelf,
     isFirstShelf: Boolean,
+    isExtending: Boolean,
     latestTaskByTrack: Map<String, DownloadTaskEntity?>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onOpenArtist: (String) -> Unit,
     onOpenOnlineAlbum: (OnlineAlbum) -> Unit,
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
+    onExtendShelf: (String) -> Unit,
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
@@ -349,7 +438,7 @@ private fun LazyListScope.discoveryShelfItem(
 
     when (shelf) {
         is HomeDiscoveryShelf.HeroSpotlight -> {
-            item(key = "shelf_${shelf.id}") {
+            item(key = "shelf_${shelf.id}", contentType = "hero") {
                 Spacer(Modifier.height(topGap))
                 EditorialHeroSpotlightCard(
                     shelf = shelf,
@@ -367,111 +456,59 @@ private fun LazyListScope.discoveryShelfItem(
         }
 
         is HomeDiscoveryShelf.QuickPicks -> {
-            item(key = "shelf_${shelf.id}") {
-                CleanSectionHeader(
-                    title = shelf.title,
-                    subtitle = shelf.subtitle,
-                    topPadding = topGap
+            item(key = "shelf_${shelf.id}", contentType = "quick_picks") {
+                QuickPicksShelfRow(
+                    shelf = shelf,
+                    topGap = topGap,
+                    isExtending = isExtending,
+                    latestTaskByTrack = latestTaskByTrack,
+                    activeTrackStatus = activeTrackStatus,
+                    onExtend = { onExtendShelf(shelf.id) },
+                    onStreamTrack = onStreamTrack,
+                    onOpenArtist = onOpenArtist,
+                    onDownloadTrack = onDownloadTrack
                 )
-                val columns = remember(shelf.tracks) { shelf.tracks.chunked(3) }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    modifier = Modifier.testTag("quick_picks_${shelf.id}")
-                ) {
-                    items(columns.indices.toList(), key = { "${shelf.id}_col_$it" }) { colIdx ->
-                        val colTracks = columns[colIdx]
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.width(304.dp)
-                        ) {
-                            TrackCardList(
-                                tracks = colTracks,
-                                queueTracks = shelf.tracks,
-                                latestTaskByTrack = latestTaskByTrack,
-                                playbackState = playbackState,
-                                onStreamTrack = onStreamTrack,
-                                onOpenArtist = onOpenArtist,
-                                onDownloadTrack = onDownloadTrack
-                            )
-                        }
-                    }
-                }
             }
         }
 
         is HomeDiscoveryShelf.AlbumRail -> {
-            item(key = "shelf_${shelf.id}") {
-                CleanSectionHeader(
-                    title = shelf.title,
-                    subtitle = shelf.subtitle,
-                    topPadding = topGap
+            item(key = "shelf_${shelf.id}", contentType = "album_rail") {
+                AlbumShelfRow(
+                    shelf = shelf,
+                    topGap = topGap,
+                    isExtending = isExtending,
+                    onExtend = { onExtendShelf(shelf.id) },
+                    onOpenOnlineAlbum = onOpenOnlineAlbum
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    modifier = Modifier.testTag("album_rail_${shelf.id}")
-                ) {
-                    items(shelf.albums, key = { "${shelf.id}_${it.id}" }) { album ->
-                        EditorialAlbumCard(
-                            album = album,
-                            onClick = { onOpenOnlineAlbum(album) }
-                        )
-                    }
-                }
             }
         }
 
         is HomeDiscoveryShelf.CuratedPlaylists -> {
-            item(key = "shelf_${shelf.id}") {
-                CleanSectionHeader(
-                    title = shelf.title,
-                    subtitle = shelf.subtitle,
-                    topPadding = topGap
+            item(key = "shelf_${shelf.id}", contentType = "playlist_rail") {
+                CuratedPlaylistsShelfRow(
+                    shelf = shelf,
+                    topGap = topGap,
+                    isExtending = isExtending,
+                    onExtend = { onExtendShelf(shelf.id) },
+                    onOpenOnlinePlaylist = onOpenOnlinePlaylist
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    modifier = Modifier.testTag("curated_playlists_${shelf.id}")
-                ) {
-                    items(shelf.playlists, key = { "${shelf.id}_${it.id}" }) { playlist ->
-                        EditorialOnlinePlaylistCard(
-                            playlist = playlist,
-                            onClick = { onOpenOnlinePlaylist(playlist) }
-                        )
-                    }
-                }
             }
         }
 
         is HomeDiscoveryShelf.ArtistRail -> {
-            item(key = "shelf_${shelf.id}") {
-                CleanSectionHeader(
-                    title = shelf.title,
-                    subtitle = shelf.subtitle,
-                    topPadding = topGap
+            item(key = "shelf_${shelf.id}", contentType = "artist_rail") {
+                ArtistShelfRow(
+                    shelf = shelf,
+                    topGap = topGap,
+                    isExtending = isExtending,
+                    onExtend = { onExtendShelf(shelf.id) },
+                    onOpenArtist = onOpenArtist
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    modifier = Modifier.testTag("artist_rail_${shelf.id}")
-                ) {
-                    items(shelf.artists, key = { "${shelf.id}_${it.artistId}_${it.name}" }) { artist ->
-                        ArtistPortraitTile(
-                            name = artist.name,
-                            localFallbackPath = null,
-                            remoteImageUrl = artist.imageUrl,
-                            onClick = { onOpenArtist(artist.name) }
-                        )
-                    }
-                }
             }
         }
 
         is HomeDiscoveryShelf.TrackDeck -> {
-            item(key = "shelf_${shelf.id}") {
+            item(key = "shelf_${shelf.id}", contentType = "track_deck") {
                 CleanSectionHeader(
                     title = shelf.title,
                     subtitle = shelf.subtitle,
@@ -482,13 +519,291 @@ private fun LazyListScope.discoveryShelfItem(
                         tracks = shelf.tracks,
                         queueTracks = shelf.tracks,
                         latestTaskByTrack = latestTaskByTrack,
-                        playbackState = playbackState,
+                        activeTrackStatus = activeTrackStatus,
                         onStreamTrack = onStreamTrack,
                         onOpenArtist = onOpenArtist,
                         onDownloadTrack = onDownloadTrack
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickPicksShelfRow(
+    shelf: HomeDiscoveryShelf.QuickPicks,
+    topGap: Dp,
+    isExtending: Boolean,
+    latestTaskByTrack: Map<String, DownloadTaskEntity?>,
+    activeTrackStatus: ActiveTrackStatus,
+    onExtend: () -> Unit,
+    onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
+    onOpenArtist: (String) -> Unit,
+    onDownloadTrack: (OnlineTrack) -> Unit
+) {
+    val context = LocalContext.current
+    val columns = remember(shelf.tracks) { shelf.tracks.chunked(3) }
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    // Pre-warm upcoming column covers + trigger seamless horizontal extension at total - 2
+    LaunchedEffect(rowState, columns.size, shelf.canExtend, isExtending) {
+        snapshotFlow {
+            val info = rowState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                val lookaheadUrls = columns
+                    .drop(lastVisible + 1)
+                    .take(3)
+                    .flatten()
+                    .mapNotNull { it.coverUrl }
+                if (lookaheadUrls.isNotEmpty()) {
+                    prefetchArtworkUrls(context, lookaheadUrls, ArtworkTier.THUMBNAIL)
+                }
+                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
+                    onExtend()
+                }
+            }
+    }
+
+    CleanSectionHeader(
+        title = shelf.title,
+        subtitle = shelf.subtitle,
+        topPadding = topGap
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("quick_picks_${shelf.id}")
+    ) {
+        items(
+            items = columns.indices.toList(),
+            key = { "${shelf.id}_col_$it" },
+            contentType = { "quick_picks_col" }
+        ) { colIdx ->
+            val colTracks = columns[colIdx]
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.width(304.dp)
+            ) {
+                TrackCardList(
+                    tracks = colTracks,
+                    queueTracks = shelf.tracks,
+                    latestTaskByTrack = latestTaskByTrack,
+                    activeTrackStatus = activeTrackStatus,
+                    onStreamTrack = onStreamTrack,
+                    onOpenArtist = onOpenArtist,
+                    onDownloadTrack = onDownloadTrack
+                )
+            }
+        }
+        if (isExtending) {
+            item(key = "${shelf.id}_extending", contentType = "quick_picks_skeleton") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.65.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.width(304.dp)
+                ) {
+                    TrackListSkeleton(
+                        count = 3,
+                        artworkSize = 48.dp,
+                        artworkCornerRadius = 11.dp,
+                        horizontalPadding = 8.dp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumShelfRow(
+    shelf: HomeDiscoveryShelf.AlbumRail,
+    topGap: Dp,
+    isExtending: Boolean,
+    onExtend: () -> Unit,
+    onOpenOnlineAlbum: (OnlineAlbum) -> Unit
+) {
+    val context = LocalContext.current
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    LaunchedEffect(rowState, shelf.albums.size, shelf.canExtend, isExtending) {
+        snapshotFlow {
+            val info = rowState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                val lookahead = shelf.albums.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
+                if (lookahead.isNotEmpty()) {
+                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
+                }
+                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
+                    onExtend()
+                }
+            }
+    }
+
+    CleanSectionHeader(
+        title = shelf.title,
+        subtitle = shelf.subtitle,
+        topPadding = topGap
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("album_rail_${shelf.id}")
+    ) {
+        items(
+            items = shelf.albums,
+            key = { "${shelf.id}_${it.id}" },
+            contentType = { "album_card" }
+        ) { album ->
+            EditorialAlbumCard(
+                album = album,
+                onClick = { onOpenOnlineAlbum(album) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CuratedPlaylistsShelfRow(
+    shelf: HomeDiscoveryShelf.CuratedPlaylists,
+    topGap: Dp,
+    isExtending: Boolean,
+    onExtend: () -> Unit,
+    onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit
+) {
+    val context = LocalContext.current
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    LaunchedEffect(rowState, shelf.playlists.size, shelf.canExtend, isExtending) {
+        snapshotFlow {
+            val info = rowState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                val lookahead = shelf.playlists.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
+                if (lookahead.isNotEmpty()) {
+                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
+                }
+                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
+                    onExtend()
+                }
+            }
+    }
+
+    CleanSectionHeader(
+        title = shelf.title,
+        subtitle = shelf.subtitle,
+        topPadding = topGap
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("curated_playlists_${shelf.id}")
+    ) {
+        items(
+            items = shelf.playlists,
+            key = { "${shelf.id}_${it.id}" },
+            contentType = { "playlist_card" }
+        ) { playlist ->
+            EditorialOnlinePlaylistCard(
+                playlist = playlist,
+                onClick = { onOpenOnlinePlaylist(playlist) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistShelfRow(
+    shelf: HomeDiscoveryShelf.ArtistRail,
+    topGap: Dp,
+    isExtending: Boolean,
+    onExtend: () -> Unit,
+    onOpenArtist: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val rowState = rememberLazyListState()
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+
+    LaunchedEffect(rowState, shelf.artists.size, shelf.canExtend, isExtending) {
+        snapshotFlow {
+            val info = rowState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                val lookahead = shelf.artists.drop(lastVisible + 1).take(5).mapNotNull { it.imageUrl }
+                if (lookahead.isNotEmpty()) {
+                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
+                }
+                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
+                    onExtend()
+                }
+            }
+    }
+
+    CleanSectionHeader(
+        title = shelf.title,
+        subtitle = shelf.subtitle,
+        topPadding = topGap
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag("artist_rail_${shelf.id}")
+    ) {
+        items(
+            items = shelf.artists,
+            key = { "${shelf.id}_${it.artistId}_${it.name}" },
+            contentType = { "artist_tile" }
+        ) { artist ->
+            ArtistPortraitTile(
+                name = artist.name,
+                localFallbackPath = null,
+                remoteImageUrl = artist.imageUrl,
+                onClick = { onOpenArtist(artist.name) }
+            )
         }
     }
 }
@@ -756,6 +1071,76 @@ private fun FourCoverMixCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp)
         )
+        Text(
+            text = playlist.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun OnlineFourCoverMixCard(
+    mix: OnlineMixItem,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .testTag("online_mix_${mix.id}")
+    ) {
+        Box(modifier = Modifier.size(148.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.size(148.dp)
+            ) {
+                PlaylistMosaicArtwork(
+                    coverPaths = mix.coverUrls,
+                    modifier = Modifier.size(148.dp),
+                    cornerRadius = 20.dp
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = "Online",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = mix.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Text(
+            text = mix.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
     }
 }
 
@@ -813,25 +1198,24 @@ private fun TrackCardList(
     tracks: List<OnlineTrack>,
     queueTracks: List<OnlineTrack> = tracks,
     latestTaskByTrack: Map<String, DownloadTaskEntity?>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onOpenArtist: (String) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
     Column(modifier = Modifier.padding(vertical = 4.dp)) {
         tracks.forEachIndexed { idx, track ->
-            val current = playbackState.currentTrack
-            val isStreamingThis = current != null &&
-                current.sourceType == TrackSourceType.ONLINE_STREAM &&
-                (current.spotifyTrackId == track.id ||
-                    (current.title.equals(track.title, ignoreCase = true) &&
-                        current.artist.equals(track.artists, ignoreCase = true)))
+            val isStreamingThis = activeTrackStatus.matchesOnlineTrack(
+                trackId = track.id,
+                title = track.title,
+                artists = track.artists
+            )
             CleanFeedTrackRow(
                 track = track,
                 downloadTask = latestTaskByTrack[track.id],
                 isCurrentTrack = isStreamingThis,
-                isPlaying = isStreamingThis && playbackState.isPlaying,
-                isBuffering = isStreamingThis && playbackState.isBuffering,
+                isPlaying = isStreamingThis && activeTrackStatus.isPlaying,
+                isBuffering = isStreamingThis && activeTrackStatus.isBuffering,
                 onStream = { onStreamTrack(track, queueTracks) },
                 onOpenArtist = onOpenArtist,
                 onDownload = { onDownloadTrack(track) }

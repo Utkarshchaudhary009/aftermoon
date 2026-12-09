@@ -71,8 +71,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import android.content.Context
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
+import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -132,6 +134,34 @@ enum class ArtworkTier(val maxPx: Int) {
     HERO(512)
 }
 
+/**
+ * Speculatively pre-warms upcoming remote artwork URLs into Coil's disk + RAM caches
+ * with the exact same cache key & RGB_565 dimensions used by [AlbumArtwork].
+ */
+fun prefetchArtworkUrls(
+    context: Context,
+    urls: Collection<String?>,
+    tier: ArtworkTier = ArtworkTier.THUMBNAIL
+) {
+    if (urls.isEmpty()) return
+    val loader = context.imageLoader
+    val memCache = loader.memoryCache
+    for (raw in urls) {
+        val url = raw?.trim().orEmpty()
+        if (url.isEmpty()) continue
+        val cacheKey = "${url}_${tier.name}"
+        if (memCache?.get(MemoryCache.Key(cacheKey)) != null) continue
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .size(tier.maxPx, tier.maxPx)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .memoryCacheKey(cacheKey)
+            .build()
+        loader.enqueue(request)
+    }
+}
+
 @Composable
 fun AlbumArtwork(
     localPath: String? = null,
@@ -150,7 +180,13 @@ fun AlbumArtwork(
             ?: remoteUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: "default_art"
     }
-    val request = remember(context, model, modelKey, tier, remoteUrl) {
+    val isRemoteLoad = remember(localPath, remoteUrl) {
+        localPath.isNullOrBlank() && !remoteUrl.isNullOrBlank()
+    }
+    val isAlreadyInMemoryCache = remember(context, modelKey, tier) {
+        context.imageLoader.memoryCache?.get(MemoryCache.Key("${modelKey}_${tier.name}")) != null
+    }
+    val request = remember(context, model, modelKey, tier, remoteUrl, isAlreadyInMemoryCache) {
         ImageRequest.Builder(context)
             .data(model)
             .size(tier.maxPx, tier.maxPx)
@@ -168,23 +204,22 @@ fun AlbumArtwork(
                         placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
                         // Stream hero into view without evicting thumbnails from the tiny RAM cache
                         memoryCachePolicy(CachePolicy.READ_ONLY)
-                        crossfade(160)
+                        crossfade(if (isAlreadyInMemoryCache) 0 else 160)
                     }
                     ArtworkTier.MOSAIC_TILE -> {
                         crossfade(false)
                     }
                     ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
-                        crossfade(120)
+                        crossfade(if (isAlreadyInMemoryCache) 0 else 120)
                     }
                 }
             }
             .build()
     }
 
-    val isRemoteLoad = remember(localPath, remoteUrl) {
-        localPath.isNullOrBlank() && !remoteUrl.isNullOrBlank()
+    var isImageLoading by remember(modelKey, isAlreadyInMemoryCache) {
+        mutableStateOf(isRemoteLoad && !isAlreadyInMemoryCache)
     }
-    var isImageLoading by remember(modelKey) { mutableStateOf(isRemoteLoad) }
 
     Surface(
         modifier = modifier.size(size),
@@ -205,7 +240,7 @@ fun AlbumArtwork(
                 error = painterResource(R.drawable.img_default_album_art_1796642456981),
                 contentDescription = stringResource(R.string.cd_album_art),
                 contentScale = ContentScale.Crop,
-                onLoading = { isImageLoading = true },
+                onLoading = { if (!isAlreadyInMemoryCache) isImageLoading = true },
                 onSuccess = { isImageLoading = false },
                 onError = { isImageLoading = false },
                 modifier = Modifier.fillMaxSize()
@@ -347,9 +382,9 @@ fun AnimatedEqualizerBars(
 }
 
 /**
- * Minimalist numbered track row inspired by the reference design:
- * Left: two-digit muted index (01, 02...) or live charcoal equalizer when active.
- * Center: crisp song title + single muted "Artist • 4:21" line (zero noisy badges).
+ * Clean cover-first track row without any number listing:
+ * Left: crisp album cover artwork with live equalizer overlay when playing.
+ * Center: song title + single muted "Artist • 4:21" line.
  * Right: minimal horizontal ellipsis (...) opening actions cleanly.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
@@ -367,7 +402,6 @@ fun TrackRowItem(
     onEditMetadata: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    trackNumber: Int? = null,
     subtitleSuffix: String? = null,
     onSearchLyrics: (() -> Unit)? = null,
     onGoToArtist: (() -> Unit)? = null,

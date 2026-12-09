@@ -15,10 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,8 +46,7 @@ import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlineTrack
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
-import com.example.data.local.TrackSourceType
-import com.example.playback.PlaybackUiState
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.ArtistAboutCard
 import com.example.ui.components.ArtistAlbumCard
 import com.example.ui.components.ArtistHeroHeader
@@ -67,7 +69,7 @@ fun ArtistDetailScreen(
     isOnline: Boolean = true,
     fallbackCoverPath: String?,
     downloadTasks: List<DownloadTaskEntity>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onBack: () -> Unit,
     onRefreshProfile: () -> Unit,
     onOpenInternetSettings: () -> Unit = {},
@@ -227,26 +229,23 @@ fun ArtistDetailScreen(
 
             val visibleTopSongs = if (showAllTopSongs) topSongs else topSongs.take(5)
             itemsIndexed(
-                visibleTopSongs,
-                key = { idx, song -> "top_${song.id}_$idx" }
+                items = visibleTopSongs,
+                key = { idx, song -> "top_${song.id}_$idx" },
+                contentType = { _, _ -> "artist_top_song" }
             ) { index, song ->
                 val savedTrack = libraryByCatalogId[song.id]
                     ?: libraryByKey["${song.title.trim().lowercase()}|${song.artists.trim().lowercase()}"]
-                val current = playbackState.currentTrack
-                val isCurrent = current != null &&
-                    ((savedTrack != null && current.id == savedTrack.id) ||
-                        (current.sourceType == TrackSourceType.ONLINE_STREAM &&
-                            current.spotifyTrackId == song.id))
+                val isCurrent = (savedTrack != null && activeTrackStatus.matchesLocalTrack(savedTrack.id)) ||
+                    activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
 
                 Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                     ArtistTopSongRow(
-                        rank = index + 1,
                         song = song,
                         savedTrack = savedTrack,
                         downloadTask = latestTaskByCatalogId[song.id],
                         isCurrentTrack = isCurrent,
-                        isPlaying = isCurrent && playbackState.isPlaying,
-                        isBuffering = isCurrent && playbackState.isBuffering,
+                        isPlaying = isCurrent && activeTrackStatus.isPlaying,
+                        isBuffering = isCurrent && activeTrackStatus.isBuffering,
                         onTapRow = {
                             if (savedTrack != null) {
                                 val idx = allLibraryTracks.indexOfFirst { it.id == savedTrack.id }
@@ -315,12 +314,23 @@ fun ArtistDetailScreen(
 
                     Spacer(Modifier.height(12.dp))
 
+                    val releasesRowState = rememberLazyListState()
+                    val releasesFling = rememberSnapFlingBehavior(
+                        lazyListState = releasesRowState,
+                        snapPosition = SnapPosition.Start
+                    )
                     LazyRow(
+                        state = releasesRowState,
+                        flingBehavior = releasesFling,
                         contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.testTag("artist_albums_row")
                     ) {
-                        items(filteredReleases, key = { "${it.id}_${it.title}" }) { album ->
+                        items(
+                            items = filteredReleases,
+                            key = { "${it.id}_${it.title}" },
+                            contentType = { "artist_album_card" }
+                        ) { album ->
                             ArtistAlbumCard(
                                 album = album,
                                 onClick = { onOpenAlbum(album) }
@@ -352,12 +362,16 @@ fun ArtistDetailScreen(
                 }
             }
 
-            itemsIndexed(localTracks, key = { _, track -> "lib_${track.id}" }) { index, track ->
+            itemsIndexed(
+                items = localTracks,
+                key = { _, track -> "lib_${track.id}" },
+                contentType = { _, _ -> "artist_local_track" }
+            ) { index, track ->
                 Box(modifier = Modifier.padding(horizontal = 14.dp)) {
                     TrackRowItem(
                         track = track,
-                        isCurrentTrack = playbackState.currentTrack?.id == track.id,
-                        isPlaying = playbackState.isPlaying,
+                        isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                        isPlaying = activeTrackStatus.isPlaying,
                         onClick = { onPlayLocalTracks(localTracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = { onPlayNext(track) },
@@ -416,12 +430,23 @@ fun ArtistDetailScreen(
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
                     )
 
+                    val similarRowState = rememberLazyListState()
+                    val similarFling = rememberSnapFlingBehavior(
+                        lazyListState = similarRowState,
+                        snapPosition = SnapPosition.Start
+                    )
                     LazyRow(
+                        state = similarRowState,
+                        flingBehavior = similarFling,
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.testTag("artist_similar_row")
                     ) {
-                        items(similarArtists, key = { "${it.id}_${it.name}" }) { similar ->
+                        items(
+                            items = similarArtists,
+                            key = { "${it.id}_${it.name}" },
+                            contentType = { "similar_artist_card" }
+                        ) { similar ->
                             SimilarArtistCard(
                                 artist = similar,
                                 onClick = { onOpenSimilarArtist(similar.name) }

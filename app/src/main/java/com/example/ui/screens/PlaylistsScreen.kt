@@ -75,8 +75,7 @@ import com.example.R
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.TrackEntity
-import com.example.playback.PlaybackUiState
-import com.example.playback.SmartShuffler
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.PlaylistMosaicArtwork
 import com.example.ui.components.TrackRowItem
@@ -194,7 +193,11 @@ fun PlaylistsInlineSection(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(playlists, key = { it.playlist.id }) { summary ->
+                items(
+                    items = playlists,
+                    key = { it.playlist.id },
+                    contentType = { "playlist_grid_card" }
+                ) { summary ->
                     PlaylistGridCard(
                         summary = summary,
                         onClick = { onOpenPlaylist(summary.playlist.id) },
@@ -245,7 +248,7 @@ fun PlaylistDetailScreen(
     playlist: PlaylistEntity,
     tracks: List<TrackEntity>,
     allLibraryTracks: List<TrackEntity>,
-    playbackState: PlaybackUiState,
+    activeTrackStatus: ActiveTrackStatus,
     onBack: () -> Unit,
     onRenamePlaylist: (Long, String, String) -> Unit,
     onAddTrackToPlaylist: (Long, String, TrackEntity) -> Unit,
@@ -263,9 +266,8 @@ fun PlaylistDetailScreen(
 
     var showEditDialog by remember { mutableStateOf(false) }
     var showAddTracksSheet by remember { mutableStateOf(false) }
-    val smartSummary = remember(tracks) { SmartShuffler.analyze(tracks) }
-    val isSmartShuffleActiveHere = playbackState.isSmartShuffleActive &&
-        playbackState.activeSmartShufflePlaylistId == playlist.id
+    val isSmartShuffleActiveHere = activeTrackStatus.isSmartShuffleActive &&
+        activeTrackStatus.activeSmartShufflePlaylistId == playlist.id
 
     Column(
         modifier = Modifier
@@ -529,13 +531,16 @@ fun PlaylistDetailScreen(
                     }
                 }
             } else {
-                itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+                itemsIndexed(
+                    items = tracks,
+                    key = { _, t -> t.id },
+                    contentType = { _, _ -> "playlist_track_row" }
+                ) { index, track ->
                     var rowMenuOpen by remember(track.id) { mutableStateOf(false) }
                     TrackRowItem(
                         track = track,
-                        isCurrentTrack = playbackState.currentTrack?.id == track.id,
-                        isPlaying = playbackState.isPlaying,
-                        trackNumber = index + 1,
+                        isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                        isPlaying = activeTrackStatus.isPlaying,
                         onClick = { onPlayTracks(tracks, index, null) },
                         onToggleFavorite = { onToggleFavorite(track) },
                         onPlayNext = {},

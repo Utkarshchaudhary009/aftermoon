@@ -90,6 +90,8 @@ class AppContainer(application: Application) {
     val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
     val connectivityObserver: com.example.util.ConnectivityObserver =
         com.example.util.ConnectivityObserver(context)
+    val homeSnapshotCache: com.example.data.discovery.HomeSnapshotCache =
+        com.example.data.discovery.HomeSnapshotCache(context)
 }
 
 class AfterLifeApplication : Application(), ImageLoaderFactory {
@@ -108,7 +110,7 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.08)
+                    .maxSizePercent(0.15)
                     .strongReferencesEnabled(true)
                     .weakReferencesEnabled(false)
                     .build()
@@ -116,13 +118,13 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, ARTWORK_DISK_CACHE_DIR))
-                    .maxSizeBytes(25L * 1024L * 1024L)
+                    .maxSizeBytes(45L * 1024L * 1024L)
                     .build()
             }
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
-            .decoderDispatcher(Dispatchers.IO.limitedParallelism(2))
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(3))
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(4))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(6))
             .respectCacheHeaders(false)
             .build()
     }

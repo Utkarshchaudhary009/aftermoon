@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,11 +12,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,16 +31,13 @@ import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,11 +65,9 @@ import com.example.data.api.ArtistBio
 import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SimilarArtistItem
-import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
-import com.example.data.local.TrackSourceType
-import com.example.playback.PlaybackUiState
+import com.example.playback.ActiveTrackStatus
 import com.example.ui.theme.ArtworkDynamicPalette
 import com.example.ui.viewmodel.UiLoadState
 import java.io.File
@@ -320,7 +314,6 @@ fun ArtistHeroHeader(
 
 @Composable
 fun ArtistTopSongRow(
-    rank: Int,
     song: OnlineTrack,
     savedTrack: TrackEntity?,
     downloadTask: DownloadTaskEntity?,
@@ -331,66 +324,43 @@ fun ArtistTopSongRow(
     onDownload: () -> Unit,
     onOpenDownloads: () -> Unit
 ) {
-    val isDownloading = downloadTask != null && downloadTask.status in setOf(
-        DownloadStatus.QUEUED,
-        DownloadStatus.RESOLVING,
-        DownloadStatus.DOWNLOADING,
-        DownloadStatus.TAGGING
-    )
-    val isFailed = downloadTask?.status == DownloadStatus.FAILED
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(
-                if (isCurrentTrack) MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+                if (isCurrentTrack) MaterialTheme.colorScheme.surfaceContainer
                 else Color.Transparent
             )
             .clickable(onClick = onTapRow)
-            .padding(horizontal = 6.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 10.dp)
             .testTag("artist_top_song_${song.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier.width(26.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isCurrentTrack && !isBuffering) {
-                AnimatedEqualizerBars(isPlaying = isPlaying, color = MaterialTheme.colorScheme.primary)
-            } else {
-                Text(
-                    text = rank.toString(),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isCurrentTrack) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Spacer(Modifier.width(6.dp))
-
         Box(contentAlignment = Alignment.Center) {
             AlbumArtwork(
                 localPath = savedTrack?.coverArtPath,
                 remoteUrl = song.coverUrl,
                 size = 48.dp,
-                cornerRadius = 10.dp
+                cornerRadius = 11.dp
             )
-            if (isCurrentTrack && isBuffering) {
+            if (isCurrentTrack) {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .background(Color.Black.copy(alpha = 0.48f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White
-                    )
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                    }
                 }
             }
         }
@@ -401,7 +371,7 @@ fun ArtistTopSongRow(
             Text(
                 text = song.title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isCurrentTrack) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
                 color = if (isCurrentTrack) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -410,18 +380,17 @@ fun ArtistTopSongRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = buildString {
-                    if (song.albumName.isNotBlank()) {
-                        append(song.albumName)
-                    } else {
+                    if (song.artists.isNotBlank()) {
                         append(song.artists)
-                    }
-                    if (song.releaseYear.isNotBlank()) {
-                        append("  •  ")
-                        append(song.releaseYear)
+                    } else if (song.albumName.isNotBlank()) {
+                        append(song.albumName)
                     }
                     if (song.durationMs > 0L) {
-                        append("  •  ")
+                        if (isNotEmpty()) append("  •  ")
                         append(formatDuration(song.durationMs))
+                    } else if (song.releaseYear.isNotBlank()) {
+                        if (isNotEmpty()) append("  •  ")
+                        append(song.releaseYear)
                     }
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -677,23 +646,29 @@ fun SimilarArtistCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Full-screen detail UI for Albums, EPs, Singles, Online Playlists, and Online Mixes,
+ * unified to match the exact clean full-screen layout of Personal Mixes & Playlists.
+ */
 @Composable
-fun AlbumTracklistSheet(
+fun OnlineCollectionDetailScreen(
     album: OnlineAlbum,
     tracksState: UiLoadState<List<OnlineTrack>>,
     isOnline: Boolean = true,
     allLibraryTracks: List<TrackEntity>,
     downloadTasks: List<DownloadTaskEntity>,
-    playbackState: PlaybackUiState,
-    onDismiss: () -> Unit,
+    activeTrackStatus: ActiveTrackStatus,
+    onBack: () -> Unit,
     onRetry: () -> Unit,
     onOpenInternetSettings: () -> Unit = {},
     onPlayLocalTrack: (TrackEntity) -> Unit,
     onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadOnlineTrack: (OnlineTrack) -> Unit,
-    onOpenDownloadsSheet: () -> Unit
+    onOpenDownloadsSheet: () -> Unit,
+    bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
+    BackHandler(onBack = onBack)
+
     val libraryByCatalogId = remember(allLibraryTracks) {
         allLibraryTracks.mapNotNull { t -> t.spotifyTrackId?.let { it to t } }.toMap()
     }
@@ -709,158 +684,276 @@ fun AlbumTracklistSheet(
             .mapValues { (_, list) -> list.maxByOrNull { it.id }!! }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentWindowInsets = { WindowInsets(0) }
+    val loadedTracks = (tracksState as? UiLoadState.Success)?.data.orEmpty()
+    val displayCount = if (tracksState is UiLoadState.Success) loadedTracks.size else album.trackCount
+    val headerLabel = when (album.type.lowercase()) {
+        "mix" -> "Mix"
+        "playlist" -> "Playlist"
+        "ep" -> "EP"
+        "single" -> "Single"
+        else -> "Album"
+    }
+    val mosaicCoverUrls = remember(album.type, album.artworkUrl, loadedTracks) {
+        val fromTracks = loadedTracks.mapNotNull { it.coverUrl?.takeIf(String::isNotBlank) }.distinct().take(4)
+        if (album.type.equals("mix", ignoreCase = true) && fromTracks.isNotEmpty()) {
+            fromTracks
+        } else if (album.artworkUrl.isNullOrBlank() && fromTracks.isNotEmpty()) {
+            fromTracks
+        } else {
+            emptyList()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .testTag("online_collection_detail_screen")
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .testTag("album_tracklist_sheet")
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("collection_back_btn")
             ) {
-                AlbumArtwork(
-                    remoteUrl = album.artworkUrl,
-                    size = 76.dp,
-                    cornerRadius = 14.dp,
-                    tier = ArtworkTier.THUMBNAIL
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(R.string.cd_back)
                 )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = album.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = buildString {
-                            append(album.artist)
-                            album.year?.let { append("  •  $it") }
-                            if (album.trackCount > 0) append("  •  ${album.trackCount} tracks")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            item(key = "collection_header", contentType = "collection_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (mosaicCoverUrls.isNotEmpty()) {
+                        PlaylistMosaicArtwork(
+                            coverPaths = mosaicCoverUrls,
+                            modifier = Modifier.size(104.dp),
+                            cornerRadius = 20.dp
+                        )
+                    } else {
+                        AlbumArtwork(
+                            remoteUrl = album.artworkUrl,
+                            size = 104.dp,
+                            cornerRadius = 20.dp,
+                            tier = ArtworkTier.THUMBNAIL
+                        )
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = buildString {
+                                append(headerLabel)
+                                album.year?.let { append("  •  $it") }
+                                if (displayCount > 0) {
+                                    append("  •  $displayCount ${if (displayCount == 1) "song" else "songs"}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = album.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (album.artist.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = album.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            if (loadedTracks.isNotEmpty()) {
+                                onStreamOnlineTrack(loadedTracks.first(), loadedTracks)
+                            }
+                        },
+                        enabled = loadedTracks.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("collection_play_all_btn")
+                    ) {
+                        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_play_all),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (loadedTracks.isNotEmpty()) {
+                                val shuffled = loadedTracks.shuffled()
+                                onStreamOnlineTrack(shuffled.first(), shuffled)
+                            }
+                        },
+                        enabled = loadedTracks.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("collection_shuffle_btn")
+                    ) {
+                        Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_shuffle),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
             }
 
-            Spacer(Modifier.height(14.dp))
-
             if (!isOnline && tracksState !is UiLoadState.Success) {
-                OfflineNoticeCard(
-                    title = "You're offline",
-                    message = "Turn on Wi-Fi or mobile data to load this tracklist.",
-                    onOpenInternetSettings = onOpenInternetSettings,
-                    secondaryActionLabel = "Retry",
-                    onSecondaryAction = onRetry,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 18.dp)
-                )
+                item(key = "collection_offline", contentType = "collection_state") {
+                    OfflineNoticeCard(
+                        title = "You're offline",
+                        message = "Turn on Wi-Fi or mobile data to load this tracklist.",
+                        onOpenInternetSettings = onOpenInternetSettings,
+                        secondaryActionLabel = "Retry",
+                        onSecondaryAction = onRetry,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
             } else when (tracksState) {
                 is UiLoadState.Idle, UiLoadState.Loading -> {
-                    AlbumTracklistSkeleton(count = 7)
+                    item(key = "collection_loading", contentType = "collection_state") {
+                        AlbumTracklistSkeleton(count = 8)
+                    }
                 }
 
                 is UiLoadState.Error -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = tracksState.message,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onRetry) { Text("Retry") }
+                    item(key = "collection_error", contentType = "collection_state") {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = tracksState.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRetry) { Text("Retry") }
+                            }
+                        }
                     }
                 }
 
                 is UiLoadState.Success -> {
                     val albumTracks = tracksState.data
                     if (albumTracks.isEmpty()) {
-                        Text(
-                            text = "No tracks available for this release.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 24.dp)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = { onStreamOnlineTrack(albumTracks.first(), albumTracks) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
+                        item(key = "collection_empty", contentType = "collection_state") {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Outlined.PlayCircle, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (album.type == "playlist") "Play Playlist" else "Play Album")
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    val shuffled = albumTracks.shuffled()
-                                    onStreamOnlineTrack(shuffled.first(), shuffled)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                            ) {
-                                Icon(Icons.Filled.Shuffle, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shuffle")
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "No songs available yet",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "Try refreshing or explore another release.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
+                    } else {
+                        itemsIndexed(
+                            items = albumTracks,
+                            key = { idx, t -> "${t.id}_$idx" },
+                            contentType = { _, _ -> "collection_track_row" }
+                        ) { _, track ->
+                            val saved = libraryByCatalogId[track.id]
+                                ?: libraryByKey["${track.title.trim().lowercase()}|${track.artists.trim().lowercase()}"]
+                            val isCurrent = (saved != null && activeTrackStatus.matchesLocalTrack(saved.id)) ||
+                                activeTrackStatus.matchesOnlineTrack(track.id, track.title, track.artists)
 
-                        LazyColumn(
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            itemsIndexed(albumTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
-                                val saved = libraryByCatalogId[track.id]
-                                    ?: libraryByKey["${track.title.trim().lowercase()}|${track.artists.trim().lowercase()}"]
-                                val current = playbackState.currentTrack
-                                val isCurrent = current != null &&
-                                    ((saved != null && current.id == saved.id) ||
-                                        (current.sourceType == TrackSourceType.ONLINE_STREAM &&
-                                            current.spotifyTrackId == track.id))
-
-                                ArtistTopSongRow(
-                                    rank = idx + 1,
-                                    song = track,
-                                    savedTrack = saved,
-                                    downloadTask = latestTaskByCatalogId[track.id],
-                                    isCurrentTrack = isCurrent,
-                                    isPlaying = isCurrent && playbackState.isPlaying,
-                                    isBuffering = isCurrent && playbackState.isBuffering,
-                                    onTapRow = {
-                                        if (saved != null) onPlayLocalTrack(saved)
-                                        else onStreamOnlineTrack(track, albumTracks)
-                                    },
-                                    onDownload = { onDownloadOnlineTrack(track) },
-                                    onOpenDownloads = onOpenDownloadsSheet
-                                )
-                            }
+                            ArtistTopSongRow(
+                                song = track,
+                                savedTrack = saved,
+                                downloadTask = latestTaskByCatalogId[track.id],
+                                isCurrentTrack = isCurrent,
+                                isPlaying = isCurrent && activeTrackStatus.isPlaying,
+                                isBuffering = isCurrent && activeTrackStatus.isBuffering,
+                                onTapRow = {
+                                    if (saved != null) onPlayLocalTrack(saved)
+                                    else onStreamOnlineTrack(track, albumTracks)
+                                },
+                                onDownload = { onDownloadOnlineTrack(track) },
+                                onOpenDownloads = onOpenDownloadsSheet
+                            )
                         }
                     }
                 }
