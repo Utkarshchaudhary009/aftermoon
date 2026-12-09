@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { buildHomeRecommendations, getPlaylistTracks, defaultCaches } from "../recommendations.js";
+import {
+  buildHomeRecommendations,
+  getPlaylistTracks,
+  sampleStratifiedTop15Artists,
+  createSeededRng,
+  defaultCaches
+} from "../recommendations.js";
 import { createHandler } from "../handler.js";
 
 function createFakeYTMusic() {
@@ -153,6 +159,13 @@ function createFakeYTMusic() {
           artist: { name: "The Weeknd" },
           duration: 260,
           thumbnails: [{ url: "https://img.example/pv3.jpg", width: 544, height: 544 }]
+        },
+        {
+          videoId: "pv_4",
+          name: "Often",
+          artist: { name: "The Weeknd" },
+          duration: 249,
+          thumbnails: [{ url: "https://img.example/pv4.jpg", width: 544, height: 544 }]
         }
       ];
     },
@@ -201,12 +214,37 @@ function createFakeYTMusic() {
   };
 }
 
+test("sampleStratifiedTop15Artists picks 1 anchor from Top 5 and 2 distinct explorers from ranks 6-15", () => {
+  const artists = Array.from({ length: 15 }, (_, idx) => ({
+    name: `Artist ${idx + 1}`,
+    score: 100 - idx * 5
+  }));
+  const top5Names = new Set(artists.slice(0, 5).map((a) => a.name));
+  const midTierNames = new Set(artists.slice(5, 15).map((a) => a.name));
+
+  const seenCombinations = new Set();
+  for (let seed = 1; seed <= 12; seed++) {
+    const sample = sampleStratifiedTop15Artists(artists, createSeededRng(seed * 997));
+    assert.ok(sample.anchor);
+    assert.ok(top5Names.has(sample.anchor.name), "Anchor must come from Top 5");
+    assert.equal(sample.explorers.length, 2, "Must pick 2 exploration artists");
+    for (const exp of sample.explorers) {
+      assert.ok(midTierNames.has(exp.name), `Explorer ${exp.name} should come from ranks 6-15`);
+      assert.notEqual(exp.name, sample.anchor.name);
+    }
+    assert.notEqual(sample.explorers[0].name, sample.explorers[1].name);
+    seenCombinations.add(sample.combined.map((a) => a.name).join("|"));
+  }
+  assert.ok(seenCombinations.size > 3, "Shuffling across refreshes should rotate seed combinations");
+});
+
 test("buildHomeRecommendations returns all 4 sections with ranking, diversity, and skip filtering", async () => {
   Object.values(defaultCaches).forEach((c) => c.clear());
   const yt = createFakeYTMusic();
 
   const res = await buildHomeRecommendations(yt, {
     countryCode: "US",
+    refreshSeed: 42,
     preferredArtists: [
       { name: "The Weeknd", score: 50 },
       { name: "Daft Punk", score: 40 }
@@ -230,12 +268,30 @@ test("buildHomeRecommendations returns all 4 sections with ranking, diversity, a
 
   // 3. Multi-artist playlist ranks above single-artist playlist
   assert.equal(res.recommendedPlaylists[0].playlistId, "pl_multi");
-  assert.match(res.recommendedPlaylists[0].matchReason, /The Weeknd & Daft Punk/);
+  assert.match(res.recommendedPlaylists[0].matchReason, /(The Weeknd|Daft Punk)/);
 
   // 4. Multi-seed similar artist ("Kavinsky") ranks first and excludes skipped artists
   assert.equal(res.similarArtists[0].name, "Kavinsky");
-  assert.match(res.similarArtists[0].reason, /The Weeknd & Daft Punk/);
+  assert.match(res.similarArtists[0].reason, /Similar to/);
   assert.ok(!res.similarArtists.some((a) => a.name === "Disliked Artist"));
+  assert.ok(Array.isArray(res.meta.sampledSeedArtists));
+
+  // 5. Exclusion lists filter out already-seen items for infinite feed pagination
+  const page2 = await buildHomeRecommendations(yt, {
+    countryCode: "US",
+    refreshSeed: 99,
+    preferredArtists: [
+      { name: "The Weeknd", score: 50 },
+      { name: "Daft Punk", score: 40 }
+    ],
+    seedTracks: [{ title: "Blinding Lights", artist: "The Weeknd" }],
+    excludeVideoIds: ["up_1"],
+    excludePlaylistIds: ["pl_multi"],
+    excludeArtistNames: ["Kavinsky"]
+  });
+  assert.ok(!page2.suggestedTracks.some((t) => t.videoId === "up_1"));
+  assert.ok(!page2.recommendedPlaylists.some((p) => p.playlistId === "pl_multi"));
+  assert.ok(!page2.similarArtists.some((a) => a.name === "Kavinsky"));
 });
 
 test("getPlaylistTracks normalizes playlist videos into track DTOs", async () => {
@@ -266,7 +322,11 @@ test("HTTP handler serves /health, POST /v1/recommendations/home, and GET /v1/re
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         countryCode: "US",
-        preferredArtists: [{ name: "The Weeknd", score: 25 }, { name: "Daft Punk", score: 20 }],
+        refreshSeed: 101,
+        preferredArtists: [
+          { name: "The Weeknd", score: 25 },
+          { name: "Daft Punk", score: 20 }
+        ],
         seedTracks: [{ title: "Blinding Lights", artist: "The Weeknd" }]
       })
     });

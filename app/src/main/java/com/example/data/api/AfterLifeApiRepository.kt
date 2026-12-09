@@ -596,6 +596,62 @@ class AfterLifeApiRepository(
 
     // --- Similar Artists & Artist Biography Helpers ---
 
+    /**
+     * Fast related-artists lookup for live onboarding neighborhood morphing and cold-start discovery.
+     * Skips Wikipedia biography and discography calls so nearby artist bubbles update rapidly.
+     */
+    suspend fun fetchRelatedArtistsForOnboarding(artistName: String): List<SimilarArtistItem> =
+        withContext(Dispatchers.IO) {
+            val cleaned = artistName.trim()
+            if (cleaned.isBlank()) return@withContext emptyList()
+            val cacheKey = normalizeArtistName(cleaned)
+            artistProfileCache[cacheKey]?.similarArtists?.takeIf { it.isNotEmpty() }?.let {
+                return@withContext it
+            }
+
+            coroutineScope {
+                val artistDeferred = async { searchArtists(cleaned) }
+                val songsDeferred = async { searchSongs(cleaned, limit = 16).getOrDefault(emptyList()) }
+
+                val artistRows = artistDeferred.await()
+                val matched = pickBestArtistRow(cleaned, artistRows)
+                val resolvedName = matched?.name?.takeIf { it.isNotBlank() } ?: cleaned
+                val genres = matched?.genres
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() && !it.equals("Music", ignoreCase = true) }
+                    ?.distinct()
+                    .orEmpty()
+                val songs = songsDeferred.await()
+
+                val related = fetchSimilarArtists(
+                    artistName = resolvedName,
+                    genres = genres,
+                    topSongs = songs
+                )
+                if (related.isNotEmpty()) {
+                    related
+                } else {
+                    // Fallback to other artists returned by the search query itself
+                    val selfNorm = normalizeArtistName(resolvedName)
+                    artistRows.mapNotNull { row ->
+                        val name = row.name?.trim().orEmpty()
+                        val norm = normalizeArtistName(name)
+                        if (name.isBlank() || norm == selfNorm) return@mapNotNull null
+                        val art = normalizeArtworkUrl(row.artworkUrl, targetSize = 400) ?: return@mapNotNull null
+                        SimilarArtistItem(
+                            id = row.artistId ?: name.hashCode().toString(),
+                            name = name,
+                            artworkUrl = art,
+                            primaryGenre = row.genres?.firstOrNull {
+                                it.isNotBlank() && !it.equals("Music", ignoreCase = true)
+                            },
+                            profileUrl = row.profileUrl
+                        )
+                    }.distinctBy { normalizeArtistName(it.name) }.take(10)
+                }
+            }
+        }
+
     private suspend fun fetchSimilarArtists(
         artistName: String,
         genres: List<String>,

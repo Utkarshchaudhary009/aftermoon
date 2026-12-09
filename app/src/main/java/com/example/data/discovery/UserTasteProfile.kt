@@ -108,6 +108,7 @@ data class UserTasteProfile(
             tracks: List<TrackEntity>,
             events: List<ListeningEventEntity>,
             recentSearches: List<String> = emptyList(),
+            onboardingArtists: List<String> = emptyList(),
             nowMs: Long = System.currentTimeMillis()
         ): UserTasteProfile {
             val currentSlot = TimeOfDaySlot.current()
@@ -264,6 +265,17 @@ data class UserTasteProfile(
                 }
             }
 
+            // Explicit onboarding artist picks seed cold-start taste immediately
+            onboardingArtists.forEachIndexed { idx, rawArtist ->
+                val cleaned = rawArtist.trim()
+                val key = cleaned.lowercase(Locale.US)
+                if (cleaned.length >= 2) {
+                    artistCanonical.putIfAbsent(key, cleaned)
+                    val seedBoost = (14.0 - idx * 0.4).coerceAtLeast(6.0)
+                    artistScores[key] = (artistScores[key] ?: 0.0) + seedBoost
+                }
+            }
+
             // Treat recent searches as weak intent so explicit plays/favorites always dominate
             recentSearches.forEachIndexed { idx, term ->
                 val norm = term.trim().lowercase(Locale.US)
@@ -279,7 +291,7 @@ data class UserTasteProfile(
             val topArtists = artistScores.entries
                 .filter { it.value > 0.0 }
                 .sortedByDescending { it.value }
-                .take(12)
+                .take(20)
                 .map { (key, score) ->
                     ArtistAffinity(
                         name = artistCanonical[key] ?: key,
@@ -368,7 +380,7 @@ data class UserTasteProfile(
                         .thenByDescending { it.lastPlayedAt ?: 0L }
                 )
                 .forEach { track ->
-                    if (result.size >= 4) return@forEach
+                    if (result.size >= 6) return@forEach
                     val primaryArtist = splitArtistCredits(track.artist).firstOrNull() ?: return@forEach
                     val title = track.title.trim()
                     if (title.isBlank()) return@forEach
@@ -381,7 +393,7 @@ data class UserTasteProfile(
             // 3. Fallback to first few library tracks for brand-new libraries
             if (result.isEmpty()) {
                 tracks.forEach { track ->
-                    if (result.size >= 3) return@forEach
+                    if (result.size >= 4) return@forEach
                     val primaryArtist = splitArtistCredits(track.artist).firstOrNull() ?: return@forEach
                     val title = track.title.trim()
                     if (title.isBlank()) return@forEach
@@ -392,7 +404,7 @@ data class UserTasteProfile(
                 }
             }
 
-            return result.take(4)
+            return result.take(6)
         }
 
         private fun normalizeTrackKey(title: String, artist: String): String =

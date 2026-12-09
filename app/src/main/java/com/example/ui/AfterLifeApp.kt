@@ -1,8 +1,11 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -33,24 +36,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.DownloadStatus
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
+import com.example.data.update.AppUpdateState
 import com.example.ui.auth.signOutUser
 import com.example.ui.components.AddTrackToPlaylistSheet
 import com.example.ui.components.AlbumTracklistSheet
-import com.example.ui.components.DownloadsModalSheet
+import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.EditTrackMetadataDialog
+import com.example.ui.components.FloatingAcousticDock
 import com.example.ui.components.FullScreenNowPlayingSheet
 import com.example.ui.components.InAppLyricsBrowserOverlay
 import com.example.ui.components.MatchCoverSheet
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.NotificationsModalSheet
 import com.example.ui.screens.ArtistDetailScreen
+import com.example.ui.screens.ArtistOnboardingScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.SettingsScreen
@@ -78,9 +87,19 @@ fun AfterLifeApp(
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
     val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
+    val selectedHomeMood by viewModel.selectedHomeMood.collectAsStateWithLifecycle()
     val homeDiscoveryState by viewModel.homeDiscoveryState.collectAsStateWithLifecycle()
+    val homeDiscoveryShelves by viewModel.homeDiscoveryShelves.collectAsStateWithLifecycle()
+    val endlessDiscoveryShelves by viewModel.endlessDiscoveryShelves.collectAsStateWithLifecycle()
+    val isLoadingMoreFeed by viewModel.isLoadingMoreFeed.collectAsStateWithLifecycle()
+    val canLoadMoreFeed by viewModel.canLoadMoreFeed.collectAsStateWithLifecycle()
     val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
+    val isOnboardingReady by viewModel.isOnboardingReady.collectAsStateWithLifecycle()
+    val isEditingTasteArtists by viewModel.isEditingTasteArtists.collectAsStateWithLifecycle()
+    val selectedOnboardingRegion by viewModel.selectedOnboardingRegion.collectAsStateWithLifecycle()
+    val onboardingArtistSlots by viewModel.onboardingArtistSlots.collectAsStateWithLifecycle()
     val userTasteProfile by viewModel.userTasteProfile.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
     val selectedArtistTracks by viewModel.selectedArtistTracks.collectAsStateWithLifecycle()
     val artistProfileState by viewModel.artistProfileState.collectAsStateWithLifecycle()
@@ -123,12 +142,44 @@ fun AfterLifeApp(
                 .firstOrNull()
     }
 
+    var activeSurfaceMode by rememberSaveable { mutableStateOf(AppSurfaceMode.LISTEN) }
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
-    var isDownloadsSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isNotificationsSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(openNowPlayingOnLaunch) }
     var trackForPlaylistSheet by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForEditDialog by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val openExternalUrl: (String) -> Unit = { rawUrl ->
+        val cleaned = rawUrl.trim()
+        if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(cleaned)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+    }
+
+    val showArtistOnboarding = isEditingTasteArtists || (
+        isOnboardingReady &&
+            allTracks.isEmpty() &&
+            !appSettings.hasCompletedArtistOnboarding &&
+            !isImporting
+        )
+
+    val isOnRootSurface = !showArtistOnboarding &&
+        !isSearchOpen &&
+        !isSettingsOpen &&
+        selectedPlaylist == null &&
+        selectedSuggestedPlaylist == null &&
+        selectedArtistName == null
+
+    BackHandler(enabled = isOnRootSurface && activeSurfaceMode == AppSurfaceMode.LIBRARY) {
+        activeSurfaceMode = AppSurfaceMode.LISTEN
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -224,10 +275,22 @@ fun AfterLifeApp(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(
+                        bottom = if (isOnRootSurface) {
+                            if (playbackState.currentTrack != null) 142.dp else 72.dp
+                        } else {
+                            0.dp
+                        }
+                    )
+                )
+            },
             contentWindowInsets = WindowInsets(0),
             bottomBar = {
-                AnimatedVisibility(visible = playbackState.currentTrack != null) {
+                // On secondary/detail screens, show the classic docked mini-player bar
+                AnimatedVisibility(visible = !isOnRootSurface && playbackState.currentTrack != null) {
                     MiniPlayerBar(
                         playbackState = playbackState,
                         onExpand = { nowPlayingExpanded = true },
@@ -242,6 +305,9 @@ fun AfterLifeApp(
                 }
             }
         ) { innerPadding ->
+            val rootBottomPadding = PaddingValues(
+                bottom = navBarBottomInset + if (playbackState.currentTrack != null) 154.dp else 86.dp
+            )
             val contentBottomPadding = PaddingValues(
                 bottom = if (playbackState.currentTrack != null) {
                     innerPadding.calculateBottomPadding()
@@ -261,13 +327,20 @@ fun AfterLifeApp(
                         .statusBarsPadding()
                 ) {
                     LibraryScreen(
+                        surfaceMode = activeSurfaceMode,
                         allTracksCount = allTracks.size,
                         tracks = filteredTracks,
                         playlists = playlists,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
+                        selectedHomeMood = selectedHomeMood,
                         homeDiscoveryState = homeDiscoveryState,
+                        homeDiscoveryShelves = homeDiscoveryShelves,
+                        endlessDiscoveryShelves = endlessDiscoveryShelves,
+                        isLoadingMoreFeed = isLoadingMoreFeed,
+                        canLoadMoreFeed = canLoadMoreFeed,
                         suggestedPlaylists = suggestedPlaylists,
+                        pickedArtistNames = appSettings.selectedOnboardingArtists,
                         downloadTasks = downloadTasks,
                         filter = libraryFilter,
                         isImporting = isImporting,
@@ -275,16 +348,19 @@ fun AfterLifeApp(
                         userDisplayName = userDisplayName,
                         activeDownloadCount = activeDownloadCount,
                         failedDownloadCount = failedDownloadCount,
+                        hasAppUpdate = appUpdateState is AppUpdateState.UpdateAvailable,
                         playbackState = playbackState,
                         onFilterChange = viewModel::setLibraryFilter,
+                        onSelectHomeMood = viewModel::selectHomeMood,
                         onRefreshHomeFeed = viewModel::refreshHomeFeed,
+                        onLoadMoreFeed = viewModel::loadNextHomeFeedPage,
                         onStreamOnlineTrack = { track, queue ->
                             ensureNotificationPermission()
                             viewModel.streamOnlineTrack(track, queue)
                         },
                         onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
                         onOpenSearch = { isSearchOpen = true },
-                        onOpenDownloadsSheet = { isDownloadsSheetOpen = true },
+                        onOpenNotificationsSheet = { isNotificationsSheetOpen = true },
                         onOpenSettings = { isSettingsOpen = true },
                         onTriggerDeviceScan = triggerDeviceScan,
                         onScanDeviceAudio = viewModel::scanDeviceAudio,
@@ -312,12 +388,37 @@ fun AfterLifeApp(
                             viewModel.openSuggestedMix(mix)
                         },
                         onOpenRecommendedPlaylist = viewModel::openRecommendedPlaylist,
+                        onOpenOnlineAlbum = viewModel::openAlbum,
+                        onOpenOnlinePlaylist = viewModel::openOnlinePlaylist,
                         onCreatePlaylist = viewModel::createPlaylist,
                         onRenamePlaylist = viewModel::renamePlaylist,
                         onDeletePlaylist = viewModel::deletePlaylist,
                         onOpenArtist = viewModel::openArtist,
                         onResolveArtistAvatar = viewModel::ensureArtistAvatar,
-                        bottomInsetPadding = contentBottomPadding
+                        bottomInsetPadding = rootBottomPadding
+                    )
+                }
+
+                // Floating Thumb-Zone Acoustic Dock (Now Playing Capsule + Listen / Vault / Find)
+                AnimatedVisibility(
+                    visible = isOnRootSurface,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    FloatingAcousticDock(
+                        activeMode = activeSurfaceMode,
+                        playbackState = playbackState,
+                        onSelectMode = { activeSurfaceMode = it },
+                        onOpenFind = { isSearchOpen = true },
+                        onExpandNowPlaying = { nowPlayingExpanded = true },
+                        onTogglePlayPause = {
+                            ensureNotificationPermission()
+                            viewModel.playbackController.togglePlayPause()
+                        },
+                        onSkipNext = { viewModel.playbackController.skipToNext() },
+                        onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                        onToggleFavorite = { viewModel.toggleFavorite(it) }
                     )
                 }
 
@@ -427,7 +528,7 @@ fun AfterLifeApp(
                             onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
                             onOpenAlbum = viewModel::openAlbum,
                             onOpenSimilarArtist = viewModel::openArtist,
-                            onOpenDownloadsSheet = { isDownloadsSheetOpen = true },
+                            onOpenDownloadsSheet = { isNotificationsSheetOpen = true },
                             onToggleFavorite = viewModel::toggleFavorite,
                             onPlayNext = viewModel.playbackController::playNextInQueue,
                             onAddToQueue = viewModel.playbackController::addToQueue,
@@ -505,7 +606,7 @@ fun AfterLifeApp(
                         onEditMetadata = { trackForEditDialog = it },
                         onDeleteTrack = viewModel::deleteTrack,
                         onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
-                        onOpenDownloadsSheet = { isDownloadsSheetOpen = true },
+                        onOpenDownloadsSheet = { isNotificationsSheetOpen = true },
                         bottomInsetPadding = contentBottomPadding
                     )
                 }
@@ -534,23 +635,24 @@ fun AfterLifeApp(
                 crossfadeSeconds = playbackState.crossfadeSeconds,
                 autoDownloadMode = appSettings.autoDownloadMode,
                 downloadDirectoryPath = viewModel.downloadDirectoryPath,
-                recommendationApiBaseUrl = appSettings.recommendationApiBaseUrl,
                 filterLocalRecordings = appSettings.filterLocalRecordings,
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,
                 imageCacheSizeLabel = imageCacheSizeLabel,
                 memorySnapshot = memorySnapshot,
                 tasteProfile = userTasteProfile,
+                autoCheckAppUpdates = appSettings.autoCheckAppUpdates,
+                appUpdateState = appUpdateState,
                 onBack = { isSettingsOpen = false },
                 onSyncNow = viewModel::syncLibraryToCloud,
                 onRestoreCloudTrack = { cloudTrack ->
                     viewModel.restoreCloudTrack(cloudTrack)
                     isSettingsOpen = false
-                    isDownloadsSheetOpen = true
+                    isNotificationsSheetOpen = true
                 },
                 onRestoreAllCloudTracks = { missingTracks ->
                     viewModel.restoreAllMissingCloudTracks(missingTracks)
                     isSettingsOpen = false
-                    isDownloadsSheetOpen = true
+                    isNotificationsSheetOpen = true
                 },
                 onSignOut = {
                     signOutUser(credentialManager = credentialManager, scope = scope)
@@ -559,13 +661,16 @@ fun AfterLifeApp(
                     isSettingsOpen = false
                     viewModel.openArtist(artistName)
                 },
+                onEditTasteArtists = {
+                    isSettingsOpen = false
+                    viewModel.reopenArtistOnboarding()
+                },
                 onResetTasteHistory = viewModel::resetTasteHistory,
                 onThemeModeChange = viewModel::setThemeMode,
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
                 onGaplessPlaybackChange = viewModel::setGaplessPlayback,
                 onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
                 onAutoDownloadModeChange = viewModel::setAutoDownloadMode,
-                onRecommendationApiBaseUrlChange = viewModel::setRecommendationApiBaseUrl,
                 onFilterLocalRecordingsChange = viewModel::setFilterLocalRecordings,
                 onMinTrackDurationChange = viewModel::setMinTrackDurationSeconds,
                 onCleanupRecordings = viewModel::cleanupLocalRecordingsNow,
@@ -583,7 +688,10 @@ fun AfterLifeApp(
                 onImportFolder = {
                     isSettingsOpen = false
                     folderPicker.launch(null)
-                }
+                },
+                onAutoCheckAppUpdatesChange = viewModel::setAutoCheckAppUpdates,
+                onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                onOpenUpdateDownloadUrl = openExternalUrl
             )
         }
 
@@ -640,19 +748,48 @@ fun AfterLifeApp(
                 )
             }
         }
+
+        // Dedicated Full-Screen Adaptive Artist Taste Picker (completely separate from Home feed)
+        AnimatedVisibility(
+            visible = showArtistOnboarding,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            ArtistOnboardingScreen(
+                slots = onboardingArtistSlots,
+                selectedRegion = selectedOnboardingRegion,
+                artistAvatarUrls = artistAvatarUrls,
+                isEditMode = isEditingTasteArtists,
+                onConfigureGrid = viewModel::configureOnboardingGrid,
+                onSelectRegion = viewModel::selectOnboardingRegion,
+                onToggleArtist = viewModel::toggleOnboardingArtist,
+                onResolveArtistAvatar = viewModel::ensureArtistAvatar,
+                onDone = viewModel::completeArtistOnboarding,
+                onSkip = viewModel::completeArtistOnboarding,
+                onScanPhone = {
+                    viewModel.completeArtistOnboarding()
+                    triggerDeviceScan()
+                },
+                onCancelEdit = viewModel::closeArtistOnboardingEditor
+            )
+        }
     }
 
-    if (isDownloadsSheetOpen) {
-        DownloadsModalSheet(
+    if (isNotificationsSheetOpen) {
+        NotificationsModalSheet(
+            appUpdateState = appUpdateState,
             tasks = downloadTasks,
             downloadDirectoryPath = viewModel.downloadDirectoryPath,
-            onDismiss = { isDownloadsSheetOpen = false },
-            onCancel = viewModel::cancelDownload,
-            onRetry = viewModel::retryDownload,
-            onDelete = viewModel::deleteDownloadTask,
-            onClearCompleted = viewModel::clearCompletedDownloads,
+            onDismiss = { isNotificationsSheetOpen = false },
+            onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
+            onDownloadAppUpdate = openExternalUrl,
+            onOpenReleasePage = openExternalUrl,
+            onCancelDownload = viewModel::cancelDownload,
+            onRetryDownload = viewModel::retryDownload,
+            onDeleteDownload = viewModel::deleteDownloadTask,
+            onClearCompletedDownloads = viewModel::clearCompletedDownloads,
             onAddLyrics = { task ->
-                isDownloadsSheetOpen = false
+                isNotificationsSheetOpen = false
                 viewModel.openLyricsBrowserForDownload(task)
             },
             onExportCompletedTask = viewModel::exportDownloadTaskToPublicMusic
@@ -715,7 +852,7 @@ fun AfterLifeApp(
             onDownloadOnlineTrack = viewModel::downloadOnlineTrack,
             onOpenDownloadsSheet = {
                 viewModel.closeAlbum()
-                isDownloadsSheetOpen = true
+                isNotificationsSheetOpen = true
             }
         )
     }

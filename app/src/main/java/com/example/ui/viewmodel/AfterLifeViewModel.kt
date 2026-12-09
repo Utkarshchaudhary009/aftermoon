@@ -29,13 +29,21 @@ import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SearchCatalogResults
+import com.example.data.api.SimilarArtistItem
 import com.example.data.discovery.HomeDiscoveryBundle
+import com.example.data.discovery.HomeDiscoveryShelf
+import com.example.data.discovery.HomeMoodFilter
+import com.example.data.discovery.OnboardingArtistCatalog
+import com.example.data.discovery.OnboardingRegionFilter
+import com.example.data.discovery.RecommendedArtistItem
 import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.download.PublicMusicExporter
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
+import com.example.data.update.AppUpdateState
+import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.PlaybackUiState
 import com.example.ui.components.formatByteSize
 import com.example.ui.theme.ArtworkSwatchCache
@@ -55,17 +63,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 enum class LibraryFilter {
     ALL,
@@ -90,6 +101,23 @@ sealed interface UiLoadState<out T> {
     data class Success<T>(val data: T) : UiLoadState<T>
     data class Error(val message: String) : UiLoadState<Nothing>
 }
+
+data class HomeFeedPage(
+    val pageIndex: Int,
+    val playlists: List<RecommendedPlaylistItem> = emptyList(),
+    val tracks: List<OnlineTrack> = emptyList(),
+    val similarArtists: List<RecommendedArtistItem> = emptyList()
+) {
+    val isEmpty: Boolean
+        get() = playlists.isEmpty() && tracks.isEmpty() && similarArtists.isEmpty()
+}
+
+data class OnboardingArtistSlot(
+    val slotId: Int,
+    val name: String,
+    val imageUrl: String? = null,
+    val isSelected: Boolean = false
+)
 
 sealed interface LyricsTarget {
     val title: String
@@ -127,6 +155,7 @@ class AfterLifeViewModel(
     private val localSyncService = container.localSyncService
     private val localMediaWatcher = container.localMediaWatcher
     private val playbackPreferences = container.playbackPreferences
+    private val appUpdateChecker = container.appUpdateChecker
     val playbackController = container.playbackController
 
     val downloadDirectoryPath: String
@@ -264,12 +293,14 @@ class AfterLifeViewModel(
     val userTasteProfile: StateFlow<UserTasteProfile> = combine(
         allTracks,
         musicRepository.recentListeningEvents,
-        appSettings.map { it.recentSearches }
-    ) { tracks, events, recentSearches ->
+        appSettings.map { it.recentSearches }.distinctUntilChanged(),
+        appSettings.map { it.selectedOnboardingArtists }.distinctUntilChanged()
+    ) { tracks, events, recentSearches, onboardingArtists ->
         UserTasteProfile.build(
             tracks = tracks,
             events = events,
-            recentSearches = recentSearches
+            recentSearches = recentSearches,
+            onboardingArtists = onboardingArtists
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserTasteProfile())
 
@@ -430,12 +461,59 @@ class AfterLifeViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _selectedHomeMood = MutableStateFlow(HomeMoodFilter.ALL)
+    val selectedHomeMood: StateFlow<HomeMoodFilter> = _selectedHomeMood.asStateFlow()
+
     private val _homeDiscoveryState =
         MutableStateFlow<UiLoadState<HomeDiscoveryBundle>>(UiLoadState.Idle)
     val homeDiscoveryState: StateFlow<UiLoadState<HomeDiscoveryBundle>> =
         _homeDiscoveryState.asStateFlow()
+
+    private val _homeDiscoveryShelves = MutableStateFlow<List<HomeDiscoveryShelf>>(emptyList())
+    val homeDiscoveryShelves: StateFlow<List<HomeDiscoveryShelf>> =
+        _homeDiscoveryShelves.asStateFlow()
+
+    private val _endlessDiscoveryShelves = MutableStateFlow<List<HomeDiscoveryShelf>>(emptyList())
+    val endlessDiscoveryShelves: StateFlow<List<HomeDiscoveryShelf>> =
+        _endlessDiscoveryShelves.asStateFlow()
+
+    private var loadedDiscoveryChapterCount: Int = 0
+
+    private val _isLoadingMoreFeed = MutableStateFlow(false)
+    val isLoadingMoreFeed: StateFlow<Boolean> = _isLoadingMoreFeed.asStateFlow()
+
+    private val _canLoadMoreFeed = MutableStateFlow(true)
+    val canLoadMoreFeed: StateFlow<Boolean> = _canLoadMoreFeed.asStateFlow()
+
     private var homeFeedJob: Job? = null
+    private var loadMoreFeedJob: Job? = null
     private var homeFeedKey: String = ""
+
+    private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val appUpdateState: StateFlow<AppUpdateState> = _appUpdateState.asStateFlow()
+    private var appUpdateCheckJob: Job? = null
+    private var hasAutoCheckedUpdate: Boolean = false
+
+    private val _isOnboardingReady = MutableStateFlow(false)
+    val isOnboardingReady: StateFlow<Boolean> = _isOnboardingReady.asStateFlow()
+
+    private val _isEditingTasteArtists = MutableStateFlow(false)
+    val isEditingTasteArtists: StateFlow<Boolean> = _isEditingTasteArtists.asStateFlow()
+
+    private val _selectedOnboardingRegion = MutableStateFlow(OnboardingRegionFilter.FOR_YOU)
+    val selectedOnboardingRegion: StateFlow<OnboardingRegionFilter> =
+        _selectedOnboardingRegion.asStateFlow()
+
+    private val _onboardingArtistSlots = MutableStateFlow<List<OnboardingArtistSlot>>(emptyList())
+    val onboardingArtistSlots: StateFlow<List<OnboardingArtistSlot>> =
+        _onboardingArtistSlots.asStateFlow()
+    private var nextOnboardingSlotId = 0
+    private var activeOnboardingColumns = 3
+    private var activeOnboardingRows = 4
+    private var detectedOnboardingCountryCode = Locale.getDefault().country.orEmpty()
+    private var configuredOnboardingKey: String? = null
+    private val onboardingMorphJobs = mutableMapOf<Int, Job>()
+    private val pendingOnboardingRowBuffer = mutableListOf<SimilarArtistItem>()
 
     // Maps synthetic negative IDs of directly-streamed online tracks back to their OnlineTrack metadata
     private val streamingTracksById = mutableMapOf<Long, OnlineTrack>()
@@ -454,18 +532,27 @@ class AfterLifeViewModel(
                 }
             }
         }
+        // Wait for first real DataStore + Room emissions so existing users never see an onboarding flash
+        viewModelScope.launch {
+            val initialSettings = playbackPreferences.settingsFlow.first()
+            val initialTracks = musicRepository.allTracks.first()
+            if (initialTracks.isNotEmpty() && !initialSettings.hasCompletedArtistOnboarding) {
+                playbackPreferences.setHasCompletedArtistOnboarding(true)
+            }
+            _isOnboardingReady.value = true
+        }
         viewModelScope.launch {
             combine(
                 allTracks,
-                appSettings.map { it.recommendationApiBaseUrl }
-            ) { tracks, backendUrl -> tracks to backendUrl }
-                .collect { (tracks, backendUrl) ->
-                    val key = "$backendUrl||" + tracks.joinToString("|") {
+                appSettings.map { it.selectedOnboardingArtists }.distinctUntilChanged()
+            ) { tracks, onboardingArtists -> tracks to onboardingArtists }
+                .collect { (tracks, onboardingArtists) ->
+                    val key = onboardingArtists.joinToString(",") + "||" + tracks.joinToString("|") {
                         "${it.id}:${it.playCount}:${it.skipCount}:${it.isFavorite}"
                     }
                     if (key == homeFeedKey) return@collect
                     homeFeedKey = key
-                    loadHomeFeed(tracks)
+                    loadHomeFeed(tracks, onboardingArtists = onboardingArtists)
                 }
         }
         // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
@@ -501,45 +588,557 @@ class AfterLifeViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            appSettings.collect { settings ->
+                if (!hasAutoCheckedUpdate && settings.autoCheckAppUpdates) {
+                    hasAutoCheckedUpdate = true
+                    checkForAppUpdate(silent = true)
+                }
+            }
+        }
     }
 
     fun effectiveRecommendationApiBaseUrl(): String {
-        val fromSettings = appSettings.value.recommendationApiBaseUrl.trim()
-        if (fromSettings.isNotBlank()) return fromSettings
         val fromBuild = BuildConfig.RECOMMENDATIONS_API_URL.trim()
-        return if (fromBuild.equals("UNCONFIGURED", ignoreCase = true)) "" else fromBuild
+        if (fromBuild.isNotBlank() && !fromBuild.equals("UNCONFIGURED", ignoreCase = true)) {
+            return fromBuild
+        }
+        return HARDCODED_RECOMMENDATIONS_API_URL
+    }
+
+    fun effectiveGithubUpdateRepo(): String {
+        return BuildConfig.GITHUB_UPDATE_REPO.trim()
+            .ifBlank { GitHubAppUpdateChecker.DEFAULT_GITHUB_REPO }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        val repo = effectiveGithubUpdateRepo()
+        appUpdateCheckJob?.cancel()
+        appUpdateCheckJob = viewModelScope.launch {
+            _appUpdateState.value = AppUpdateState.Checking
+            val state = appUpdateChecker.checkLatestRelease(repo)
+            _appUpdateState.value = state
+            if (!silent) {
+                when (state) {
+                    is AppUpdateState.UpdateAvailable ->
+                        showSnackbar("Update available: ${state.release.displayVersion}")
+                    is AppUpdateState.UpToDate ->
+                        showSnackbar("You're on the latest build")
+                    is AppUpdateState.Error ->
+                        showSnackbar(state.message)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun setAutoCheckAppUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            playbackPreferences.setAutoCheckAppUpdates(enabled)
+        }
+    }
+
+    /**
+     * Sizes the artist onboarding grid to the device's actual viewport in complete rows
+     * (e.g. 3x4=12 or 3x5=15 on phones, 4x4=16 or 4x5=20 on foldables, 5x4=20+ on tablets)
+     * using a region-weighted + global multi-genre starter pool with zero orphan trailing slots.
+     */
+    fun configureOnboardingGrid(
+        columns: Int,
+        initialRows: Int,
+        countryCode: String = Locale.getDefault().country
+    ) {
+        val safeCols = columns.coerceIn(3, 6)
+        val safeRows = initialRows.coerceIn(3, 5)
+        val normalizedCountry = countryCode.trim().uppercase(Locale.US)
+        val regionFilter = _selectedOnboardingRegion.value
+        val targetMinSlots = safeCols * safeRows
+        val gridKey = "$safeCols:$safeRows:$normalizedCountry:${regionFilter.name}"
+
+        activeOnboardingColumns = safeCols
+        activeOnboardingRows = safeRows
+        detectedOnboardingCountryCode = normalizedCountry
+
+        val current = _onboardingArtistSlots.value
+        if (configuredOnboardingKey == gridKey &&
+            current.size >= targetMinSlots &&
+            current.size % safeCols == 0
+        ) {
+            return
+        }
+        configuredOnboardingKey = gridKey
+
+        val savedArtists = appSettings.value.selectedOnboardingArtists
+        val savedLower = savedArtists.map { it.trim().lowercase() }.toSet()
+
+        _onboardingArtistSlots.update { existing ->
+            val working = if (existing.isEmpty()) {
+                val seeded = mutableListOf<OnboardingArtistSlot>()
+                val usedLower = mutableSetOf<String>()
+                // Keep any previously saved taste artists pre-selected first
+                savedArtists.forEach { name ->
+                    val norm = name.trim().lowercase()
+                    if (norm.isNotBlank() && usedLower.add(norm)) {
+                        seeded += OnboardingArtistSlot(
+                            slotId = nextOnboardingSlotId++,
+                            name = name.trim(),
+                            imageUrl = _artistAvatarUrls.value[name.trim()],
+                            isSelected = true
+                        )
+                    }
+                }
+                val desiredTotal = maxOf(
+                    targetMinSlots,
+                    ((seeded.size + safeCols - 1) / safeCols) * safeCols
+                )
+                val needed = (desiredTotal - seeded.size).coerceAtLeast(0)
+                if (needed > 0) {
+                    val starters = OnboardingArtistCatalog.buildStarterArtists(
+                        countryCode = normalizedCountry,
+                        regionFilter = regionFilter,
+                        targetCount = needed,
+                        excludeLowercase = usedLower
+                    )
+                    starters.forEach { artistName ->
+                        seeded += OnboardingArtistSlot(
+                            slotId = nextOnboardingSlotId++,
+                            name = artistName,
+                            imageUrl = _artistAvatarUrls.value[artistName],
+                            isSelected = false
+                        )
+                    }
+                }
+                seeded
+            } else {
+                // Preserve existing slots & selection state, syncing saved picks and aligning to full rows
+                val synced = existing.map { slot ->
+                    if (slot.name.trim().lowercase() in savedLower) {
+                        slot.copy(isSelected = true)
+                    } else {
+                        slot
+                    }
+                }.toMutableList()
+                val usedLower = synced.map { it.name.trim().lowercase() }.toMutableSet()
+                savedArtists.forEach { name ->
+                    val norm = name.trim().lowercase()
+                    if (norm.isNotBlank() && usedLower.add(norm)) {
+                        synced += OnboardingArtistSlot(
+                            slotId = nextOnboardingSlotId++,
+                            name = name.trim(),
+                            imageUrl = _artistAvatarUrls.value[name.trim()],
+                            isSelected = true
+                        )
+                    }
+                }
+                val alignedCount = maxOf(
+                    targetMinSlots,
+                    ((synced.size + safeCols - 1) / safeCols) * safeCols
+                )
+                val extraNeeded = (alignedCount - synced.size).coerceAtLeast(0)
+                if (extraNeeded > 0) {
+                    val extras = OnboardingArtistCatalog.buildStarterArtists(
+                        countryCode = normalizedCountry,
+                        regionFilter = regionFilter,
+                        targetCount = extraNeeded,
+                        excludeLowercase = usedLower
+                    )
+                    extras.forEach { artistName ->
+                        synced += OnboardingArtistSlot(
+                            slotId = nextOnboardingSlotId++,
+                            name = artistName,
+                            imageUrl = _artistAvatarUrls.value[artistName],
+                            isSelected = false
+                        )
+                    }
+                }
+                synced
+            }
+            working
+        }
+    }
+
+    /**
+     * Switches the regional artist pool in-place: preserves all currently selected artists and
+     * smoothly morphs unselected slots into artists from the chosen region/scene while keeping
+     * exact complete rows.
+     */
+    fun selectOnboardingRegion(region: OnboardingRegionFilter) {
+        if (_selectedOnboardingRegion.value == region) return
+        _selectedOnboardingRegion.value = region
+        pendingOnboardingRowBuffer.clear()
+        onboardingMorphJobs.values.forEach { it.cancel() }
+        onboardingMorphJobs.clear()
+
+        val safeCols = activeOnboardingColumns.coerceIn(3, 6)
+        val minSlots = safeCols * activeOnboardingRows.coerceIn(3, 5)
+        configuredOnboardingKey = "$safeCols:$activeOnboardingRows:$detectedOnboardingCountryCode:${region.name}"
+
+        _onboardingArtistSlots.update { live ->
+            val selectedLower = live.filter { it.isSelected }
+                .map { it.name.trim().lowercase() }
+                .toMutableSet()
+            val targetTotal = maxOf(minSlots, ((live.size + safeCols - 1) / safeCols) * safeCols)
+            val unselectedCount = (targetTotal - live.count { it.isSelected }).coerceAtLeast(0)
+            val freshPool = ArrayDeque(
+                OnboardingArtistCatalog.buildStarterArtists(
+                    countryCode = detectedOnboardingCountryCode,
+                    regionFilter = region,
+                    targetCount = unselectedCount,
+                    excludeLowercase = selectedLower
+                )
+            )
+            val updated = live.map { slot ->
+                if (slot.isSelected) {
+                    slot
+                } else {
+                    val replacement = freshPool.removeFirstOrNull()
+                    if (replacement != null) {
+                        slot.copy(
+                            name = replacement,
+                            imageUrl = _artistAvatarUrls.value[replacement],
+                            isSelected = false
+                        )
+                    } else {
+                        slot
+                    }
+                }
+            }.toMutableList()
+            while (updated.size < targetTotal && freshPool.isNotEmpty()) {
+                val nextName = freshPool.removeFirst()
+                updated += OnboardingArtistSlot(
+                    slotId = nextOnboardingSlotId++,
+                    name = nextName,
+                    imageUrl = _artistAvatarUrls.value[nextName],
+                    isSelected = false
+                )
+            }
+            updated
+        }
+    }
+
+    /**
+     * Dedicated full-screen artist picker interaction:
+     * - Immediately selects/deselects & auto-persists so Home feed pre-warms in the background.
+     * - Fetches related artists and slowly morphs up to 3 unselected 2D grid neighbors
+     *   (left, right, directly above, directly below) one-by-one.
+     * - Buffers overflow related artists and appends strictly in COMPLETE ROWS (+columns)
+     *   so the grid never displays orphan gaps at the bottom.
+     */
+    fun toggleOnboardingArtist(slotId: Int, columns: Int = activeOnboardingColumns) {
+        val safeCols = columns.coerceIn(3, 6)
+        activeOnboardingColumns = safeCols
+
+        val snapshot = _onboardingArtistSlots.value
+        val tappedIdx = snapshot.indexOfFirst { it.slotId == slotId }
+        if (tappedIdx < 0) return
+
+        val tappedSlot = snapshot[tappedIdx]
+        val nowSelected = !tappedSlot.isSelected
+        val updatedSlots = snapshot.toMutableList().apply {
+            this[tappedIdx] = tappedSlot.copy(isSelected = nowSelected)
+        }
+        _onboardingArtistSlots.value = updatedSlots
+
+        val selectedNames = updatedSlots.filter { it.isSelected }.map { it.name }
+        viewModelScope.launch {
+            playbackPreferences.setSelectedOnboardingArtists(selectedNames)
+        }
+
+        if (!nowSelected) return
+
+        onboardingMorphJobs[slotId]?.cancel()
+        onboardingMorphJobs[slotId] = viewModelScope.launch {
+            val related = runCatching {
+                apiRepository.fetchRelatedArtistsForOnboarding(tappedSlot.name)
+            }.getOrDefault(emptyList())
+            if (related.isEmpty()) return@launch
+
+            val freshAvatars = related.mapNotNull { item ->
+                item.artworkUrl?.takeIf { it.isNotBlank() }?.let { item.name to it }
+            }
+            if (freshAvatars.isNotEmpty()) {
+                _artistAvatarUrls.update { it + freshAvatars.toMap() }
+            }
+
+            // Compute true 2D visual neighbors around tappedIdx for the active column grid
+            val tappedRow = tappedIdx / safeCols
+            val tappedCol = tappedIdx % safeCols
+            val neighborIndices = buildList {
+                if (tappedCol > 0) add(tappedIdx - 1) // left
+                if (tappedCol + 1 < safeCols) add(tappedIdx + 1) // right
+                if (tappedRow > 0) add(tappedIdx - safeCols) // above
+                add(tappedIdx + safeCols) // below
+                if (tappedCol >= 2) add(tappedIdx - 2) // 2 left same row
+                if (tappedCol + 2 < safeCols) add(tappedIdx + 2) // 2 right same row
+                if (tappedRow > 0 && tappedCol > 0) add(tappedIdx - safeCols - 1)
+                if (tappedRow > 0 && tappedCol + 1 < safeCols) add(tappedIdx - safeCols + 1)
+                if (tappedCol > 0) add(tappedIdx + safeCols - 1)
+                if (tappedCol + 1 < safeCols) add(tappedIdx + safeCols + 1)
+            }
+
+            val candidateQueue = ArrayDeque(related)
+            var morphedCount = 0
+
+            for (targetIndex in neighborIndices) {
+                if (morphedCount >= 3) break
+                val currentList = _onboardingArtistSlots.value
+                if (targetIndex !in currentList.indices) continue
+                val targetSlot = currentList[targetIndex]
+                if (targetSlot.isSelected) continue
+
+                val existingLower = currentList.map { it.name.trim().lowercase() }.toSet()
+                var nextRelated: SimilarArtistItem? = null
+                while (candidateQueue.isNotEmpty()) {
+                    val cand = candidateQueue.removeFirst()
+                    val norm = cand.name.trim().lowercase()
+                    if (norm.isNotBlank() && norm !in existingLower) {
+                        nextRelated = cand
+                        break
+                    }
+                }
+                val replacement = nextRelated ?: break
+
+                delay(if (morphedCount == 0) 280L else 360L)
+
+                _onboardingArtistSlots.update { live ->
+                    if (targetIndex !in live.indices || live[targetIndex].isSelected) {
+                        live
+                    } else {
+                        val liveNames = live.map { it.name.trim().lowercase() }.toSet()
+                        if (replacement.name.trim().lowercase() in liveNames) {
+                            live
+                        } else {
+                            live.toMutableList().apply {
+                                this[targetIndex] = live[targetIndex].copy(
+                                    name = replacement.name,
+                                    imageUrl = replacement.artworkUrl ?: _artistAvatarUrls.value[replacement.name],
+                                    isSelected = false
+                                )
+                            }
+                        }
+                    }
+                }
+                morphedCount++
+            }
+
+            // Buffer remaining related artists and append STRICTLY in full rows (+safeCols)
+            val maxSlots = (safeCols * 10).coerceAtMost(48)
+            val liveLower = _onboardingArtistSlots.value.map { it.name.trim().lowercase() }.toMutableSet()
+            val bufferedLower = pendingOnboardingRowBuffer.map { it.name.trim().lowercase() }.toMutableSet()
+            while (candidateQueue.isNotEmpty()) {
+                val cand = candidateQueue.removeFirst()
+                val norm = cand.name.trim().lowercase()
+                if (norm.isNotBlank() && norm !in liveLower && bufferedLower.add(norm)) {
+                    pendingOnboardingRowBuffer += cand
+                }
+            }
+
+            // Flush at most 1 complete row per tap so growth feels smooth and balanced
+            val validBuffered = pendingOnboardingRowBuffer.filter {
+                it.name.trim().lowercase() !in liveLower
+            }
+            if (validBuffered.size >= safeCols &&
+                _onboardingArtistSlots.value.size + safeCols <= maxSlots
+            ) {
+                val fullRowBatch = validBuffered.take(safeCols)
+                val consumedLower = fullRowBatch.map { it.name.trim().lowercase() }.toSet()
+                pendingOnboardingRowBuffer.removeAll { it.name.trim().lowercase() in consumedLower }
+
+                delay(240L)
+                _onboardingArtistSlots.update { live ->
+                    if (live.size + safeCols > maxSlots) {
+                        live
+                    } else {
+                        val currentLower = live.map { it.name.trim().lowercase() }.toSet()
+                        val uniqueRow = fullRowBatch.filter { it.name.trim().lowercase() !in currentLower }
+                        if (uniqueRow.size == safeCols) {
+                            live + uniqueRow.map { item ->
+                                OnboardingArtistSlot(
+                                    slotId = nextOnboardingSlotId++,
+                                    name = item.name,
+                                    imageUrl = item.artworkUrl ?: _artistAvatarUrls.value[item.name],
+                                    isSelected = false
+                                )
+                            }
+                        } else {
+                            live
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun completeArtistOnboarding() {
+        val selectedNames = _onboardingArtistSlots.value
+            .filter { it.isSelected }
+            .map { it.name }
+        _isEditingTasteArtists.value = false
+        viewModelScope.launch {
+            if (selectedNames.isNotEmpty()) {
+                playbackPreferences.setSelectedOnboardingArtists(selectedNames)
+            }
+            playbackPreferences.setHasCompletedArtistOnboarding(true)
+            loadHomeFeed(
+                tracks = allTracks.value,
+                onboardingArtists = selectedNames.ifEmpty { appSettings.value.selectedOnboardingArtists },
+                forceLoading = false
+            )
+        }
+    }
+
+    fun reopenArtistOnboarding() {
+        val savedLower = appSettings.value.selectedOnboardingArtists
+            .map { it.trim().lowercase() }
+            .toSet()
+        _onboardingArtistSlots.update { live ->
+            live.map { slot ->
+                slot.copy(isSelected = slot.name.trim().lowercase() in savedLower)
+            }
+        }
+        _isEditingTasteArtists.value = true
+    }
+
+    fun closeArtistOnboardingEditor() {
+        _isEditingTasteArtists.value = false
+    }
+
+    fun selectHomeMood(mood: HomeMoodFilter) {
+        if (_selectedHomeMood.value == mood) return
+        _selectedHomeMood.value = mood
+        refreshHomeFeed()
     }
 
     fun refreshHomeFeed() {
         homeFeedJob?.cancel()
+        loadMoreFeedJob?.cancel()
+        _homeDiscoveryShelves.value = emptyList()
+        _endlessDiscoveryShelves.value = emptyList()
+        loadedDiscoveryChapterCount = 0
+        _isLoadingMoreFeed.value = false
+        _canLoadMoreFeed.value = true
         homeFeedJob = viewModelScope.launch {
-            loadHomeFeed(allTracks.value, forceLoading = true)
+            loadHomeFeed(
+                tracks = allTracks.value,
+                onboardingArtists = appSettings.value.selectedOnboardingArtists,
+                forceLoading = true
+            )
         }
     }
 
     private suspend fun loadHomeFeed(
         tracks: List<TrackEntity>,
+        onboardingArtists: List<String> = appSettings.value.selectedOnboardingArtists,
         forceLoading: Boolean = false
     ) {
         val backendUrl = effectiveRecommendationApiBaseUrl()
-        if (tracks.isEmpty() && backendUrl.isBlank()) {
-            _homeDiscoveryState.value = UiLoadState.Success(HomeDiscoveryBundle())
-            return
+        val effectiveTaste = if (onboardingArtists.isNotEmpty() && userTasteProfile.value.topArtists.isEmpty()) {
+            UserTasteProfile.build(
+                tracks = tracks,
+                events = emptyList(),
+                recentSearches = appSettings.value.recentSearches,
+                onboardingArtists = onboardingArtists
+            )
+        } else {
+            userTasteProfile.value
         }
+        val activeMood = _selectedHomeMood.value
+        val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
         if (forceLoading || _homeDiscoveryState.value !is UiLoadState.Success) {
             _homeDiscoveryState.value = UiLoadState.Loading
         }
         val result = runCatching {
-            recommendationRepository.fetchHomeDiscoveryBundle(
+            recommendationRepository.fetchRichHomeFeed(
                 tracks = tracks,
-                tasteProfile = userTasteProfile.value,
-                backendBaseUrl = backendUrl
+                tasteProfile = effectiveTaste,
+                backendBaseUrl = backendUrl,
+                moodFilter = activeMood,
+                countryCode = deviceCountry
             )
         }
         _homeDiscoveryState.value = result.fold(
-            onSuccess = { UiLoadState.Success(it) },
+            onSuccess = { rich ->
+                _homeDiscoveryShelves.value = rich.shelves
+                _endlessDiscoveryShelves.value = emptyList()
+                loadedDiscoveryChapterCount = 0
+                _canLoadMoreFeed.value = true
+                UiLoadState.Success(rich.legacyBundle)
+            },
             onFailure = { UiLoadState.Error(it.message ?: "Could not refresh your feed") }
         )
+    }
+
+    fun loadNextHomeFeedPage() {
+        if (_isLoadingMoreFeed.value || !_canLoadMoreFeed.value) return
+        if (_homeDiscoveryState.value !is UiLoadState.Success) return
+        if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
+            _canLoadMoreFeed.value = false
+            return
+        }
+
+        val tracks = allTracks.value
+        val activeMood = _selectedHomeMood.value
+        val deviceCountry = OnboardingArtistCatalog.resolveDeviceCountryCode(appContext)
+        val seenTrackKeys = mutableSetOf<String>()
+        val seenAlbumIds = mutableSetOf<String>()
+        val seenPlaylistIds = mutableSetOf<String>()
+        val seenArtistNames = mutableSetOf<String>()
+
+        fun collectShelfExclusions(shelf: HomeDiscoveryShelf) {
+            when (shelf) {
+                is HomeDiscoveryShelf.HeroSpotlight -> {
+                    shelf.track?.let {
+                        seenTrackKeys += "${it.title.trim().lowercase()}|${it.artists.trim().lowercase()}"
+                    }
+                    shelf.album?.let { seenAlbumIds += it.id }
+                }
+                is HomeDiscoveryShelf.QuickPicks -> shelf.tracks.forEach {
+                    seenTrackKeys += "${it.title.trim().lowercase()}|${it.artists.trim().lowercase()}"
+                }
+                is HomeDiscoveryShelf.AlbumRail -> shelf.albums.forEach { seenAlbumIds += it.id }
+                is HomeDiscoveryShelf.CuratedPlaylists -> shelf.playlists.forEach { seenPlaylistIds += it.id }
+                is HomeDiscoveryShelf.ArtistRail -> shelf.artists.forEach {
+                    seenArtistNames += it.name.trim().lowercase()
+                }
+                is HomeDiscoveryShelf.TrackDeck -> shelf.tracks.forEach {
+                    seenTrackKeys += "${it.title.trim().lowercase()}|${it.artists.trim().lowercase()}"
+                }
+            }
+        }
+
+        _homeDiscoveryShelves.value.forEach(::collectShelfExclusions)
+        _endlessDiscoveryShelves.value.forEach(::collectShelfExclusions)
+
+        val nextChapterIndex = loadedDiscoveryChapterCount + 1
+        loadMoreFeedJob?.cancel()
+        loadMoreFeedJob = viewModelScope.launch {
+            _isLoadingMoreFeed.value = true
+            val result = runCatching {
+                recommendationRepository.fetchDiscoveryChapter(
+                    pageIndex = nextChapterIndex,
+                    tracks = tracks,
+                    tasteProfile = userTasteProfile.value,
+                    moodFilter = activeMood,
+                    countryCode = deviceCountry,
+                    excludeTrackKeys = seenTrackKeys,
+                    excludeAlbumIds = seenAlbumIds,
+                    excludePlaylistIds = seenPlaylistIds,
+                    excludeArtistNames = seenArtistNames
+                )
+            }
+            result.onSuccess { newShelves ->
+                loadedDiscoveryChapterCount = nextChapterIndex
+                if (newShelves.isNotEmpty()) {
+                    _endlessDiscoveryShelves.update { it + newShelves }
+                }
+                if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
+                    _canLoadMoreFeed.value = false
+                }
+            }.onFailure {
+                // Keep canLoadMoreFeed true so a later scroll retry can recover when back online
+            }
+            _isLoadingMoreFeed.value = false
+        }
     }
 
     fun smartShufflePlaylist(playlistId: Long, tracks: List<TrackEntity>) {
@@ -1932,6 +2531,9 @@ class AfterLifeViewModel(
     companion object {
         private const val TAG = "AfterLifeVM"
         private const val YTM_PLAYLIST_URL_PREFIX = "ytm_playlist:"
+        private const val MAX_ENDLESS_FEED_PAGES = 12
+        // Hardcoded recommendations backend URL fallback when BuildConfig.RECOMMENDATIONS_API_URL is unset
+        private const val HARDCODED_RECOMMENDATIONS_API_URL = ""
 
         fun factory(
             container: AppContainer,

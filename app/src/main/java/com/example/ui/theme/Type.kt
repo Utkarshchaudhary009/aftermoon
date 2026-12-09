@@ -44,13 +44,22 @@ val MonoNumericStyle = TextStyle(
     fontFeatureSettings = "tnum"
 )
 
+val MonoEyebrowStyle = TextStyle(
+    fontFamily = JetBrainsMonoFont,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 10.5.sp,
+    lineHeight = 14.sp,
+    letterSpacing = 1.4.sp,
+    fontFeatureSettings = "tnum"
+)
+
 val AfterLifeTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = OutfitFont,
         fontWeight = FontWeight.ExtraBold,
-        fontSize = 34.sp,
+        fontSize = 36.sp,
         lineHeight = 40.sp,
-        letterSpacing = (-0.7).sp
+        letterSpacing = (-1.0).sp
     ),
     headlineLarge = TextStyle(
         fontFamily = OutfitFont,

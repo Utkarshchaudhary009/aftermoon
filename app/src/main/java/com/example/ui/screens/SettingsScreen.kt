@@ -27,9 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
@@ -45,7 +47,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
@@ -58,7 +59,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
@@ -95,10 +96,12 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.TrackEntity
+import com.example.data.update.AppUpdateState
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.CloudStatsSkeleton
 import com.example.ui.components.TrackListSkeleton
+import com.example.ui.components.formatApkSize
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
@@ -167,25 +170,26 @@ fun SettingsScreen(
     crossfadeSeconds: Int,
     autoDownloadMode: AutoDownloadMode,
     downloadDirectoryPath: String,
-    recommendationApiBaseUrl: String,
     filterLocalRecordings: Boolean,
     minTrackDurationSeconds: Int,
     imageCacheSizeLabel: String,
     memorySnapshot: AppMemorySnapshot,
     tasteProfile: UserTasteProfile,
+    autoCheckAppUpdates: Boolean,
+    appUpdateState: AppUpdateState,
     onBack: () -> Unit,
     onSyncNow: () -> Unit,
     onRestoreCloudTrack: (CloudSavedTrack) -> Unit,
     onRestoreAllCloudTracks: (List<CloudSavedTrack>) -> Unit,
     onSignOut: () -> Unit,
     onOpenArtist: (String) -> Unit,
+    onEditTasteArtists: () -> Unit,
     onResetTasteHistory: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onGaplessPlaybackChange: (Boolean) -> Unit,
     onCrossfadeSecondsChange: (Int) -> Unit,
     onAutoDownloadModeChange: (AutoDownloadMode) -> Unit,
-    onRecommendationApiBaseUrlChange: (String) -> Unit,
     onFilterLocalRecordingsChange: (Boolean) -> Unit,
     onMinTrackDurationChange: (Int) -> Unit,
     onCleanupRecordings: () -> Unit,
@@ -194,7 +198,10 @@ fun SettingsScreen(
     onTrimMemoryCaches: () -> Unit,
     onScanDeviceAudio: () -> Unit,
     onImportFiles: () -> Unit,
-    onImportFolder: () -> Unit
+    onImportFolder: () -> Unit,
+    onAutoCheckAppUpdatesChange: (Boolean) -> Unit,
+    onCheckForAppUpdate: () -> Unit,
+    onOpenUpdateDownloadUrl: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
 
@@ -206,7 +213,6 @@ fun SettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var showCloudLibrary by remember { mutableStateOf(false) }
     var showAdvancedLibraryTools by remember { mutableStateOf(false) }
-    var recoUrlDraft by remember(recommendationApiBaseUrl) { mutableStateOf(recommendationApiBaseUrl) }
 
     val profile = (profileState as? UiLoadState.Success)?.data
     val cloudPlaylists = (cloudPlaylistsState as? UiLoadState.Success)?.data.orEmpty()
@@ -736,6 +742,19 @@ fun SettingsScreen(
                                 }
                             }
 
+                            FilledTonalButton(
+                                onClick = onEditTasteArtists,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("settings_edit_taste_artists_btn")
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit Taste Artists", style = MaterialTheme.typography.labelLarge)
+                            }
+
                             if (tasteProfile.hasMeaningfulData) {
                                 FilledTonalButton(
                                     onClick = onResetTasteHistory,
@@ -1200,77 +1219,6 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-
-                            // Optional ytmusic-api Recommendations Backend URL
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Public,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Recommendation Server URL",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Connect your Vercel ytmusic-api service for playlists, Up Next radio, trending charts & similar artists",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = recoUrlDraft,
-                                    onValueChange = { recoUrlDraft = it },
-                                    placeholder = { Text("https://your-reco-api.vercel.app") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("settings_reco_url_input")
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
-                                ) {
-                                    if (recommendationApiBaseUrl.isNotBlank() || recoUrlDraft.isNotBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                recoUrlDraft = ""
-                                                onRecommendationApiBaseUrlChange("")
-                                            },
-                                            modifier = Modifier.testTag("settings_reco_url_clear_btn")
-                                        ) {
-                                            Text("Clear")
-                                        }
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    FilledTonalButton(
-                                        onClick = { onRecommendationApiBaseUrlChange(recoUrlDraft) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.testTag("settings_reco_url_save_btn")
-                                    ) {
-                                        Text("Save")
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1522,7 +1470,200 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. Live Memory Usage Card
+                // 5. App Updates (GitHub Releases)
+                item(key = "app_updates") {
+                    SettingsSectionHeader(stringResource(R.string.settings_app_updates))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_app_updates_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val currentBuildSummary = remember {
+                                buildString {
+                                    append("v${BuildConfig.VERSION_NAME}")
+                                    if (BuildConfig.BUILD_RUN_NUMBER > 0) {
+                                        append(" • Build #${BuildConfig.BUILD_RUN_NUMBER}")
+                                    }
+                                    if (BuildConfig.BUILD_COMMIT_SHA.isNotBlank()) {
+                                        append(" (${BuildConfig.BUILD_COMMIT_SHA.take(7)})")
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "GitHub Release Builds",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Installed: $currentBuildSummary",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = onCheckForAppUpdate,
+                                enabled = appUpdateState !is AppUpdateState.Checking,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("settings_check_updates_btn")
+                            ) {
+                                if (appUpdateState is AppUpdateState.Checking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_check_updates),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Auto-check on launch",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Notify when a newer GitHub Actions APK is published",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(
+                                    checked = autoCheckAppUpdates,
+                                    onCheckedChange = onAutoCheckAppUpdatesChange,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                        checkedTrackColor = MaterialTheme.colorScheme.primary
+                                    ),
+                                    modifier = Modifier.testTag("settings_auto_update_switch")
+                                )
+                            }
+
+                            when (appUpdateState) {
+                                is AppUpdateState.UpdateAvailable -> {
+                                    val rel = appUpdateState.release
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Update ready: ${rel.displayVersion}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            val meta = buildString {
+                                                if (rel.apkSizeBytes > 0L) append(formatApkSize(rel.apkSizeBytes))
+                                                if (rel.publishedAt.isNotBlank()) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append(rel.publishedAt.take(10))
+                                                }
+                                            }
+                                            if (meta.isNotBlank()) {
+                                                Text(
+                                                    text = meta,
+                                                    style = MonoNumericStyle,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (rel.releaseNotes.isNotBlank()) {
+                                                Text(
+                                                    text = rel.releaseNotes,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Button(
+                                                onClick = { onOpenUpdateDownloadUrl(rel.apkDownloadUrl) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(44.dp)
+                                                    .testTag("settings_download_update_btn")
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(17.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = stringResource(R.string.settings_download_update),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                is AppUpdateState.UpToDate -> {
+                                    Text(
+                                        text = "Up to date${appUpdateState.checkedRelease?.displayVersion?.let { " ($it)" } ?: ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                is AppUpdateState.Error -> {
+                                    Text(
+                                        text = appUpdateState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+
+                // 6. Live Memory Usage Card
                 item(key = "memory_usage") {
                     SettingsSectionHeader("Memory Usage")
                     Surface(

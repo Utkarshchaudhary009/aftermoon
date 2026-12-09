@@ -94,4 +94,12 @@
     <string name="lyrics_badge_synced">Synced • Tap line to seek</string>
     <string name="lyrics_badge_plain">Plain Lyrics</string>
     <string name="cd_lyrics">Toggle Lyrics</string>
+
+    <!-- Notifications & App Updates -->
+    <string name="notifications_title">Notifications</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="nav_library">Library</string>
+    <string name="settings_app_updates">App Updates</string>
+    <string name="settings_check_updates">Check for Updates</string>
+    <string name="settings_download_update">Download Latest APK</string>
 </resources>

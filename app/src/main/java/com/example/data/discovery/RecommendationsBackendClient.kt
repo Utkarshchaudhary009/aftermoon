@@ -62,7 +62,10 @@ class RecommendationsBackendClient(baseOkHttpClient: OkHttpClient) {
         tasteProfile: UserTasteProfile,
         ownedTracks: List<TrackEntity>,
         countryCode: String = Locale.getDefault().country.ifBlank { "US" },
-        limit: Int = 12
+        limit: Int = 12,
+        excludeVideoIds: Set<String> = emptySet(),
+        excludePlaylistIds: Set<String> = emptySet(),
+        excludeArtistNames: Set<String> = emptySet()
     ): Result<HomeDiscoveryBundle> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanedBase = normalizeBaseUrl(baseUrl)
@@ -71,9 +74,11 @@ class RecommendationsBackendClient(baseOkHttpClient: OkHttpClient) {
             val payload = JSONObject().apply {
                 put("countryCode", countryCode.uppercase(Locale.US).take(2).ifBlank { "US" })
                 put("limit", limit)
+                put("timeSlot", tasteProfile.currentTimeSlot.label)
+                put("refreshSeed", (System.currentTimeMillis() xor kotlin.random.Random.nextLong()).toInt())
 
                 val preferredArray = JSONArray()
-                tasteProfile.topArtists.take(12).forEach { affinity ->
+                tasteProfile.topArtists.take(15).forEach { affinity ->
                     preferredArray.put(
                         JSONObject().apply {
                             put("name", affinity.name)
@@ -83,8 +88,12 @@ class RecommendationsBackendClient(baseOkHttpClient: OkHttpClient) {
                 }
                 put("preferredArtists", preferredArray)
 
+                val genresArray = JSONArray()
+                tasteProfile.topGenres.take(5).forEach { genresArray.put(it) }
+                put("topGenres", genresArray)
+
                 val seedTracksArray = JSONArray()
-                tasteProfile.topSeedTrackPairs.take(4).forEach { (title, artist) ->
+                tasteProfile.topSeedTrackPairs.take(6).forEach { (title, artist) ->
                     seedTracksArray.put(
                         JSONObject().apply {
                             put("title", title)
@@ -103,12 +112,28 @@ class RecommendationsBackendClient(baseOkHttpClient: OkHttpClient) {
                 put("skippedTrackKeys", skippedTracksArray)
 
                 val ownedKeysArray = JSONArray()
-                ownedTracks.take(120).forEach { track ->
+                ownedTracks.take(160).forEach { track ->
                     ownedKeysArray.put(
                         "${track.title.trim().lowercase(Locale.US)}|${track.artist.trim().lowercase(Locale.US)}"
                     )
                 }
                 put("ownedTrackKeys", ownedKeysArray)
+
+                if (excludeVideoIds.isNotEmpty()) {
+                    val arr = JSONArray()
+                    excludeVideoIds.take(150).forEach { arr.put(it) }
+                    put("excludeVideoIds", arr)
+                }
+                if (excludePlaylistIds.isNotEmpty()) {
+                    val arr = JSONArray()
+                    excludePlaylistIds.take(60).forEach { arr.put(it) }
+                    put("excludePlaylistIds", arr)
+                }
+                if (excludeArtistNames.isNotEmpty()) {
+                    val arr = JSONArray()
+                    excludeArtistNames.take(60).forEach { arr.put(it) }
+                    put("excludeArtistNames", arr)
+                }
             }
 
             val request = Request.Builder()

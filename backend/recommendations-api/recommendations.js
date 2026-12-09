@@ -1,11 +1,16 @@
 /**
  * Unified recommendation engine powered by `ytmusic-api`.
  *
+ * Uses stratified Top-15 artist sampling (1 anchor shuffled from Top 5 + 2 explorers
+ * shuffled from the wider Top-15 pool) combined with multi-artist crossover queries,
+ * novelty-aware playlist scoring, skip suppression, and lead-artist diversity caps
+ * so users are never trapped in only their Top 3 artists.
+ *
  * Returns four discovery sections in a single response:
- *  1. suggestedTracks       (Up Next radio seeded from user's recent hits & top artists)
+ *  1. suggestedTracks       (Up Next radio seeded from recent hits + stratified Top-15 artists)
  *  2. trendingTracks        (Regional trending / chart tracks via getHomeSections)
- *  3. recommendedPlaylists  (Curated & multi-artist playlists ranked by preferred-artist overlap)
- *  4. similarArtists        (Multi-seed similar artist discovery with explanation)
+ *  3. recommendedPlaylists  (Curated & multi-artist playlists scored across all Top-15 artists)
+ *  4. similarArtists        (Multi-seed similar artist discovery across anchor + explorer seeds)
  */
 
 const ARTIST_SPLIT_REGEX = /\s*(?:,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|×|\bx\b)\s*/i;
@@ -23,7 +28,6 @@ class TtlCache {
       this.store.delete(key);
       return undefined;
     }
-    // Refresh insertion order for lightweight LRU behavior
     this.store.delete(key);
     this.store.set(key, entry);
     return entry.value;
@@ -46,9 +50,10 @@ class TtlCache {
 
 export const defaultCaches = {
   homeSections: new TtlCache(40),
-  playlistVideos: new TtlCache(250),
-  artistProfiles: new TtlCache(250),
-  songSearches: new TtlCache(250)
+  playlistVideos: new TtlCache(300),
+  artistProfiles: new TtlCache(300),
+  songSearches: new TtlCache(300),
+  playlistSearches: new TtlCache(250)
 };
 
 const TTL_CHARTS_MS = 20 * 60 * 1000;
@@ -93,6 +98,77 @@ export function splitArtistTokens(raw) {
   return tokens;
 }
 
+export function createSeededRng(seed) {
+  if (typeof seed !== "number" || !Number.isFinite(seed)) {
+    return () => Math.random();
+  }
+  // Mulberry32 deterministic PRNG for reproducible tests & session-rotated refreshes
+  let state = (Math.floor(seed) >>> 0) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function shuffleArray(items, rng = Math.random) {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Stratified Top-15 artist sampler:
+ *  - Takes up to the Top 15 preferred artists.
+ *  - Picks 1 shuffled anchor from the Top 5 (high-confidence taste anchor).
+ *  - Shuffles the broader Top-15 pool (prioritizing ranks 6–15 first, then remaining Top 5
+ *    if the user has a small library) and picks 2 distinct exploration artists.
+ *
+ * Returns `{ anchor, explorers, combined, anchorKeySet }`.
+ */
+export function sampleStratifiedTop15Artists(preferredArtists, rng = Math.random) {
+  const top15 = preferredArtists.slice(0, 15);
+  if (top15.length === 0) {
+    return { anchor: null, explorers: [], combined: [], anchorKeySet: new Set() };
+  }
+
+  const top5 = top15.slice(0, Math.min(5, top15.length));
+  const anchorKeySet = new Set(top5.map((a) => normalizeText(a.name)));
+  const shuffledTop5 = shuffleArray(top5, rng);
+  const anchor = shuffledTop5[0];
+  const anchorKey = normalizeText(anchor.name);
+
+  // Prefer artists ranked 6–15 for the 2 exploration slots so users break out of Top-5 tunnel vision
+  const midTier = top15.slice(5).filter((a) => normalizeText(a.name) !== anchorKey);
+  const remainingTop5 = shuffledTop5.slice(1);
+
+  const explorerPool = [
+    ...shuffleArray(midTier, rng),
+    ...remainingTop5
+  ];
+
+  const explorers = [];
+  const pickedKeys = new Set([anchorKey]);
+  for (const candidate of explorerPool) {
+    if (explorers.length >= 2) break;
+    const key = normalizeText(candidate.name);
+    if (!key || pickedKeys.has(key)) continue;
+    pickedKeys.add(key);
+    explorers.push(candidate);
+  }
+
+  return {
+    anchor,
+    explorers,
+    combined: [anchor, ...explorers],
+    anchorKeySet
+  };
+}
+
 export function bestThumbnailUrl(thumbnails) {
   if (!Array.isArray(thumbnails) || thumbnails.length === 0) return null;
   let best = thumbnails[0];
@@ -116,7 +192,12 @@ function extractArtistString(item) {
       .filter((n) => typeof n === "string" && n.trim().length > 0);
     if (names.length > 0) return names.join(", ");
   }
-  if (item.artists && typeof item.artists === "object" && typeof item.artists.name === "string" && item.artists.name.trim()) {
+  if (
+    item.artists &&
+    typeof item.artists === "object" &&
+    typeof item.artists.name === "string" &&
+    item.artists.name.trim()
+  ) {
     return item.artists.name.trim();
   }
   if (typeof item.artist === "string" && item.artist.trim()) return item.artist.trim();
@@ -133,7 +214,6 @@ function parseDurationMs(item) {
     return Math.round(item.durationMs);
   }
   if (typeof item.duration === "number" && Number.isFinite(item.duration) && item.duration > 0) {
-    // ytmusic-api returns duration in seconds for SongDetailed / UpNextsDetails
     return Math.round(item.duration * 1000);
   }
   if (typeof item.duration === "string" && item.duration.includes(":")) {
@@ -189,8 +269,9 @@ async function mapWithConcurrency(items, concurrency, fn) {
     }
   }
 
-  const workers = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, () =>
-    worker()
+  const workers = Array.from(
+    { length: Math.min(concurrency, Math.max(1, items.length)) },
+    () => worker()
   );
   await Promise.all(workers);
   return results;
@@ -209,31 +290,43 @@ async function cachedCall(cache, key, ttlMs, loader) {
 async function fetchSuggestedTracks(ytmusic, ctx, caches) {
   const {
     seedTracks,
+    sampledArtists,
     preferredArtists,
     ownedKeySet,
     skippedTrackKeySet,
     skippedArtistSet,
+    excludeVideoIdSet,
+    rng,
     limit
   } = ctx;
 
+  // Blend 1–2 shuffled recent/favorite seed tracks + stratified Top-15 artist seeds
+  // so Up Next radio rotates instead of repeating the same 3 tracks every session.
   const searchQueries = [];
-  for (const st of seedTracks.slice(0, 3)) {
+  const shuffledSeeds = seedTracks.length > 2
+    ? [seedTracks[0], ...shuffleArray(seedTracks.slice(1), rng)]
+    : seedTracks;
+
+  for (const st of shuffledSeeds.slice(0, 2)) {
     const q = `${st.title} ${st.artist}`.trim();
     if (q) searchQueries.push({ query: q, reason: st.artist || st.title });
   }
-  if (searchQueries.length < 3) {
-    for (const a of preferredArtists) {
-      if (searchQueries.length >= 3) break;
-      const name = a.name.trim();
-      if (name && !searchQueries.some((s) => s.query.toLowerCase().includes(name.toLowerCase()))) {
-        searchQueries.push({ query: name, reason: name });
-      }
+
+  const artistPool = sampledArtists.combined.length > 0
+    ? sampledArtists.combined
+    : preferredArtists;
+
+  for (const a of artistPool) {
+    if (searchQueries.length >= 4) break;
+    const name = a.name.trim();
+    if (name && !searchQueries.some((s) => s.query.toLowerCase().includes(name.toLowerCase()))) {
+      searchQueries.push({ query: name, reason: name });
     }
   }
 
   if (searchQueries.length === 0) return [];
 
-  const candidateBatches = await mapWithConcurrency(searchQueries, 3, async (seed) => {
+  const candidateBatches = await mapWithConcurrency(searchQueries, 4, async (seed) => {
     const songs = await cachedCall(
       caches.songSearches,
       `songs:${seed.query.toLowerCase()}`,
@@ -259,18 +352,21 @@ async function fetchSuggestedTracks(ytmusic, ctx, caches) {
     };
   });
 
+  // Interleave round-robin across batches so every seed contributes early
   const picks = [];
   const seenVideoIds = new Set();
   const seenKeys = new Set();
   const perArtistCount = new Map();
 
-  for (const batch of candidateBatches) {
-    if (!batch?.items) continue;
-    for (const raw of batch.items) {
+  const maxLen = candidateBatches.reduce((max, b) => Math.max(max, b?.items?.length ?? 0), 0);
+  for (let i = 0; i < maxLen && picks.length < limit; i++) {
+    for (const batch of candidateBatches) {
       if (picks.length >= limit) break;
+      const raw = batch?.items?.[i];
+      if (!raw) continue;
       const dto = normalizeTrackDto(raw, "up_next");
       if (!dto) continue;
-      if (seenVideoIds.has(dto.videoId)) continue;
+      if (seenVideoIds.has(dto.videoId) || excludeVideoIdSet.has(dto.videoId)) continue;
 
       const tKey = trackKey(dto.title, dto.artists);
       if (seenKeys.has(tKey) || ownedKeySet.has(tKey) || skippedTrackKeySet.has(tKey)) continue;
@@ -346,50 +442,120 @@ async function fetchTrendingTracks(ytmusic, ctx, caches) {
   return results;
 }
 
+/**
+ * Upgraded "Playlists for your taste" engine:
+ *  - Uses stratified Top-15 sampling: 1 anchor from Top 5 + 2 shuffled explorers from Top 15.
+ *  - Issues crossover pair queries (`anchor + explorerA`, `explorerA + explorerB`) plus
+ *    mood/genre-aware queries so playlists genuinely blend deeper favorites with top picks.
+ *  - Scores every inspected playlist across ALL Top 15 artists with:
+ *      • Multi-artist overlap + anchor-to-explorer crossover bonus
+ *      • Novelty ratio (rewards fresh unowned songs, penalizes >85% already-owned lists)
+ *      • Single-artist dominance penalty (deprioritizes "Only Artist X Essentials" playlists)
+ *      • Skip-artist & skipped-track penalties
+ *      • Lead-artist diversity cap (max 2 playlists led by the same artist)
+ */
 async function fetchRecommendedPlaylists(ytmusic, ctx, caches) {
-  const { preferredArtists, limit } = ctx;
+  const {
+    preferredArtists,
+    sampledArtists,
+    topGenres,
+    timeSlot,
+    ownedKeySet,
+    skippedArtistSet,
+    skippedTrackKeySet,
+    excludePlaylistIdSet,
+    limit
+  } = ctx;
   if (preferredArtists.length === 0) return [];
 
   const preferredMap = new Map();
-  for (const a of preferredArtists) {
+  preferredArtists.slice(0, 15).forEach((a, idx) => {
     const key = normalizeText(a.name);
     if (key) {
-      preferredMap.set(key, { name: a.name.trim(), score: Number(a.score) || 1 });
+      preferredMap.set(key, {
+        name: a.name.trim(),
+        score: Number(a.score) || 1,
+        rank: idx + 1,
+        isAnchorTier: idx < 5
+      });
     }
-  }
-
-  const seedArtists = preferredArtists.slice(0, 3);
-  const searchBatches = await mapWithConcurrency(seedArtists, 3, async (artist) => {
-    if (typeof ytmusic.searchPlaylists !== "function") return [];
-    const list = await ytmusic.searchPlaylists(`${artist.name} mix`);
-    return Array.isArray(list) ? list : [];
   });
 
+  const { anchor, explorers } = sampledArtists;
+  const explorerA = explorers[0] ?? null;
+  const explorerB = explorers[1] ?? null;
+  const moodToken = normalizeText(timeSlot).includes("night")
+    ? "late night"
+    : normalizeText(timeSlot).includes("morning")
+    ? "morning"
+    : "";
+  const topGenre = topGenres[0] ?? "";
+
+  const playlistQueries = [];
+  if (anchor && explorerA) {
+    playlistQueries.push(`${anchor.name} ${explorerA.name} playlist`);
+  }
+  if (explorerA && explorerB) {
+    playlistQueries.push(`${explorerA.name} ${explorerB.name} mix`);
+  }
+  if (anchor) {
+    playlistQueries.push(
+      moodToken ? `${anchor.name} ${moodToken} mix` : `${anchor.name} radio mix`
+    );
+  }
+  if (explorerB) {
+    playlistQueries.push(
+      topGenre ? `${explorerB.name} ${topGenre} playlist` : `${explorerB.name} vibes mix`
+    );
+  } else if (explorerA) {
+    playlistQueries.push(
+      topGenre ? `${explorerA.name} ${topGenre} playlist` : `${explorerA.name} vibes mix`
+    );
+  }
+
+  const dedupedQueries = Array.from(new Set(playlistQueries.map((q) => q.trim()).filter(Boolean)));
+  if (dedupedQueries.length === 0) return [];
+
+  const searchBatches = await mapWithConcurrency(dedupedQueries, 4, async (query) => {
+    if (typeof ytmusic.searchPlaylists !== "function") return [];
+    const list = await cachedCall(
+      caches.playlistSearches,
+      `plsearch:${query.toLowerCase()}`,
+      TTL_SEARCH_MS,
+      () => ytmusic.searchPlaylists(query)
+    );
+    return Array.isArray(list) ? list.slice(0, 5) : [];
+  });
+
+  // Interleave candidates across queries so explorer queries aren't crowded out by anchor queries
   const candidateMap = new Map();
-  for (const batch of searchBatches) {
-    if (!Array.isArray(batch)) continue;
-    for (const pl of batch) {
+  const maxBatchLen = searchBatches.reduce((m, b) => Math.max(m, Array.isArray(b) ? b.length : 0), 0);
+  for (let i = 0; i < maxBatchLen && candidateMap.size < 12; i++) {
+    for (const batch of searchBatches) {
+      if (!Array.isArray(batch) || candidateMap.size >= 12) continue;
+      const pl = batch[i];
+      if (!pl) continue;
       const playlistId = String(pl?.playlistId ?? pl?.id ?? "").trim();
       const title = String(pl?.name ?? pl?.title ?? "").trim();
-      if (!playlistId || !title) continue;
-      if (!candidateMap.has(playlistId)) {
-        candidateMap.set(playlistId, {
-          playlistId,
-          title,
-          author:
-            typeof pl.artist === "string"
-              ? pl.artist
-              : String(pl.artist?.name ?? pl.author ?? "YouTube Music").trim(),
-          coverUrl: bestThumbnailUrl(pl.thumbnails) ?? pl.coverUrl ?? null
-        });
+      if (!playlistId || !title || candidateMap.has(playlistId) || excludePlaylistIdSet.has(playlistId)) {
+        continue;
       }
+      candidateMap.set(playlistId, {
+        playlistId,
+        title,
+        author:
+          typeof pl.artist === "string"
+            ? pl.artist
+            : String(pl.artist?.name ?? pl.author ?? "YouTube Music").trim(),
+        coverUrl: bestThumbnailUrl(pl.thumbnails) ?? pl.coverUrl ?? null
+      });
     }
   }
 
-  const candidates = Array.from(candidateMap.values()).slice(0, 8);
+  const candidates = Array.from(candidateMap.values());
   if (candidates.length === 0) return [];
 
-  const inspected = await mapWithConcurrency(candidates, 3, async (candidate) => {
+  const inspected = await mapWithConcurrency(candidates, 4, async (candidate) => {
     const videos = await cachedCall(
       caches.playlistVideos,
       `pl:${candidate.playlistId}`,
@@ -404,15 +570,36 @@ async function fetchRecommendedPlaylists(ytmusic, ctx, caches) {
       : [];
 
     const matchedArtistsMap = new Map();
+    const artistFrequency = new Map();
     let affinitySum = 0;
+    let hasAnchorMatch = false;
+    let hasExplorerMatch = false;
+    let ownedTracksInPlaylist = 0;
+    let skippedHits = 0;
 
     for (const track of tracks) {
-      for (const token of splitArtistTokens(track.artists)) {
+      const tKey = trackKey(track.title, track.artists);
+      if (ownedKeySet.has(tKey)) ownedTracksInPlaylist++;
+      if (skippedTrackKeySet.has(tKey)) skippedHits++;
+
+      const tokens = splitArtistTokens(track.artists);
+      const primaryKey = normalizeText(tokens[0] ?? track.artists);
+      if (primaryKey) {
+        artistFrequency.set(primaryKey, (artistFrequency.get(primaryKey) ?? 0) + 1);
+      }
+
+      for (const token of tokens) {
         const key = normalizeText(token);
+        if (skippedArtistSet.has(key)) {
+          skippedHits++;
+        }
         const pref = preferredMap.get(key);
         if (pref && !matchedArtistsMap.has(key)) {
-          matchedArtistsMap.set(key, pref.name);
-          affinitySum += pref.score;
+          matchedArtistsMap.set(key, pref);
+          // Log-dampened affinity so #1 artist can't completely bury #6–#15 matches
+          affinitySum += Math.log2(2 + Math.max(0, pref.score));
+          if (pref.isAnchorTier) hasAnchorMatch = true;
+          else hasExplorerMatch = true;
         }
       }
     }
@@ -422,22 +609,52 @@ async function fetchRecommendedPlaylists(ytmusic, ctx, caches) {
       const titleNorm = normalizeText(candidate.title);
       for (const [key, pref] of preferredMap.entries()) {
         if (titleNorm.includes(key)) {
-          matchedArtistsMap.set(key, pref.name);
-          affinitySum += pref.score * 0.5;
+          matchedArtistsMap.set(key, pref);
+          affinitySum += Math.log2(2 + Math.max(0, pref.score)) * 0.5;
+          if (pref.isAnchorTier) hasAnchorMatch = true;
+          else hasExplorerMatch = true;
         }
       }
     }
 
-    const matchedArtists = Array.from(matchedArtistsMap.values());
+    const matchedEntries = Array.from(matchedArtistsMap.values());
+    const matchedArtists = matchedEntries.map((m) => m.name);
     const overlapCount = matchedArtists.length;
+    const distinctArtistsInPlaylist = artistFrequency.size;
+    const maxSingleArtistShare =
+      tracks.length > 0
+        ? Math.max(...artistFrequency.values(), 0) / tracks.length
+        : 0;
+    const newTracksCount = Math.max(0, tracks.length - ownedTracksInPlaylist);
+    const noveltyRatio = tracks.length > 0 ? newTracksCount / tracks.length : 0.5;
+
+    // Composite quality score balancing taste overlap, crossover breadth, novelty & curation quality
+    let compositeScore = 0;
+    compositeScore += overlapCount * 20;
+    compositeScore += affinitySum * 2.5;
+    if (hasAnchorMatch && hasExplorerMatch) compositeScore += 16; // Bridges Top 5 with Top 6–15!
+    if (hasExplorerMatch && !hasAnchorMatch) compositeScore += 8; // Fresh deep-cut playlist
+    if (distinctArtistsInPlaylist >= 4) compositeScore += 10;
+    if (tracks.length >= 2 && maxSingleArtistShare >= 0.78) compositeScore -= 16; // Avoid single-artist dumps
+    if (tracks.length >= 8 && tracks.length <= 80) compositeScore += 6;
+    compositeScore += noveltyRatio * 12;
+    if (tracks.length >= 4 && noveltyRatio < 0.15) compositeScore -= 14;
+    compositeScore -= skippedHits * 8;
+
+    const leadArtistKey = matchedArtists.length > 0 ? normalizeText(matchedArtists[0]) : "discovery";
+    const freshSuffix =
+      newTracksCount >= 3 && tracks.length >= 4 ? ` • ${newTracksCount} new` : "";
+
     const matchReason =
       overlapCount >= 3
-        ? `Includes ${matchedArtists[0]}, ${matchedArtists[1]} +${overlapCount - 2} more`
+        ? `Blends ${matchedArtists[0]}, ${matchedArtists[1]} +${overlapCount - 2}${freshSuffix}`
         : overlapCount === 2
-        ? `Includes ${matchedArtists[0]} & ${matchedArtists[1]}`
+        ? `Blends ${matchedArtists[0]} & ${matchedArtists[1]}${freshSuffix}`
         : overlapCount === 1
-        ? `Curated for ${matchedArtists[0]}`
-        : "Curated discovery mix";
+        ? hasExplorerMatch
+          ? `Deep cut • ${matchedArtists[0]}${freshSuffix}`
+          : `Around ${matchedArtists[0]}${freshSuffix}`
+        : `Curated discovery${freshSuffix}`;
 
     return {
       playlistId: candidate.playlistId,
@@ -447,33 +664,47 @@ async function fetchRecommendedPlaylists(ytmusic, ctx, caches) {
       trackCount: tracks.length,
       matchedArtists,
       overlapCount,
-      affinitySum,
+      compositeScore,
+      leadArtistKey,
       matchReason
     };
   });
 
   const valid = inspected.filter(Boolean);
   valid.sort((a, b) => {
+    if (b.compositeScore !== a.compositeScore) return b.compositeScore - a.compositeScore;
     if (b.overlapCount !== a.overlapCount) return b.overlapCount - a.overlapCount;
-    if (b.affinitySum !== a.affinitySum) return b.affinitySum - a.affinitySum;
     return b.trackCount - a.trackCount;
   });
 
-  const multiArtist = valid.filter((p) => p.overlapCount >= 2);
-  const ordered =
-    multiArtist.length >= 2
-      ? [...multiArtist, ...valid.filter((p) => p.overlapCount < 2)]
-      : valid;
+  // Enforce lead-artist diversity (max 2 playlists per primary matched artist)
+  const diverse = [];
+  const leadCounts = new Map();
+  const deferred = [];
 
-  return ordered.slice(0, limit).map(({ affinitySum, overlapCount, ...pub }) => pub);
+  for (const item of valid) {
+    const count = leadCounts.get(item.leadArtistKey) ?? 0;
+    if (count < 2) {
+      leadCounts.set(item.leadArtistKey, count + 1);
+      diverse.push(item);
+    } else {
+      deferred.push(item);
+    }
+  }
+
+  return [...diverse, ...deferred]
+    .slice(0, limit)
+    .map(({ compositeScore, overlapCount, leadArtistKey, ...pub }) => pub);
 }
 
 async function fetchSimilarArtists(ytmusic, ctx, caches) {
-  const { preferredArtists, skippedArtistSet, limit } = ctx;
+  const { preferredArtists, sampledArtists, skippedArtistSet, excludeArtistSet, limit } = ctx;
   if (preferredArtists.length === 0) return [];
 
-  const topOwnedSet = new Set(preferredArtists.slice(0, 8).map((a) => normalizeText(a.name)));
-  const seeds = preferredArtists.slice(0, 3);
+  const topOwnedSet = new Set(preferredArtists.slice(0, 10).map((a) => normalizeText(a.name)));
+  const seeds = sampledArtists.combined.length > 0
+    ? sampledArtists.combined
+    : preferredArtists.slice(0, 3);
 
   const seedProfiles = await mapWithConcurrency(seeds, 3, async (seed) => {
     if (typeof ytmusic.searchArtists !== "function" || typeof ytmusic.getArtist !== "function") {
@@ -503,7 +734,7 @@ async function fetchSimilarArtists(ytmusic, ctx, caches) {
     for (const sim of similarList) {
       const name = String(sim?.name ?? "").trim();
       const key = normalizeText(name);
-      if (!key || topOwnedSet.has(key) || skippedArtistSet.has(key)) continue;
+      if (!key || topOwnedSet.has(key) || skippedArtistSet.has(key) || excludeArtistSet.has(key)) continue;
 
       const existing = aggregated.get(key) ?? {
         artistId: String(sim?.artistId ?? key),
@@ -537,11 +768,12 @@ async function fetchSimilarArtists(ytmusic, ctx, caches) {
 }
 
 export async function buildHomeRecommendations(ytmusic, payload = {}, caches = defaultCaches) {
-  const countryCode = String(payload.countryCode ?? "US")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "")
-    .slice(0, 2) || "US";
+  const countryCode =
+    String(payload.countryCode ?? "US")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "")
+      .slice(0, 2) || "US";
 
   const preferredArtists = Array.isArray(payload.preferredArtists)
     ? payload.preferredArtists
@@ -551,7 +783,7 @@ export async function buildHomeRecommendations(ytmusic, payload = {}, caches = d
             : { name: String(a?.name ?? "").trim(), score: Number(a?.score) || 1 }
         )
         .filter((a) => a.name.length >= 2)
-        .slice(0, 12)
+        .slice(0, 15)
     : [];
 
   const seedTracks = Array.isArray(payload.seedTracks)
@@ -561,8 +793,14 @@ export async function buildHomeRecommendations(ytmusic, payload = {}, caches = d
           artist: String(t?.artist ?? "").trim()
         }))
         .filter((t) => t.title.length > 0)
-        .slice(0, 4)
+        .slice(0, 6)
     : [];
+
+  const topGenres = Array.isArray(payload.topGenres)
+    ? payload.topGenres.map((g) => String(g ?? "").trim()).filter((g) => g.length >= 2).slice(0, 5)
+    : [];
+
+  const timeSlot = String(payload.timeSlot ?? "").trim();
 
   const skippedArtistSet = new Set(
     (Array.isArray(payload.skippedArtists) ? payload.skippedArtists : [])
@@ -592,13 +830,45 @@ export async function buildHomeRecommendations(ytmusic, payload = {}, caches = d
     (a) => !skippedArtistSet.has(normalizeText(a.name))
   );
 
+  const refreshSeed =
+    typeof payload.refreshSeed === "number" && Number.isFinite(payload.refreshSeed)
+      ? payload.refreshSeed
+      : undefined;
+  const rng = createSeededRng(refreshSeed);
+  const sampledArtists = sampleStratifiedTop15Artists(filteredPreferred, rng);
+
+  const excludeVideoIdSet = new Set(
+    (Array.isArray(payload.excludeVideoIds) ? payload.excludeVideoIds : [])
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean)
+  );
+
+  const excludePlaylistIdSet = new Set(
+    (Array.isArray(payload.excludePlaylistIds) ? payload.excludePlaylistIds : [])
+      .map((id) => String(id ?? "").trim())
+      .filter(Boolean)
+  );
+
+  const excludeArtistSet = new Set(
+    (Array.isArray(payload.excludeArtistNames) ? payload.excludeArtistNames : [])
+      .map((a) => normalizeText(a))
+      .filter(Boolean)
+  );
+
   const ctx = {
     countryCode,
     preferredArtists: filteredPreferred,
+    sampledArtists,
     seedTracks,
+    topGenres,
+    timeSlot,
     skippedArtistSet,
     skippedTrackKeySet,
     ownedKeySet,
+    excludeVideoIdSet,
+    excludePlaylistIdSet,
+    excludeArtistSet,
+    rng,
     limit: Math.min(Math.max(Number(payload.limit) || 12, 4), 24)
   };
 
@@ -618,7 +888,8 @@ export async function buildHomeRecommendations(ytmusic, payload = {}, caches = d
     meta: {
       countryCode,
       generatedAt: new Date().toISOString(),
-      source: "ytmusic-api"
+      source: "ytmusic-api",
+      sampledSeedArtists: sampledArtists.combined.map((a) => a.name)
     }
   };
 }

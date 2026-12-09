@@ -21,6 +21,7 @@ import com.example.data.lyrics.LyricsRepository
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.example.data.sync.LocalMediaWatcher
 import com.example.data.sync.LocalSyncService
+import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.PlaybackController
 import com.example.ui.theme.ArtworkSwatchCache
 import com.squareup.moshi.Moshi
@@ -86,6 +87,7 @@ class AppContainer(application: Application) {
     )
     val localSyncService: LocalSyncService = LocalSyncService(context)
     val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
+    val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
 }
 
 class AfterLifeApplication : Application(), ImageLoaderFactory {

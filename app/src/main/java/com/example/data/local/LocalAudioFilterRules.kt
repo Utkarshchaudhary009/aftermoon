@@ -152,6 +152,10 @@ object LocalAudioFilterRules {
         "music"
     )
 
+    // Matches any number with more than two digits (3+ consecutive digits), e.g., timestamps,
+    // date stamps, phone numbers, or auto-numbered voice/call recordings.
+    private val MORE_THAN_TWO_DIGITS_REGEX = Regex("""\d{3,}""")
+
     fun extractExtension(displayNameOrPath: String?): String {
         val raw = displayNameOrPath?.trim().orEmpty()
         if (raw.isEmpty()) return ""
@@ -234,6 +238,12 @@ object LocalAudioFilterRules {
         val normArtist = artist?.trim()?.lowercase(Locale.US).orEmpty()
         val normAlbum = album?.trim()?.lowercase(Locale.US).orEmpty()
         if (normArtist in RECORDER_TAG_NAMES || normAlbum in RECORDER_TAG_NAMES) {
+            return true
+        }
+
+        val effectiveTitle = title?.trim()?.takeIf { it.isNotBlank() }
+            ?: displayName?.substringBeforeLast('.')?.trim().orEmpty()
+        if (effectiveTitle.isNotEmpty() && MORE_THAN_TWO_DIGITS_REGEX.containsMatchIn(effectiveTitle)) {
             return true
         }
 

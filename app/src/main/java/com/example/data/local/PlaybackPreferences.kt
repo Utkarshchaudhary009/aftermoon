@@ -68,7 +68,11 @@ data class PlaybackSettings(
     val minTrackDurationSeconds: Int = 30,
     val recentSearches: List<String> = emptyList(),
     val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.ALWAYS,
-    val recommendationApiBaseUrl: String = ""
+    val recommendationApiBaseUrl: String = "",
+    val githubUpdateRepo: String = "",
+    val autoCheckAppUpdates: Boolean = true,
+    val selectedOnboardingArtists: List<String> = emptyList(),
+    val hasCompletedArtistOnboarding: Boolean = false
 )
 
 class PlaybackPreferences(private val context: Context) {
@@ -87,6 +91,10 @@ class PlaybackPreferences(private val context: Context) {
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val AUTO_DOWNLOAD_MODE = intPreferencesKey("auto_download_mode")
         val RECOMMENDATION_API_BASE_URL = stringPreferencesKey("recommendation_api_base_url")
+        val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
+        val AUTO_CHECK_APP_UPDATES = booleanPreferencesKey("auto_check_app_updates")
+        val SELECTED_ONBOARDING_ARTISTS = stringPreferencesKey("selected_onboarding_artists")
+        val HAS_COMPLETED_ARTIST_ONBOARDING = booleanPreferencesKey("has_completed_artist_onboarding")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -95,6 +103,12 @@ class PlaybackPreferences(private val context: Context) {
             emptyList()
         } else {
             rawRecent.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.take(MAX_RECENT_SEARCHES)
+        }
+        val rawOnboarding = prefs[Keys.SELECTED_ONBOARDING_ARTISTS].orEmpty()
+        val parsedOnboarding = if (rawOnboarding.isBlank()) {
+            emptyList()
+        } else {
+            rawOnboarding.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
         }
         PlaybackSettings(
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
@@ -111,7 +125,11 @@ class PlaybackPreferences(private val context: Context) {
             autoDownloadMode = AutoDownloadMode.fromInt(
                 prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.ALWAYS.value
             ),
-            recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim()
+            recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim(),
+            githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO].orEmpty().trim(),
+            autoCheckAppUpdates = prefs[Keys.AUTO_CHECK_APP_UPDATES] ?: true,
+            selectedOnboardingArtists = parsedOnboarding,
+            hasCompletedArtistOnboarding = prefs[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] ?: false
         )
     }
 
@@ -167,6 +185,40 @@ class PlaybackPreferences(private val context: Context) {
                 prefs[Keys.RECOMMENDATION_API_BASE_URL] = cleaned
             }
         }
+    }
+
+    suspend fun setGithubUpdateRepo(repo: String) {
+        val cleaned = repo.trim()
+        context.playbackDataStore.edit { prefs ->
+            if (cleaned.isBlank()) {
+                prefs.remove(Keys.GITHUB_UPDATE_REPO)
+            } else {
+                prefs[Keys.GITHUB_UPDATE_REPO] = cleaned
+            }
+        }
+    }
+
+    suspend fun setAutoCheckAppUpdates(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.AUTO_CHECK_APP_UPDATES] = enabled }
+    }
+
+    suspend fun setSelectedOnboardingArtists(artists: List<String>) {
+        val cleaned = artists
+            .map { it.replace("\n", " ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .take(48)
+        context.playbackDataStore.edit { prefs ->
+            if (cleaned.isEmpty()) {
+                prefs.remove(Keys.SELECTED_ONBOARDING_ARTISTS)
+            } else {
+                prefs[Keys.SELECTED_ONBOARDING_ARTISTS] = cleaned.joinToString("\n")
+            }
+        }
+    }
+
+    suspend fun setHasCompletedArtistOnboarding(completed: Boolean) {
+        context.playbackDataStore.edit { it[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] = completed }
     }
 
     suspend fun addRecentSearch(query: String) {

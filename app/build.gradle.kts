@@ -19,6 +19,14 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val buildCommitSha = (project.findProperty("buildCommitSha") as? String)?.trim().orEmpty()
+    val buildRunNumber = (project.findProperty("buildRunNumber") as? String)?.trim()?.toIntOrNull() ?: 0
+    val githubRepo = (project.findProperty("githubRepo") as? String)?.trim()?.ifBlank { null }
+      ?: "Utkarshchaudhary009/aftermoon"
+    buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
+    buildConfigField("int", "BUILD_RUN_NUMBER", "$buildRunNumber")
+    buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubRepo\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -109,7 +117,7 @@ dependencies {
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
-  implementation(libs.androidx.navigation.compose)
+  // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.palette.ktx)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
@@ -132,7 +140,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.guava)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   // implementation(libs.newpipe.extractor)
   implementation(libs.okhttp)

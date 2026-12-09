@@ -1,0 +1,522 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.discovery.OnboardingArtistCatalog
+import com.example.data.discovery.OnboardingRegionFilter
+import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.ArtworkTier
+import com.example.ui.viewmodel.OnboardingArtistSlot
+import kotlin.math.ceil
+
+/**
+ * Dedicated full-screen, device-adaptive Artist Taste Picker.
+ *
+ * - Dynamically measures available container width & height via BoxWithConstraints to choose
+ *   column count (3..6) and complete initial rows (e.g. 3x4=12, 3x5=15, 4x4=16, 5x4=20+)
+ *   so the viewport launches full with zero partial/orphan rows.
+ * - Tapping any artist selects it immediately, morphs nearby unselected 2D neighbors into
+ *   related artists with a staggered fade+scale transition, and appends complete rows below.
+ * - Anchored by a sticky floating "Done" button over a soft gradient scrim; once tapped,
+ *   transitions cleanly to the pure Home feed with zero picker clutter inside Home.
+ */
+@Composable
+fun ArtistOnboardingScreen(
+    slots: List<OnboardingArtistSlot>,
+    selectedRegion: OnboardingRegionFilter,
+    artistAvatarUrls: Map<String, String>,
+    isEditMode: Boolean,
+    onConfigureGrid: (columns: Int, initialRows: Int, countryCode: String) -> Unit,
+    onSelectRegion: (OnboardingRegionFilter) -> Unit,
+    onToggleArtist: (slotId: Int, columns: Int) -> Unit,
+    onResolveArtistAvatar: (String) -> Unit,
+    onDone: () -> Unit,
+    onSkip: () -> Unit,
+    onScanPhone: () -> Unit,
+    onCancelEdit: () -> Unit
+) {
+    if (isEditMode) {
+        BackHandler(onBack = onCancelEdit)
+    }
+
+    val context = LocalContext.current
+    val selectedCount = remember(slots) { slots.count { it.isSelected } }
+    val countryCode = remember(context) { OnboardingArtistCatalog.resolveDeviceCountryCode(context) }
+    val backgroundColor = MaterialTheme.colorScheme.background
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundColor)
+            .testTag("artist_onboarding_screen")
+    ) {
+        val contentMaxWidth = maxWidth.coerceAtMost(960.dp)
+        val columns = when {
+            maxWidth < 480.dp -> 3
+            maxWidth < 700.dp -> 4
+            maxWidth < 960.dp -> 5
+            else -> 6
+        }
+
+        val horizontalPadding = 16.dp
+        val columnSpacing = if (columns >= 5) 14.dp else 10.dp
+        val gridInnerWidth = (contentMaxWidth - horizontalPadding * 2).coerceAtLeast(240.dp)
+        val cellWidth = (gridInnerWidth - columnSpacing * (columns - 1)) / columns
+        val ringDiameter = (cellWidth - 10.dp).coerceIn(76.dp, 112.dp)
+        val estimatedRowHeight = ringDiameter + 54.dp
+        // Account for status bar + header + region pills + sticky bottom CTA clearance
+        val usableGridHeight = (maxHeight - 252.dp).coerceAtLeast(320.dp)
+        val initialRows = ceil(usableGridHeight / estimatedRowHeight)
+            .toInt()
+            .coerceIn(3, 5)
+
+        LaunchedEffect(columns, initialRows, countryCode) {
+            onConfigureGrid(columns, initialRows, countryCode)
+        }
+
+        val rows = remember(slots, columns) { slots.chunked(columns) }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 960.dp)
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .testTag("artist_onboarding_grid"),
+            contentPadding = PaddingValues(
+                start = horizontalPadding,
+                end = horizontalPadding,
+                top = 12.dp,
+                bottom = 132.dp
+            )
+        ) {
+            item(key = "onboarding_header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp)
+                        .testTag("onboarding_artist_picker_header")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.afterlife_app_icon),
+                                contentDescription = stringResource(R.string.app_name),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                            )
+                            Text(
+                                text = "Pick artists you like",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (!isEditMode) {
+                                TextButton(
+                                    onClick = onScanPhone,
+                                    modifier = Modifier.testTag("onboarding_scan_phone_btn")
+                                ) {
+                                    Text(
+                                        text = "Scan",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onSkip,
+                                    modifier = Modifier.testTag("onboarding_skip_btn")
+                                ) {
+                                    Text(
+                                        text = "Skip",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = onCancelEdit,
+                                    modifier = Modifier.testTag("onboarding_cancel_edit_btn")
+                                ) {
+                                    Text(
+                                        text = "Cancel",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Text(
+                        text = if (selectedCount == 0) {
+                            "Tap a few artists — nearby suggestions adapt as you pick."
+                        } else {
+                            "$selectedCount selected • Keep tapping to refine, then tap Done."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("onboarding_region_chips_row")
+                    ) {
+                        items(OnboardingRegionFilter.entries, key = { it.name }) { region ->
+                            val isSelectedRegion = region == selectedRegion
+                            Surface(
+                                onClick = { onSelectRegion(region) },
+                                shape = CircleShape,
+                                color = if (isSelectedRegion) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = if (isSelectedRegion) {
+                                    null
+                                } else {
+                                    BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                                },
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("onboarding_region_${region.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = region.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelectedRegion) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelectedRegion) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(
+                items = rows.indices.toList(),
+                key = { rowIdx -> "onboarding_row_$rowIdx" }
+            ) { rowIdx ->
+                val rowSlots = rows[rowIdx]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(columnSpacing)
+                ) {
+                    rowSlots.forEach { slot ->
+                        OnboardingArtistTile(
+                            slot = slot,
+                            remoteImageUrl = slot.imageUrl ?: artistAvatarUrls[slot.name],
+                            ringDiameter = ringDiameter,
+                            onResolveAvatar = { onResolveArtistAvatar(slot.name) },
+                            onClick = { onToggleArtist(slot.slotId, columns) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat((columns - rowSlots.size).coerceAtLeast(0)) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // Sticky Floating Bottom CTA over a soft gradient scrim (respects system gesture bar)
+        val canFinish = selectedCount > 0 || isEditMode
+        val buttonContainerColor by animateColorAsState(
+            targetValue = if (canFinish) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            animationSpec = tween(220),
+            label = "onboarding_done_container"
+        )
+        val buttonContentColor by animateColorAsState(
+            targetValue = if (canFinish) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            animationSpec = tween(220),
+            label = "onboarding_done_content"
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            0.38f to backgroundColor.copy(alpha = 0.88f),
+                            0.78f to backgroundColor,
+                            1.0f to backgroundColor
+                        )
+                    )
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Button(
+                onClick = onDone,
+                enabled = canFinish,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = buttonContainerColor,
+                    contentColor = buttonContentColor,
+                    disabledContainerColor = buttonContainerColor,
+                    disabledContentColor = buttonContentColor
+                ),
+                elevation = ButtonDefaults.buttonElevation(
+                    defaultElevation = if (canFinish) 4.dp else 0.dp,
+                    pressedElevation = 1.dp
+                ),
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("onboarding_done_button")
+            ) {
+                if (canFinish) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(
+                    text = when {
+                        selectedCount > 0 -> "Done  •  $selectedCount selected"
+                        isEditMode -> "Done"
+                        else -> "Pick at least 1 artist"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingArtistTile(
+    slot: OnboardingArtistSlot,
+    remoteImageUrl: String?,
+    ringDiameter: Dp,
+    onResolveAvatar: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (slot.isSelected) 1.04f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "onboarding_tile_scale"
+    )
+    val artworkSize = (ringDiameter - 8.dp).coerceAtLeast(64.dp)
+
+    LaunchedEffect(slot.name) {
+        if (remoteImageUrl.isNullOrBlank()) {
+            onResolveAvatar()
+        }
+    }
+
+    AnimatedContent(
+        targetState = slot.name,
+        transitionSpec = {
+            (fadeIn(tween(340)) + scaleIn(initialScale = 0.86f, animationSpec = tween(340))) togetherWith
+                (fadeOut(tween(220)) + scaleOut(targetScale = 0.90f, animationSpec = tween(220)))
+        },
+        label = "onboarding_slot_morph_${slot.slotId}",
+        modifier = modifier
+    ) { displayName ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(18.dp))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(vertical = 4.dp, horizontal = 2.dp)
+                .testTag("onboarding_artist_${slot.slotId}"),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        width = if (slot.isSelected) 2.5.dp else 1.dp,
+                        color = if (slot.isSelected) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier.size(ringDiameter)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AlbumArtwork(
+                            localPath = null,
+                            remoteUrl = remoteImageUrl,
+                            size = artworkSize,
+                            cornerRadius = artworkSize / 2,
+                            tier = ArtworkTier.PORTRAIT
+                        )
+                    }
+                }
+
+                if (slot.isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(24.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(7.dp))
+
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (slot.isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (slot.isSelected) {
+                    MaterialTheme.colorScheme.onBackground
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}

@@ -171,7 +171,7 @@ fun DownloadsModalSheet(
 }
 
 @Composable
-private fun DownloadTaskRow(
+internal fun DownloadTaskRow(
     task: DownloadTaskEntity,
     onCancel: () -> Unit,
     onRetry: () -> Unit,

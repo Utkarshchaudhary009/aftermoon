@@ -536,7 +536,7 @@ fun FullScreenNowPlayingSheet(
                 .padding(horizontal = 24.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Minimal 1-on-1 Symmetric Header: Collapse • Now Playing / Lyrics • Queue
+            // Minimal Top Header: Collapse • Subtle Mode Label • Queue
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -554,12 +554,16 @@ fun FullScreenNowPlayingSheet(
                     )
                 }
 
-                Text(
-                    text = stringResource(if (showLyricsView) R.string.lyrics_title else R.string.now_playing).uppercase(),
-                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = dynamicPalette.onBackgroundMuted
-                )
+                if (showLyricsView) {
+                    Text(
+                        text = stringResource(R.string.lyrics_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = dynamicPalette.onBackgroundMuted
+                    )
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
 
                 IconButton(
                     onClick = { showQueueSheet = true },
@@ -744,13 +748,33 @@ fun FullScreenNowPlayingSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = formatDuration(displayedPositionMs),
                     style = MonoNumericStyle,
                     color = dynamicPalette.onBackgroundMuted
                 )
+
+                val activeStatusMeta = buildString {
+                    if (abs(playbackState.playbackSpeed - 1.0f) > 0.01f) {
+                        append("${playbackState.playbackSpeed}×")
+                    }
+                    if (playbackState.sleepTimerRemainingMs != null) {
+                        if (isNotEmpty()) append(" • ")
+                        val mins = ((playbackState.sleepTimerRemainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                        append("${mins}m")
+                    }
+                }
+                if (activeStatusMeta.isNotEmpty()) {
+                    Text(
+                        text = activeStatusMeta,
+                        style = MonoNumericStyle,
+                        color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.72f)
+                    )
+                }
+
                 Text(
                     text = formatDuration(playbackState.durationMs),
                     style = MonoNumericStyle,
@@ -1120,21 +1144,28 @@ fun FullScreenNowPlayingSheet(
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier.width(30.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AlbumArtwork(
+                                    localPath = item.coverArtPath,
+                                    size = 44.dp,
+                                    cornerRadius = 11.dp
+                                )
                                 if (isActive) {
-                                    AnimatedEqualizerBars(isPlaying = playbackState.isPlaying)
-                                } else {
-                                    Text(
-                                        text = String.format("%02d", index + 1),
-                                        style = MonoNumericStyle,
-                                        color = SlateMuted
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(Color.Black.copy(alpha = 0.52f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AnimatedEqualizerBars(
+                                            isPlaying = playbackState.isPlaying,
+                                            color = Color.White
+                                        )
+                                    }
                                 }
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,

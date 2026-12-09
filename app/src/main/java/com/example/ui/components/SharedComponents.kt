@@ -406,27 +406,8 @@ fun TrackRowItem(
                 .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (trackNumber != null) {
-                Box(
-                    modifier = Modifier.width(24.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%02d", trackNumber),
-                        style = MonoNumericStyle,
-                        fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isCurrentTrack) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-            }
-
-            // Always show crisp album cover art with live equalizer overlay when playing
-            val artSize = if (trackNumber != null) 44.dp else 48.dp
+            // Always show crisp album cover art with live equalizer overlay when playing (zero numbering)
+            val artSize = 48.dp
             Box(contentAlignment = Alignment.Center) {
                 AlbumArtwork(
                     localPath = track.coverArtPath,
