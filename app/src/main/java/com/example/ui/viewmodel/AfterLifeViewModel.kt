@@ -1,5 +1,8 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -8,11 +11,13 @@ import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import com.example.AfterLifeApplication
 import com.example.AppContainer
+import com.example.BuildConfig
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.AppThemeMode
+import com.example.data.local.AutoDownloadMode
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
@@ -24,8 +29,11 @@ import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlinePlaylist
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SearchCatalogResults
+import com.example.data.discovery.HomeDiscoveryBundle
+import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.discovery.UserTasteProfile
+import com.example.data.download.PublicMusicExporter
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
 import com.example.playback.PlaybackUiState
@@ -120,6 +128,9 @@ class AfterLifeViewModel(
     private val localMediaWatcher = container.localMediaWatcher
     private val playbackPreferences = container.playbackPreferences
     val playbackController = container.playbackController
+
+    val downloadDirectoryPath: String
+        get() = downloadManager.downloadDirectoryPath
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.uiState
 
@@ -419,9 +430,10 @@ class AfterLifeViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private val _homeFeedState =
-        MutableStateFlow<UiLoadState<List<OnlineTrack>>>(UiLoadState.Idle)
-    val homeFeedState: StateFlow<UiLoadState<List<OnlineTrack>>> = _homeFeedState.asStateFlow()
+    private val _homeDiscoveryState =
+        MutableStateFlow<UiLoadState<HomeDiscoveryBundle>>(UiLoadState.Idle)
+    val homeDiscoveryState: StateFlow<UiLoadState<HomeDiscoveryBundle>> =
+        _homeDiscoveryState.asStateFlow()
     private var homeFeedJob: Job? = null
     private var homeFeedKey: String = ""
 
@@ -443,14 +455,18 @@ class AfterLifeViewModel(
             }
         }
         viewModelScope.launch {
-            allTracks.collect { tracks ->
-                val key = tracks.joinToString("|") {
-                    "${it.id}:${it.playCount}:${it.skipCount}:${it.isFavorite}"
+            combine(
+                allTracks,
+                appSettings.map { it.recommendationApiBaseUrl }
+            ) { tracks, backendUrl -> tracks to backendUrl }
+                .collect { (tracks, backendUrl) ->
+                    val key = "$backendUrl||" + tracks.joinToString("|") {
+                        "${it.id}:${it.playCount}:${it.skipCount}:${it.isFavorite}"
+                    }
+                    if (key == homeFeedKey) return@collect
+                    homeFeedKey = key
+                    loadHomeFeed(tracks)
                 }
-                if (key == homeFeedKey) return@collect
-                homeFeedKey = key
-                loadHomeFeed(tracks)
-            }
         }
         // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
         // local & streamed songs) AND save streamed songs in full in the background.
@@ -487,6 +503,13 @@ class AfterLifeViewModel(
         }
     }
 
+    fun effectiveRecommendationApiBaseUrl(): String {
+        val fromSettings = appSettings.value.recommendationApiBaseUrl.trim()
+        if (fromSettings.isNotBlank()) return fromSettings
+        val fromBuild = BuildConfig.RECOMMENDATIONS_API_URL.trim()
+        return if (fromBuild.equals("UNCONFIGURED", ignoreCase = true)) "" else fromBuild
+    }
+
     fun refreshHomeFeed() {
         homeFeedJob?.cancel()
         homeFeedJob = viewModelScope.launch {
@@ -498,20 +521,22 @@ class AfterLifeViewModel(
         tracks: List<TrackEntity>,
         forceLoading: Boolean = false
     ) {
-        if (tracks.isEmpty()) {
-            _homeFeedState.value = UiLoadState.Success(emptyList())
+        val backendUrl = effectiveRecommendationApiBaseUrl()
+        if (tracks.isEmpty() && backendUrl.isBlank()) {
+            _homeDiscoveryState.value = UiLoadState.Success(HomeDiscoveryBundle())
             return
         }
-        if (forceLoading || _homeFeedState.value !is UiLoadState.Success) {
-            _homeFeedState.value = UiLoadState.Loading
+        if (forceLoading || _homeDiscoveryState.value !is UiLoadState.Success) {
+            _homeDiscoveryState.value = UiLoadState.Loading
         }
         val result = runCatching {
-            recommendationRepository.recommendTracks(
+            recommendationRepository.fetchHomeDiscoveryBundle(
                 tracks = tracks,
-                tasteProfile = userTasteProfile.value
+                tasteProfile = userTasteProfile.value,
+                backendBaseUrl = backendUrl
             )
         }
-        _homeFeedState.value = result.fold(
+        _homeDiscoveryState.value = result.fold(
             onSuccess = { UiLoadState.Success(it) },
             onFailure = { UiLoadState.Error(it.message ?: "Could not refresh your feed") }
         )
@@ -535,6 +560,8 @@ class AfterLifeViewModel(
     fun resetTasteHistory() {
         viewModelScope.launch {
             musicRepository.clearListeningHistory()
+            homeFeedKey = ""
+            refreshHomeFeed()
             if (!currentUserId.isNullOrBlank()) {
                 localSyncService.scheduleSyncAfterLocalChange()
             }
@@ -606,6 +633,69 @@ class AfterLifeViewModel(
                     showSnackbar("Minimum ${seconds}s • Removed $removed short clip(s) from library")
                 }
             }
+        }
+    }
+
+    fun setAutoDownloadMode(mode: AutoDownloadMode) {
+        viewModelScope.launch {
+            playbackPreferences.setAutoDownloadMode(mode)
+            val description = when (mode) {
+                AutoDownloadMode.ALWAYS -> "Auto-save streamed songs: Always"
+                AutoDownloadMode.WIFI_ONLY -> "Auto-save streamed songs: Wi-Fi Only"
+                AutoDownloadMode.OFF -> "Auto-save streamed songs: Off"
+            }
+            showSnackbar(description)
+        }
+    }
+
+    fun setRecommendationApiBaseUrl(url: String) {
+        viewModelScope.launch {
+            val cleaned = url.trim().trimEnd('/')
+            playbackPreferences.setRecommendationApiBaseUrl(cleaned)
+            homeFeedKey = ""
+            refreshHomeFeed()
+            showSnackbar(
+                if (cleaned.isBlank()) {
+                    "Recommendation server cleared • Using built-in feed"
+                } else {
+                    "Recommendation server saved • Refreshing Home"
+                }
+            )
+        }
+    }
+
+    fun exportTrackToPublicMusic(track: TrackEntity) {
+        viewModelScope.launch {
+            val result = PublicMusicExporter.exportTrack(appContext, track)
+            result.fold(
+                onSuccess = { exportedPath ->
+                    showSnackbar("Exported to $exportedPath")
+                },
+                onFailure = { error ->
+                    showSnackbar(error.message ?: "Could not export song to Music folder")
+                }
+            )
+        }
+    }
+
+    fun exportDownloadTaskToPublicMusic(task: DownloadTaskEntity) {
+        viewModelScope.launch {
+            val existingTrack = musicRepository.findTrackByOutputPath(task.outputFilePath)
+            val targetTrack = existingTrack ?: task.outputFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+                TrackEntity(
+                    id = 0L,
+                    title = task.title,
+                    artist = task.artist,
+                    album = task.album,
+                    releaseYear = task.releaseYear,
+                    audioUri = path
+                )
+            }
+            if (targetTrack == null) {
+                showSnackbar("Downloaded file not found")
+                return@launch
+            }
+            exportTrackToPublicMusic(targetTrack)
         }
     }
 
@@ -907,12 +997,13 @@ class AfterLifeViewModel(
     fun openPlaylist(playlistId: Long?, playRandomTrack: Boolean = true) {
         _selectedSuggestedPlaylistId.value = null
         _selectedPlaylistId.value = playlistId
-        if (playlistId != null && playRandomTrack) {
+        // Never interrupt a song that is already playing — only auto-play when nothing is playing.
+        if (playlistId != null && playRandomTrack && !playbackState.value.isPlaying) {
             viewModelScope.launch {
                 val tracks = runCatching {
                     musicRepository.observePlaylistTracks(playlistId).first()
                 }.getOrDefault(emptyList())
-                if (tracks.isNotEmpty()) {
+                if (tracks.isNotEmpty() && !playbackState.value.isPlaying) {
                     val randomIndex = tracks.indices.random()
                     playbackController.setPlaybackSourceContext("playlist")
                     playbackController.playTracks(tracks, randomIndex, shuffle = false)
@@ -925,7 +1016,8 @@ class AfterLifeViewModel(
     fun openSuggestedMix(mix: SuggestedPlaylist) {
         _selectedPlaylistId.value = null
         _selectedSuggestedPlaylistId.value = mix.id
-        if (mix.tracks.isNotEmpty()) {
+        // Never interrupt a song that is already playing — only auto-play when nothing is playing.
+        if (mix.tracks.isNotEmpty() && !playbackState.value.isPlaying) {
             val randomIndex = mix.tracks.indices.random()
             playbackController.setPlaybackSourceContext("mix")
             playbackController.playTracks(mix.tracks, randomIndex, shuffle = false)
@@ -983,6 +1075,21 @@ class AfterLifeViewModel(
         openAlbum(playlist.toOnlineAlbum())
     }
 
+    fun openRecommendedPlaylist(item: RecommendedPlaylistItem) {
+        openAlbum(
+            OnlineAlbum(
+                id = item.playlistId,
+                title = item.title,
+                artist = item.matchReason.ifBlank { item.author },
+                type = "playlist",
+                year = null,
+                trackCount = item.trackCount,
+                artworkUrl = item.coverUrl,
+                albumUrl = "$YTM_PLAYLIST_URL_PREFIX${item.playlistId}"
+            )
+        )
+    }
+
     fun retrySelectedAlbum() {
         val album = _selectedAlbum.value ?: return
         loadAlbumTracks(album)
@@ -999,13 +1106,22 @@ class AfterLifeViewModel(
         albumTracksJob?.cancel()
         _albumTracksState.value = UiLoadState.Loading
         albumTracksJob = viewModelScope.launch {
-            apiRepository.getAlbumTracks(album)
+            val result = if (album.albumUrl.startsWith(YTM_PLAYLIST_URL_PREFIX)) {
+                val playlistId = album.albumUrl.removePrefix(YTM_PLAYLIST_URL_PREFIX)
+                recommendationRepository.fetchRecommendedPlaylistTracks(
+                    playlistId = playlistId,
+                    backendBaseUrl = effectiveRecommendationApiBaseUrl()
+                )
+            } else {
+                apiRepository.getAlbumTracks(album)
+            }
+            result
                 .onSuccess { tracks ->
                     _albumTracksState.value = UiLoadState.Success(tracks)
                 }
                 .onFailure { error ->
                     _albumTracksState.value = UiLoadState.Error(
-                        error.message ?: "Unable to load album tracks."
+                        error.message ?: "Unable to load tracklist."
                     )
                 }
         }
@@ -1271,6 +1387,70 @@ class AfterLifeViewModel(
         queue: List<OnlineTrack> = listOf(track)
     ) {
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        val needsResolution = effectiveQueue.any {
+            it.trackUrl.isBlank() || it.trackUrl.startsWith("ytm:")
+        }
+
+        if (!needsResolution) {
+            playResolvedOnlineQueue(track, effectiveQueue)
+            return
+        }
+
+        // Resolve ytmusic-api tracks lazily against the Afterlife audio catalog so streaming,
+        // lyrics, and auto-download all work seamlessly.
+        viewModelScope.launch {
+            val localLibrary = allTracks.value
+            val clickedLocal = findMatchingLocalTrack(track, localLibrary)
+            if (clickedLocal != null) {
+                playbackController.setPlaybackSourceContext("stream")
+                playbackController.playTracks(listOf(clickedLocal), 0, shuffle = false)
+                recordTrackPlay()
+                return@launch
+            }
+
+            val resolvedClicked = resolveOnlineTrackForPlayback(track)
+            if (resolvedClicked == null) {
+                showSnackbar("Could not find a playable stream for \"${track.title}\"")
+                return@launch
+            }
+
+            // Resolve up to 4 neighboring queue tracks in parallel so Up-Next transitions work smoothly
+            val targetIdx = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            val resolvedQueue = coroutineScope {
+                effectiveQueue.mapIndexed { idx, item ->
+                    async {
+                        when {
+                            item.id == track.id -> resolvedClicked
+                            findMatchingLocalTrack(item, localLibrary) != null -> item
+                            item.trackUrl.isNotBlank() && !item.trackUrl.startsWith("ytm:") -> item
+                            idx in (targetIdx + 1)..(targetIdx + 4) -> resolveOnlineTrackForPlayback(item)
+                            else -> null
+                        }
+                    }
+                }.mapNotNull { it.await() }
+            }
+
+            playResolvedOnlineQueue(
+                target = resolvedClicked,
+                effectiveQueue = resolvedQueue.ifEmpty { listOf(resolvedClicked) }
+            )
+        }
+    }
+
+    private suspend fun resolveOnlineTrackForPlayback(item: OnlineTrack): OnlineTrack? {
+        if (item.trackUrl.isNotBlank() && !item.trackUrl.startsWith("ytm:")) return item
+        val match = runCatching {
+            apiRepository.findBestTrackMatch(item.title, item.artists)
+        }.getOrNull() ?: return null
+        return match.copy(
+            coverUrl = match.coverUrl ?: item.coverUrl
+        )
+    }
+
+    private fun playResolvedOnlineQueue(
+        target: OnlineTrack,
+        effectiveQueue: List<OnlineTrack>
+    ) {
         val localLibrary = allTracks.value
         val entities = effectiveQueue.map { item ->
             val existingLocal = findMatchingLocalTrack(item, localLibrary)
@@ -1294,7 +1474,7 @@ class AfterLifeViewModel(
                 )
             }
         }
-        val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val startIndex = effectiveQueue.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
         playbackController.setPlaybackSourceContext("stream")
         playbackController.playTracks(entities, startIndex, shuffle = false)
         recordTrackPlay()
@@ -1318,10 +1498,14 @@ class AfterLifeViewModel(
 
     /**
      * Hands off a streamed song directly to [SongDownloadManager]'s independent SupervisorJob
-     * scope so the full song (with cover art, tags & synced lyrics) finishes downloading and
-     * saving to local storage even if the user immediately switches to another song.
+     * scope according to the user's [AutoDownloadMode] setting (default: ALWAYS).
      */
     private fun scheduleBackgroundFullDownloadForStream(track: TrackEntity) {
+        when (appSettings.value.autoDownloadMode) {
+            AutoDownloadMode.OFF -> return
+            AutoDownloadMode.WIFI_ONLY -> if (!isOnUnmeteredNetwork()) return
+            AutoDownloadMode.ALWAYS -> Unit
+        }
         val online = streamingTracksById[track.id] ?: return
         if (findMatchingLocalTrack(online, allTracks.value) != null) return
 
@@ -1330,6 +1514,14 @@ class AfterLifeViewModel(
             preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
             initialDelayMs = 1_200L
         )
+    }
+
+    private fun isOnUnmeteredNetwork(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     /**
@@ -1739,6 +1931,7 @@ class AfterLifeViewModel(
 
     companion object {
         private const val TAG = "AfterLifeVM"
+        private const val YTM_PLAYLIST_URL_PREFIX = "ytm_playlist:"
 
         fun factory(
             container: AppContainer,

@@ -22,7 +22,10 @@ object DownloadStatus {
 
 @Entity(
     tableName = "tracks",
-    indices = [Index(value = ["audioUri"], unique = true)]
+    indices = [
+        Index(value = ["audioUri"], unique = true),
+        Index(value = ["spotifyTrackId"])
+    ]
 )
 data class TrackEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -115,7 +118,8 @@ data class PlaylistSummary(
     tableName = "listening_events",
     indices = [
         Index(value = ["startedAt"]),
-        Index(value = ["artist"])
+        Index(value = ["artist"]),
+        Index(value = ["sessionKey"], unique = true)
     ]
 )
 data class ListeningEventEntity(
@@ -126,6 +130,7 @@ data class ListeningEventEntity(
     val album: String = "",
     val genre: String = "",
     val spotifyTrackId: String? = null,
+    val sessionKey: String? = null,
     val startedAt: Long = System.currentTimeMillis(),
     val hourOfDay: Int = 12,
     val dayOfWeek: Int = 1,

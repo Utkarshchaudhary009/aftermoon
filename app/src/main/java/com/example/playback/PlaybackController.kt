@@ -16,6 +16,7 @@ import com.example.data.local.PlaybackPreferences
 import com.example.data.local.RepeatModeState
 import com.example.data.local.TrackEntity
 import java.util.Calendar
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,8 +73,10 @@ class PlaybackController(
     private var codecRecoveryAttempts: Int = 0
     private var crossfadeTriggeredIndex: Int = -1
 
-    // Session telemetry for personalized listening history (duration, completions, skips, time-of-day)
+    // Deterministic session telemetry (unique sessionKey prevents duplicate flushes or double play counts)
     private var activeSessionTrack: TrackEntity? = null
+    private var activeSessionKey: String? = null
+    private var activeSessionPlayRecorded: Boolean = false
     private var activeSessionStartedAtMs: Long = 0L
     private var activeSessionAccumulatedMs: Long = 0L
     private var lastPlayingTickAtMs: Long = 0L
@@ -88,6 +91,26 @@ class PlaybackController(
         activeSessionContext = sourceContext.trim().ifBlank { "library" }.take(32)
     }
 
+    private fun startNewSession(track: TrackEntity?, isCurrentlyPlaying: Boolean) {
+        activeSessionTrack = track
+        activeSessionKey = track?.let { "${it.id}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}" }
+        activeSessionPlayRecorded = false
+        activeSessionStartedAtMs = if (track != null) System.currentTimeMillis() else 0L
+        activeSessionAccumulatedMs = 0L
+        lastPlayingTickAtMs = if (track != null && isCurrentlyPlaying) System.currentTimeMillis() else 0L
+        if (track != null && isCurrentlyPlaying) {
+            recordPlayOnceForActiveSession(track)
+        }
+    }
+
+    private fun recordPlayOnceForActiveSession(track: TrackEntity) {
+        if (activeSessionPlayRecorded) return
+        activeSessionPlayRecorded = true
+        if (track.id > 0L) {
+            scope.launch { runCatching { repository.recordPlay(track.id) } }
+        }
+    }
+
     private fun pauseSessionClock() {
         if (lastPlayingTickAtMs > 0L) {
             val delta = (System.currentTimeMillis() - lastPlayingTickAtMs).coerceIn(0L, 3_600_000L)
@@ -96,19 +119,66 @@ class PlaybackController(
         }
     }
 
-    private fun flushActiveListeningSession(wasManualTransition: Boolean, nextTrack: TrackEntity?) {
+    /**
+     * Persists an incremental checkpoint of the active session (e.g. on pause or error) using the
+     * same [activeSessionKey] so process death does not discard listening time, while resuming
+     * updates the exact same row without double-counting.
+     */
+    private fun persistActiveSessionSnapshot(isPlaybackError: Boolean = false) {
+        pauseSessionClock()
+        val prev = activeSessionTrack ?: return
+        val sessionKey = activeSessionKey ?: return
+        val listenedMs = activeSessionAccumulatedMs
+        if (listenedMs < 3_000L) return
+
+        val dur = prev.durationMs.coerceAtLeast(0L)
+        val startedAt = activeSessionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val wasCompleted = !isPlaybackError &&
+            ((dur > 0L && listenedMs >= (dur * 0.60).toLong()) || listenedMs >= 45_000L)
+        val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
+        val event = ListeningEventEntity(
+            trackId = prev.id,
+            title = prev.title,
+            artist = prev.artist,
+            album = prev.album,
+            genre = prev.genre,
+            spotifyTrackId = prev.spotifyTrackId,
+            sessionKey = sessionKey,
+            startedAt = startedAt,
+            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+            listenedMs = listenedMs,
+            trackDurationMs = dur,
+            wasCompleted = wasCompleted,
+            wasSkipped = false,
+            sourceContext = activeSessionContext
+        )
+        scope.launch {
+            runCatching { repository.recordListeningEvent(event) }
+        }
+    }
+
+    private fun flushActiveListeningSession(
+        transitionReason: Int,
+        nextTrack: TrackEntity?
+    ) {
         pauseSessionClock()
         val prev = activeSessionTrack
+        val sessionKey = activeSessionKey
         val listenedMs = activeSessionAccumulatedMs
         val startedAt = activeSessionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         val sourceCtx = activeSessionContext
 
-        if (prev != null && prev.id != nextTrack?.id && listenedMs >= 1_500L) {
+        val isRepeatSameTrack = transitionReason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        val isAutoFinish = transitionReason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || isRepeatSameTrack
+        val isManualTransition = !isAutoFinish
+
+        if (prev != null && sessionKey != null && (prev.id != nextTrack?.id || isRepeatSameTrack) && listenedMs >= 1_500L) {
             val dur = prev.durationMs.coerceAtLeast(0L)
-            val wasCompleted = !wasManualTransition ||
+            val wasCompleted = isAutoFinish ||
                 (dur > 0L && listenedMs >= (dur * 0.60).toLong()) ||
                 listenedMs >= 45_000L
-            val wasSkipped = wasManualTransition && !wasCompleted && listenedMs < 25_000L
+            val wasSkipped = isManualTransition && !wasCompleted && listenedMs < 25_000L
             val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
             val event = ListeningEventEntity(
                 trackId = prev.id,
@@ -117,6 +187,7 @@ class PlaybackController(
                 album = prev.album,
                 genre = prev.genre,
                 spotifyTrackId = prev.spotifyTrackId,
+                sessionKey = sessionKey,
                 startedAt = startedAt,
                 hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
                 dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
@@ -131,16 +202,10 @@ class PlaybackController(
             }
         }
 
-        if (nextTrack != null && nextTrack.id != prev?.id) {
-            activeSessionTrack = nextTrack
-            activeSessionStartedAtMs = System.currentTimeMillis()
-            activeSessionAccumulatedMs = 0L
-            lastPlayingTickAtMs = if (mediaController?.isPlaying == true) System.currentTimeMillis() else 0L
+        if (nextTrack != null && (nextTrack.id != prev?.id || isRepeatSameTrack)) {
+            startNewSession(nextTrack, isCurrentlyPlaying = mediaController?.isPlaying == true)
         } else if (nextTrack == null) {
-            activeSessionTrack = null
-            activeSessionStartedAtMs = 0L
-            activeSessionAccumulatedMs = 0L
-            lastPlayingTickAtMs = 0L
+            startNewSession(null, isCurrentlyPlaying = false)
         }
     }
 
@@ -148,17 +213,18 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
-                if (activeSessionTrack == null) {
-                    activeSessionTrack = _uiState.value.currentTrack
-                    activeSessionStartedAtMs = System.currentTimeMillis()
-                    activeSessionAccumulatedMs = 0L
-                }
-                if (lastPlayingTickAtMs == 0L) {
-                    lastPlayingTickAtMs = System.currentTimeMillis()
+                val current = _uiState.value.currentTrack
+                if (activeSessionTrack == null || (current != null && activeSessionTrack?.id != current.id)) {
+                    startNewSession(current, isCurrentlyPlaying = true)
+                } else {
+                    if (lastPlayingTickAtMs == 0L) {
+                        lastPlayingTickAtMs = System.currentTimeMillis()
+                    }
+                    activeSessionTrack?.let { recordPlayOnceForActiveSession(it) }
                 }
                 startPositionTicker()
             } else {
-                pauseSessionClock()
+                persistActiveSessionSnapshot(isPlaybackError = false)
                 stopPositionTicker()
                 persistCurrentPosition()
             }
@@ -206,10 +272,10 @@ class PlaybackController(
             val nextIdx = controller?.currentMediaItemIndex ?: -1
             val nextTrack = queueTracks.getOrNull(nextIdx)
             flushActiveListeningSession(
-                wasManualTransition = reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                transitionReason = reason,
                 nextTrack = nextTrack
             )
-            syncCurrentTrackFromPlayer(recordPlay = true)
+            syncCurrentTrackFromPlayer()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -253,6 +319,7 @@ class PlaybackController(
                 return
             }
 
+            persistActiveSessionSnapshot(isPlaybackError = true)
             Log.e(TAG, "Playback error: ${error.message}", error)
             val isRemote = _uiState.value.currentTrack?.audioUri?.startsWith("http", ignoreCase = true) == true
             _uiState.update {
@@ -299,7 +366,7 @@ class PlaybackController(
                 )
             }
             if (controller.mediaItemCount > 0) {
-                syncCurrentTrackFromPlayer(recordPlay = false)
+                syncCurrentTrackFromPlayer()
                 if (controller.isPlaying) startPositionTicker()
             }
             controller
@@ -349,9 +416,6 @@ class PlaybackController(
                     errorMessage = null
                 )
             }
-            if (targetTrack.id > 0L) {
-                repository.recordPlay(targetTrack.id)
-            }
         }
     }
 
@@ -397,9 +461,6 @@ class PlaybackController(
                     activeSmartShufflePlaylistId = playlistId,
                     errorMessage = null
                 )
-            }
-            if (firstTrack.id > 0L) {
-                repository.recordPlay(firstTrack.id)
             }
         }
     }
@@ -569,7 +630,7 @@ class PlaybackController(
             if (index in queueTracks.indices && index < controller.mediaItemCount) {
                 controller.seekTo(index, 0L)
                 controller.play()
-                syncCurrentTrackFromPlayer(recordPlay = true)
+                syncCurrentTrackFromPlayer()
             }
         }
     }
@@ -580,7 +641,7 @@ class PlaybackController(
             if (index !in queueTracks.indices || index >= controller.mediaItemCount) return@launch
             queueTracks.removeAt(index)
             controller.removeMediaItem(index)
-            syncCurrentTrackFromPlayer(recordPlay = false)
+            syncCurrentTrackFromPlayer()
             _uiState.update { it.copy(queue = queueTracks.toList()) }
         }
     }
@@ -674,7 +735,7 @@ class PlaybackController(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    private fun syncCurrentTrackFromPlayer(recordPlay: Boolean) {
+    private fun syncCurrentTrackFromPlayer() {
         val controller = mediaController ?: return
         val index = controller.currentMediaItemIndex
         val current = queueTracks.getOrNull(index)
@@ -687,9 +748,6 @@ class PlaybackController(
                 durationMs = duration,
                 positionMs = controller.currentPosition.coerceAtLeast(0L)
             )
-        }
-        if (current != null && recordPlay && current.id > 0L) {
-            scope.launch { repository.recordPlay(current.id) }
         }
     }
 

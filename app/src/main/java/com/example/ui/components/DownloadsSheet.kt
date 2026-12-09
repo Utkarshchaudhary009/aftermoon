@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,9 +17,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,18 +45,21 @@ import com.example.R
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.ui.theme.CharcoalInk
+import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsModalSheet(
     tasks: List<DownloadTaskEntity>,
+    downloadDirectoryPath: String = "",
     onDismiss: () -> Unit,
     onCancel: (Long) -> Unit,
     onRetry: (DownloadTaskEntity) -> Unit,
     onDelete: (Long) -> Unit,
     onClearCompleted: () -> Unit,
-    onAddLyrics: (DownloadTaskEntity) -> Unit
+    onAddLyrics: (DownloadTaskEntity) -> Unit,
+    onExportCompletedTask: ((DownloadTaskEntity) -> Unit)? = null
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,7 +77,7 @@ fun DownloadsModalSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -85,6 +91,45 @@ fun DownloadsModalSheet(
                         modifier = Modifier.testTag("downloads_clear_done_btn")
                     ) {
                         Text("Clear Done")
+                    }
+                }
+            }
+
+            if (downloadDirectoryPath.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .testTag("downloads_destination_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Download folder",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = downloadDirectoryPath,
+                                style = MonoNumericStyle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -107,7 +152,16 @@ fun DownloadsModalSheet(
                             onCancel = { onCancel(task.id) },
                             onRetry = { onRetry(task) },
                             onDelete = { onDelete(task.id) },
-                            onAddLyrics = { onAddLyrics(task) }
+                            onAddLyrics = { onAddLyrics(task) },
+                            onExport = if (
+                                onExportCompletedTask != null &&
+                                task.status == DownloadStatus.COMPLETED &&
+                                !task.outputFilePath.isNullOrBlank()
+                            ) {
+                                { onExportCompletedTask(task) }
+                            } else {
+                                null
+                            }
                         )
                     }
                 }
@@ -122,7 +176,8 @@ private fun DownloadTaskRow(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
-    onAddLyrics: () -> Unit
+    onAddLyrics: () -> Unit,
+    onExport: (() -> Unit)?
 ) {
     val isActive = task.status in setOf(
         DownloadStatus.QUEUED,
@@ -224,6 +279,19 @@ private fun DownloadTaskRow(
                     }
 
                     task.status == DownloadStatus.COMPLETED -> {
+                        if (onExport != null) {
+                            IconButton(
+                                onClick = onExport,
+                                modifier = Modifier.testTag("download_export_${task.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
+                                    contentDescription = "Export to Public Music",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onAddLyrics,
                             modifier = Modifier.testTag("download_lyrics_${task.id}")

@@ -44,6 +44,17 @@ enum class AppThemeMode(val value: Int) {
     }
 }
 
+enum class AutoDownloadMode(val value: Int, val label: String) {
+    ALWAYS(0, "Always"),
+    WIFI_ONLY(1, "Wi-Fi Only"),
+    OFF(2, "Off");
+
+    companion object {
+        fun fromInt(value: Int): AutoDownloadMode =
+            entries.firstOrNull { it.value == value } ?: ALWAYS
+    }
+}
+
 data class PlaybackSettings(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
@@ -55,7 +66,9 @@ data class PlaybackSettings(
     val crossfadeSeconds: Int = 0,
     val filterLocalRecordings: Boolean = true,
     val minTrackDurationSeconds: Int = 30,
-    val recentSearches: List<String> = emptyList()
+    val recentSearches: List<String> = emptyList(),
+    val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.ALWAYS,
+    val recommendationApiBaseUrl: String = ""
 )
 
 class PlaybackPreferences(private val context: Context) {
@@ -72,6 +85,8 @@ class PlaybackPreferences(private val context: Context) {
         val FILTER_LOCAL_RECORDINGS = booleanPreferencesKey("filter_local_recordings")
         val MIN_TRACK_DURATION_SECONDS = intPreferencesKey("min_track_duration_seconds")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        val AUTO_DOWNLOAD_MODE = intPreferencesKey("auto_download_mode")
+        val RECOMMENDATION_API_BASE_URL = stringPreferencesKey("recommendation_api_base_url")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -92,7 +107,11 @@ class PlaybackPreferences(private val context: Context) {
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
             filterLocalRecordings = prefs[Keys.FILTER_LOCAL_RECORDINGS] ?: true,
             minTrackDurationSeconds = (prefs[Keys.MIN_TRACK_DURATION_SECONDS] ?: 30).coerceIn(0, 120),
-            recentSearches = parsedRecent
+            recentSearches = parsedRecent,
+            autoDownloadMode = AutoDownloadMode.fromInt(
+                prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.ALWAYS.value
+            ),
+            recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim()
         )
     }
 
@@ -133,6 +152,21 @@ class PlaybackPreferences(private val context: Context) {
 
     suspend fun setMinTrackDurationSeconds(seconds: Int) {
         context.playbackDataStore.edit { it[Keys.MIN_TRACK_DURATION_SECONDS] = seconds.coerceIn(0, 120) }
+    }
+
+    suspend fun setAutoDownloadMode(mode: AutoDownloadMode) {
+        context.playbackDataStore.edit { it[Keys.AUTO_DOWNLOAD_MODE] = mode.value }
+    }
+
+    suspend fun setRecommendationApiBaseUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        context.playbackDataStore.edit { prefs ->
+            if (cleaned.isBlank()) {
+                prefs.remove(Keys.RECOMMENDATION_API_BASE_URL)
+            } else {
+                prefs[Keys.RECOMMENDATION_API_BASE_URL] = cleaned
+            }
+        }
     }
 
     suspend fun addRecentSearch(query: String) {

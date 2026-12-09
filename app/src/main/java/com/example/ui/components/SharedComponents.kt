@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
@@ -370,6 +371,7 @@ fun TrackRowItem(
     subtitleSuffix: String? = null,
     onSearchLyrics: (() -> Unit)? = null,
     onGoToArtist: (() -> Unit)? = null,
+    onExportToPublicMusic: (() -> Unit)? = null,
     extraTrailingContent: (@Composable () -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -606,6 +608,16 @@ fun TrackRowItem(
                         onEditMetadata()
                     }
                 )
+                if (onExportToPublicMusic != null && track.id > 0L) {
+                    TrackSheetActionRow(
+                        icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                        label = "Export to Public Music",
+                        onClick = {
+                            menuExpanded = false
+                            onExportToPublicMusic()
+                        }
+                    )
+                }
 
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant,

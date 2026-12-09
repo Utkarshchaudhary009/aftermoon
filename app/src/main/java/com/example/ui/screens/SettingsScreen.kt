@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.HourglassBottom
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
@@ -56,12 +58,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +93,7 @@ import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudUserProfile
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
+import com.example.data.local.AutoDownloadMode
 import com.example.data.local.TrackEntity
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AlbumArtwork
@@ -98,6 +103,7 @@ import com.example.ui.components.formatDuration
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
 import com.example.ui.theme.AvatarGradientStart
+import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
 import kotlin.math.roundToInt
@@ -159,6 +165,9 @@ fun SettingsScreen(
     sleepTimerRemainingMs: Long?,
     gaplessPlayback: Boolean,
     crossfadeSeconds: Int,
+    autoDownloadMode: AutoDownloadMode,
+    downloadDirectoryPath: String,
+    recommendationApiBaseUrl: String,
     filterLocalRecordings: Boolean,
     minTrackDurationSeconds: Int,
     imageCacheSizeLabel: String,
@@ -175,6 +184,8 @@ fun SettingsScreen(
     onSetSleepTimer: (Int?) -> Unit,
     onGaplessPlaybackChange: (Boolean) -> Unit,
     onCrossfadeSecondsChange: (Int) -> Unit,
+    onAutoDownloadModeChange: (AutoDownloadMode) -> Unit,
+    onRecommendationApiBaseUrlChange: (String) -> Unit,
     onFilterLocalRecordingsChange: (Boolean) -> Unit,
     onMinTrackDurationChange: (Int) -> Unit,
     onCleanupRecordings: () -> Unit,
@@ -195,6 +206,7 @@ fun SettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var showCloudLibrary by remember { mutableStateOf(false) }
     var showAdvancedLibraryTools by remember { mutableStateOf(false) }
+    var recoUrlDraft by remember(recommendationApiBaseUrl) { mutableStateOf(recommendationApiBaseUrl) }
 
     val profile = (profileState as? UiLoadState.Success)?.data
     val cloudPlaylists = (cloudPlaylistsState as? UiLoadState.Success)?.data.orEmpty()
@@ -1056,6 +1068,207 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3.5 DOWNLOADS & DISCOVERY — Auto-Save Mode, Download Path & Recommendations Backend
+                item(key = "settings_downloads_discovery") {
+                    SettingsSectionHeader(title = "Downloads & Discovery")
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_downloads_discovery_card")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Auto-Save Streamed Songs (Default = Always)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Auto-Save Streamed Songs",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Automatically download streamed tracks for offline playback",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AutoDownloadMode.entries.forEach { mode ->
+                                        val selected = autoDownloadMode == mode
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(42.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onAutoDownloadModeChange(mode) }
+                                                .testTag("auto_download_mode_${mode.name.lowercase()}")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = mode.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            // Resolved Download Directory Path
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                                    .testTag("settings_download_folder_row")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = "Download Folder",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = downloadDirectoryPath,
+                                        style = MonoNumericStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Use \"Export to Public Music\" on any song or completed download to copy it into Music/AfterLife.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            // Optional ytmusic-api Recommendations Backend URL
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Public,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Recommendation Server URL",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Connect your Vercel ytmusic-api service for playlists, Up Next radio, trending charts & similar artists",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = recoUrlDraft,
+                                    onValueChange = { recoUrlDraft = it },
+                                    placeholder = { Text("https://your-reco-api.vercel.app") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_reco_url_input")
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    if (recommendationApiBaseUrl.isNotBlank() || recoUrlDraft.isNotBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                recoUrlDraft = ""
+                                                onRecommendationApiBaseUrlChange("")
+                                            },
+                                            modifier = Modifier.testTag("settings_reco_url_clear_btn")
+                                        ) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    FilledTonalButton(
+                                        onClick = { onRecommendationApiBaseUrlChange(recoUrlDraft) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("settings_reco_url_save_btn")
+                                    ) {
+                                        Text("Save")
+                                    }
                                 }
                             }
                         }

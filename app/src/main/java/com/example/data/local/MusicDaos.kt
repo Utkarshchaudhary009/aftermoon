@@ -39,6 +39,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE audioUri = :audioUri LIMIT 1")
     suspend fun getTrackByUri(audioUri: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE spotifyTrackId = :catalogId LIMIT 1")
+    suspend fun getTrackBySpotifyTrackId(catalogId: String): TrackEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrack(track: TrackEntity): Long
 
@@ -281,6 +284,15 @@ interface DownloadTaskDao {
 interface ListeningEventDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEvent(event: ListeningEventEntity): Long
+
+    @Query("SELECT * FROM listening_events WHERE sessionKey = :sessionKey LIMIT 1")
+    suspend fun getEventBySessionKey(sessionKey: String): ListeningEventEntity?
+
+    @Query("SELECT * FROM listening_events WHERE trackId <= 0 ORDER BY startedAt DESC LIMIT 300")
+    suspend fun getUnlinkedStreamEvents(): List<ListeningEventEntity>
+
+    @Query("UPDATE listening_events SET trackId = :newTrackId WHERE id IN (:eventIds)")
+    suspend fun relinkEventsToTrack(eventIds: List<Long>, newTrackId: Long)
 
     @Query("SELECT * FROM listening_events ORDER BY startedAt DESC LIMIT :limit")
     fun observeRecentEvents(limit: Int = 500): Flow<List<ListeningEventEntity>>

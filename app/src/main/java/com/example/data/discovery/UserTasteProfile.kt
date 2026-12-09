@@ -4,6 +4,7 @@ import com.example.data.local.ListeningEventEntity
 import com.example.data.local.TrackEntity
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.exp
 
 enum class TimeOfDaySlot(val label: String, val mixTitle: String) {
     MORNING("Morning", "Your Morning Mix"),
@@ -34,6 +35,9 @@ data class ArtistAffinity(
 /**
  * Rich, privacy-scoped user taste profile derived from library tracks, listening session history
  * (listen time, completions, early skips, time-of-day patterns), and recent searches.
+ *
+ * Uses capped unplayed library ownership bonuses, multi-artist credit splitting, exponential
+ * recency decay, and modest search-intent boosts so genuine listening behavior always dominates.
  */
 data class UserTasteProfile(
     val totalListenTimeMs: Long = 0L,
@@ -48,7 +52,8 @@ data class UserTasteProfile(
     val currentTimeSlot: TimeOfDaySlot = TimeOfDaySlot.current(),
     val currentSlotTopArtists: List<String> = emptyList(),
     val currentSlotTrackIds: Set<Long> = emptySet(),
-    val recentSearchTerms: List<String> = emptyList()
+    val recentSearchTerms: List<String> = emptyList(),
+    val topSeedTrackPairs: List<Pair<String, String>> = emptyList()
 ) {
     val completionRatePercent: Int
         get() = if (totalSessions > 0) {
@@ -81,6 +86,23 @@ data class UserTasteProfile(
 
     companion object {
         private const val DAY_MS = 86_400_000L
+        private const val MAX_UNPLAYED_OWNERSHIP_BONUS = 2.5
+        private val ARTIST_SPLIT_REGEX = Regex(
+            """(?i)\s*(?:,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|×|\bx\b)\s*"""
+        )
+
+        fun splitArtistCredits(rawArtist: String): List<String> {
+            val cleaned = rawArtist.trim()
+            if (cleaned.isBlank() || cleaned.equals("Unknown Artist", ignoreCase = true)) {
+                return emptyList()
+            }
+            return cleaned
+                .split(ARTIST_SPLIT_REGEX)
+                .map { it.trim().trim('(', ')', '[', ']') }
+                .filter { it.length >= 2 && !it.equals("Unknown Artist", ignoreCase = true) }
+                .distinctBy { it.lowercase(Locale.US) }
+                .ifEmpty { listOf(cleaned) }
+        }
 
         fun build(
             tracks: List<TrackEntity>,
@@ -91,6 +113,7 @@ data class UserTasteProfile(
             val currentSlot = TimeOfDaySlot.current()
 
             val artistScores = mutableMapOf<String, Double>()
+            val artistOwnershipBonus = mutableMapOf<String, Double>()
             val artistCanonical = mutableMapOf<String, String>()
             val artistPlays = mutableMapOf<String, Int>()
             val artistCompletions = mutableMapOf<String, Int>()
@@ -103,34 +126,55 @@ data class UserTasteProfile(
             val currentSlotTrackIds = mutableSetOf<Long>()
             val skippedTrackKeys = mutableSetOf<String>()
 
-            // 1. Score from Library Tracks (ownership, favorites, play count, listen time, skips, recency)
+            // 1. Score from Library Tracks (capped ownership bonus, favorites, plays, listen time, skips, recency)
             var trackListenTimeMs = 0L
             for (track in tracks) {
                 trackListenTimeMs += track.totalListenedMs.coerceAtLeast(0L)
-                val cleanArtist = track.artist.trim()
-                val artistKey = cleanArtist.lowercase(Locale.US)
-                if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
-                    artistCanonical.putIfAbsent(artistKey, cleanArtist)
-                    var score = 1.0
-                    score += track.playCount.coerceAtMost(60) * 2.2
-                    score += (track.totalListenedMs / 60_000.0).coerceAtMost(120.0) * 0.6
-                    if (track.isFavorite) score += 10.0
-                    score -= track.skipCount.coerceAtMost(20) * 2.5
+                val artists = splitArtistCredits(track.artist)
+                if (artists.isNotEmpty()) {
+                    var interactionScore = 0.0
+                    interactionScore += track.playCount.coerceAtMost(60) * 2.2
+                    interactionScore += (track.totalListenedMs / 60_000.0).coerceAtMost(120.0) * 0.65
+                    if (track.isFavorite) interactionScore += 10.0
+                    interactionScore -= track.skipCount.coerceAtMost(20) * 2.5
                     val lastPlayed = track.lastPlayedAt
                     if (lastPlayed != null) {
-                        val days = ((nowMs - lastPlayed) / DAY_MS).coerceAtLeast(0L)
-                        score += 12.0 / (1.0 + days)
+                        val days = ((nowMs - lastPlayed).coerceAtLeast(0L)) / DAY_MS.toDouble()
+                        interactionScore += 10.0 * exp(-days / 21.0)
                     }
-                    artistScores[artistKey] = (artistScores[artistKey] ?: 0.0) + score
-                    artistPlays[artistKey] = (artistPlays[artistKey] ?: 0) + track.playCount
-                    artistSkips[artistKey] = (artistSkips[artistKey] ?: 0) + track.skipCount
+
+                    artists.forEachIndexed { idx, artistName ->
+                        val artistKey = artistName.lowercase(Locale.US)
+                        artistCanonical.putIfAbsent(artistKey, artistName)
+                        val roleMultiplier = if (idx == 0) 1.0 else 0.6
+
+                        // Cap unplayed ownership contribution per artist so importing a large
+                        // unplayed album never overtakes artists the user actually listens to.
+                        val currentBonus = artistOwnershipBonus[artistKey] ?: 0.0
+                        if (currentBonus < MAX_UNPLAYED_OWNERSHIP_BONUS) {
+                            val nextBonus = (currentBonus + 0.5 * roleMultiplier)
+                                .coerceAtMost(MAX_UNPLAYED_OWNERSHIP_BONUS)
+                            val appliedDelta = nextBonus - currentBonus
+                            artistOwnershipBonus[artistKey] = nextBonus
+                            artistScores[artistKey] = (artistScores[artistKey] ?: 0.0) + appliedDelta
+                        }
+
+                        if (interactionScore != 0.0) {
+                            artistScores[artistKey] =
+                                (artistScores[artistKey] ?: 0.0) + interactionScore * roleMultiplier
+                        }
+                        if (idx == 0) {
+                            artistPlays[artistKey] = (artistPlays[artistKey] ?: 0) + track.playCount
+                            artistSkips[artistKey] = (artistSkips[artistKey] ?: 0) + track.skipCount
+                        }
+                    }
                 }
 
                 val cleanGenre = track.genre.trim()
                 if (cleanGenre.isNotBlank() && !cleanGenre.equals("Unknown", ignoreCase = true)) {
                     val gKey = cleanGenre.lowercase(Locale.US)
                     genreCanonical.putIfAbsent(gKey, cleanGenre)
-                    val gWeight = 1.0 + track.playCount.coerceAtMost(30) * 1.5 +
+                    val gWeight = 0.5 + track.playCount.coerceAtMost(30) * 1.5 +
                         (if (track.isFavorite) 5.0 else 0.0)
                     genreScores[gKey] = (genreScores[gKey] ?: 0.0) + gWeight
                 }
@@ -163,32 +207,41 @@ data class UserTasteProfile(
                     eventCompletionsByTrack[tKey] = (eventCompletionsByTrack[tKey] ?: 0) + 1
                 }
 
-                val cleanArtist = event.artist.trim()
-                if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
-                    val artistKey = cleanArtist.lowercase(Locale.US)
-                    artistCanonical.putIfAbsent(artistKey, cleanArtist)
-
-                    val days = ((nowMs - event.startedAt) / DAY_MS).coerceAtLeast(0L)
-                    val recencyMultiplier = 1.0 / (1.0 + days * 0.15)
+                val artists = splitArtistCredits(event.artist)
+                if (artists.isNotEmpty()) {
+                    val days = ((nowMs - event.startedAt).coerceAtLeast(0L)) / DAY_MS.toDouble()
+                    val recencyMultiplier = exp(-days / 21.0)
                     val delta = when {
-                        event.wasCompleted -> 6.0 * recencyMultiplier
+                        event.wasCompleted -> 6.5 * recencyMultiplier
                         event.wasSkipped -> -4.5 * recencyMultiplier
                         else -> (event.listenedMs / 30_000.0).coerceAtMost(3.0) * recencyMultiplier
                     }
-                    artistScores[artistKey] = (artistScores[artistKey] ?: 0.0) + delta
-                    if (event.wasCompleted) {
-                        artistCompletions[artistKey] = (artistCompletions[artistKey] ?: 0) + 1
-                    }
-                    if (event.wasSkipped) {
-                        artistSkips[artistKey] = (artistSkips[artistKey] ?: 0) + 1
-                    }
 
-                    if (slot == currentSlot && !event.wasSkipped) {
-                        val slotWeight = if (event.wasCompleted) 4.0 else 1.5
-                        currentSlotArtistScore[artistKey] =
-                            (currentSlotArtistScore[artistKey] ?: 0.0) + slotWeight
-                        if (event.trackId > 0L) {
-                            currentSlotTrackIds += event.trackId
+                    artists.forEachIndexed { idx, artistName ->
+                        val artistKey = artistName.lowercase(Locale.US)
+                        artistCanonical.putIfAbsent(artistKey, artistName)
+                        val roleMultiplier = if (idx == 0) 1.0 else 0.6
+
+                        artistScores[artistKey] =
+                            (artistScores[artistKey] ?: 0.0) + delta * roleMultiplier
+                        if (idx == 0) {
+                            if (event.wasCompleted) {
+                                artistCompletions[artistKey] =
+                                    (artistCompletions[artistKey] ?: 0) + 1
+                            }
+                            if (event.wasSkipped) {
+                                artistSkips[artistKey] = (artistSkips[artistKey] ?: 0) + 1
+                            }
+                        }
+
+                        if (slot == currentSlot && !event.wasSkipped) {
+                            val slotWeight = (if (event.wasCompleted) 4.0 else 1.5) *
+                                recencyMultiplier * roleMultiplier
+                            currentSlotArtistScore[artistKey] =
+                                (currentSlotArtistScore[artistKey] ?: 0.0) + slotWeight
+                            if (idx == 0 && event.trackId > 0L) {
+                                currentSlotTrackIds += event.trackId
+                            }
                         }
                     }
                 }
@@ -197,7 +250,8 @@ data class UserTasteProfile(
                 if (cleanGenre.isNotBlank() && !event.wasSkipped) {
                     val gKey = cleanGenre.lowercase(Locale.US)
                     genreCanonical.putIfAbsent(gKey, cleanGenre)
-                    val delta = if (event.wasCompleted) 3.5 else 1.0
+                    val days = ((nowMs - event.startedAt).coerceAtLeast(0L)) / DAY_MS.toDouble()
+                    val delta = (if (event.wasCompleted) 3.5 else 1.0) * exp(-days / 21.0)
                     genreScores[gKey] = (genreScores[gKey] ?: 0.0) + delta
                 }
             }
@@ -210,14 +264,15 @@ data class UserTasteProfile(
                 }
             }
 
-            // Boost artists explicitly searched by the user recently
+            // Treat recent searches as weak intent so explicit plays/favorites always dominate
             recentSearches.forEachIndexed { idx, term ->
                 val norm = term.trim().lowercase(Locale.US)
                 if (norm.length >= 2) {
-                    val boost = (5.0 - idx * 0.3).coerceAtLeast(1.5)
-                    artistScores.keys.filter { it.contains(norm) || norm.contains(it) }.forEach { k ->
-                        artistScores[k] = (artistScores[k] ?: 0.0) + boost
-                    }
+                    val boost = (1.8 - idx * 0.15).coerceAtLeast(0.5)
+                    artistScores.keys.filter { it == norm || it.contains(norm) || norm.contains(it) }
+                        .forEach { k ->
+                            artistScores[k] = (artistScores[k] ?: 0.0) + boost
+                        }
                 }
             }
 
@@ -257,6 +312,9 @@ data class UserTasteProfile(
                 .take(5)
                 .mapNotNull { artistCanonical[it.key] }
 
+            // Up to 4 high-confidence seed (title, artist) pairs for Up-Next radio recommendations
+            val seedPairs = buildSeedTrackPairs(tracks, events, skippedTrackKeys)
+
             val combinedListenTimeMs = maxOf(trackListenTimeMs, eventListenTimeMs)
 
             return UserTasteProfile(
@@ -272,8 +330,69 @@ data class UserTasteProfile(
                 currentTimeSlot = currentSlot,
                 currentSlotTopArtists = currentSlotTopArtists,
                 currentSlotTrackIds = currentSlotTrackIds,
-                recentSearchTerms = recentSearches
+                recentSearchTerms = recentSearches,
+                topSeedTrackPairs = seedPairs
             )
+        }
+
+        private fun buildSeedTrackPairs(
+            tracks: List<TrackEntity>,
+            events: List<ListeningEventEntity>,
+            skippedTrackKeys: Set<String>
+        ): List<Pair<String, String>> {
+            val result = mutableListOf<Pair<String, String>>()
+            val seen = mutableSetOf<String>()
+
+            // 1. Recently completed listening sessions (strongest signal, includes streamed hits)
+            events
+                .asSequence()
+                .filter { it.wasCompleted && !it.wasSkipped }
+                .sortedByDescending { it.startedAt }
+                .forEach { ev ->
+                    val primaryArtist = splitArtistCredits(ev.artist).firstOrNull() ?: return@forEach
+                    val title = ev.title.trim()
+                    if (title.isBlank()) return@forEach
+                    val key = normalizeTrackKey(title, primaryArtist)
+                    if (key !in skippedTrackKeys && seen.add(key)) {
+                        result += title to primaryArtist
+                    }
+                }
+
+            // 2. Top favorite & most-played library tracks
+            tracks
+                .asSequence()
+                .filter { it.isFavorite || it.playCount > 0 }
+                .sortedWith(
+                    compareByDescending<TrackEntity> { it.isFavorite }
+                        .thenByDescending { it.playCount }
+                        .thenByDescending { it.lastPlayedAt ?: 0L }
+                )
+                .forEach { track ->
+                    if (result.size >= 4) return@forEach
+                    val primaryArtist = splitArtistCredits(track.artist).firstOrNull() ?: return@forEach
+                    val title = track.title.trim()
+                    if (title.isBlank()) return@forEach
+                    val key = normalizeTrackKey(title, primaryArtist)
+                    if (key !in skippedTrackKeys && seen.add(key)) {
+                        result += title to primaryArtist
+                    }
+                }
+
+            // 3. Fallback to first few library tracks for brand-new libraries
+            if (result.isEmpty()) {
+                tracks.forEach { track ->
+                    if (result.size >= 3) return@forEach
+                    val primaryArtist = splitArtistCredits(track.artist).firstOrNull() ?: return@forEach
+                    val title = track.title.trim()
+                    if (title.isBlank()) return@forEach
+                    val key = normalizeTrackKey(title, primaryArtist)
+                    if (seen.add(key)) {
+                        result += title to primaryArtist
+                    }
+                }
+            }
+
+            return result.take(4)
         }
 
         private fun normalizeTrackKey(title: String, artist: String): String =

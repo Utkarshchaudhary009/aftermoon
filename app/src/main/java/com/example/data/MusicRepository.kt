@@ -688,19 +688,91 @@ class MusicRepository(
             title = title.ifBlank { parsed.title },
             artist = artist.ifBlank { parsed.artist },
             album = album.ifBlank { parsed.album },
-            genre = parsed.genre,
+            genre = parsed.genre.ifBlank { existing?.genre.orEmpty() },
             releaseYear = releaseYear.ifBlank { parsed.releaseYear },
-            durationMs = parsed.durationMs,
+            durationMs = if (parsed.durationMs > 0L) parsed.durationMs else (existing?.durationMs ?: 0L),
             audioUri = uriString,
-            coverArtPath = coverArtPath ?: parsed.coverArtPath,
+            coverArtPath = coverArtPath ?: parsed.coverArtPath ?: existing?.coverArtPath,
             sourceType = TrackSourceType.YT_DOWNLOAD,
-            spotifyTrackId = spotifyTrackId,
-            spotifyAlbumId = spotifyAlbumId,
-            spotifyArtistId = spotifyArtistId,
+            spotifyTrackId = spotifyTrackId ?: existing?.spotifyTrackId,
+            spotifyAlbumId = spotifyAlbumId ?: existing?.spotifyAlbumId,
+            spotifyArtistId = spotifyArtistId ?: existing?.spotifyArtistId,
+            isFavorite = existing?.isFavorite ?: false,
+            playCount = existing?.playCount ?: 0,
+            skipCount = existing?.skipCount ?: 0,
+            totalListenedMs = existing?.totalListenedMs ?: 0L,
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            lastPlayedAt = existing?.lastPlayedAt,
             lyrics = finalLyrics
         )
         val insertedId = trackDao.insertTrack(entity)
-        entity.copy(id = insertedId)
+        val saved = entity.copy(id = insertedId)
+        mergeStreamedHistoryIntoTrack(saved)
+    }
+
+    /**
+     * Merges any previously recorded online-stream listening events (stored while the track had a
+     * synthetic negative ID) into the newly persisted Room track using canonical catalog ID first
+     * and cautious normalized title + primary artist + duration tolerance as fallback.
+     */
+    private suspend fun mergeStreamedHistoryIntoTrack(track: TrackEntity): TrackEntity {
+        val unlinked = listeningEventDao.getUnlinkedStreamEvents()
+        if (unlinked.isEmpty()) return track
+
+        val catalogId = track.spotifyTrackId?.trim()?.takeIf { it.isNotBlank() }
+        val normTitle = normalizeIdentityToken(track.title)
+        val primaryArtist = extractPrimaryArtistToken(track.artist)
+
+        val matched = unlinked.filter { ev ->
+            val evCatalogId = ev.spotifyTrackId?.trim()?.takeIf { it.isNotBlank() }
+            if (catalogId != null && evCatalogId != null) {
+                evCatalogId == catalogId
+            } else {
+                val titleMatches = normTitle.isNotBlank() && normalizeIdentityToken(ev.title) == normTitle
+                val artistMatches = primaryArtist.isNotBlank() &&
+                    extractPrimaryArtistToken(ev.artist) == primaryArtist
+                val durationCompatible = track.durationMs <= 0L || ev.trackDurationMs <= 0L ||
+                    kotlin.math.abs(track.durationMs - ev.trackDurationMs) <= 15_000L
+                titleMatches && artistMatches && durationCompatible
+            }
+        }
+        if (matched.isEmpty()) return track
+
+        listeningEventDao.relinkEventsToTrack(matched.map { it.id }, track.id)
+
+        val mergedPlays = track.playCount + matched.size
+        val mergedSkips = track.skipCount + matched.count { it.wasSkipped }
+        val mergedListenedMs = track.totalListenedMs + matched.sumOf { it.listenedMs.coerceAtLeast(0L) }
+        val latestEventAt = matched.maxOfOrNull { it.startedAt }
+        val mergedLastPlayed = when {
+            latestEventAt == null -> track.lastPlayedAt
+            track.lastPlayedAt == null -> latestEventAt
+            else -> maxOf(track.lastPlayedAt, latestEventAt)
+        }
+        trackDao.mergeCloudListeningStats(
+            trackId = track.id,
+            playCount = mergedPlays,
+            skipCount = mergedSkips,
+            totalListenedMs = mergedListenedMs,
+            lastPlayedAt = mergedLastPlayed
+        )
+        return track.copy(
+            playCount = mergedPlays,
+            skipCount = mergedSkips,
+            totalListenedMs = mergedListenedMs,
+            lastPlayedAt = mergedLastPlayed
+        )
+    }
+
+    private fun normalizeIdentityToken(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    private fun extractPrimaryArtistToken(raw: String): String {
+        val primary = raw
+            .split(Regex("""(?i)\s*(?:,|&|\bfeat\.?|\bft\.?|\bfeaturing\b|×|\bx\b)\s*"""))
+            .firstOrNull()
+            .orEmpty()
+        return normalizeIdentityToken(primary)
     }
 
     suspend fun saveTrackLyrics(trackId: Long, lyrics: String?): TrackEntity? = withContext(Dispatchers.IO) {
@@ -748,14 +820,35 @@ class MusicRepository(
     suspend fun recordListeningEvent(
         event: com.example.data.local.ListeningEventEntity
     ) = withContext(Dispatchers.IO) {
-        listeningEventDao.insertEvent(event)
-        listeningEventDao.pruneOldEvents(1500)
-        if (event.trackId > 0L) {
-            trackDao.recordListeningOutcome(
-                trackId = event.trackId,
-                skipDelta = if (event.wasSkipped) 1 else 0,
-                listenedDeltaMs = event.listenedMs.coerceAtLeast(0L)
+        val existing = event.sessionKey?.takeIf { it.isNotBlank() }?.let { key ->
+            listeningEventDao.getEventBySessionKey(key)
+        }
+        val toSave = if (existing != null) {
+            event.copy(
+                id = existing.id,
+                listenedMs = maxOf(existing.listenedMs, event.listenedMs),
+                wasCompleted = existing.wasCompleted || event.wasCompleted,
+                wasSkipped = !existing.wasCompleted && !event.wasCompleted && (existing.wasSkipped || event.wasSkipped)
             )
+        } else {
+            event
+        }
+        listeningEventDao.insertEvent(toSave)
+        listeningEventDao.pruneOldEvents(1500)
+
+        if (toSave.trackId > 0L) {
+            val prevListened = existing?.listenedMs ?: 0L
+            val prevSkipped = if (existing?.wasSkipped == true) 1 else 0
+            val nextSkipped = if (toSave.wasSkipped) 1 else 0
+            val listenedDelta = (toSave.listenedMs - prevListened).coerceAtLeast(0L)
+            val skipDelta = (nextSkipped - prevSkipped).coerceAtLeast(0)
+            if (listenedDelta > 0L || skipDelta > 0) {
+                trackDao.recordListeningOutcome(
+                    trackId = toSave.trackId,
+                    skipDelta = skipDelta,
+                    listenedDeltaMs = listenedDelta
+                )
+            }
         }
     }
 

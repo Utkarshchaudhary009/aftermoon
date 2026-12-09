@@ -78,7 +78,7 @@ fun AfterLifeApp(
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
     val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
-    val homeFeedState by viewModel.homeFeedState.collectAsStateWithLifecycle()
+    val homeDiscoveryState by viewModel.homeDiscoveryState.collectAsStateWithLifecycle()
     val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
     val userTasteProfile by viewModel.userTasteProfile.collectAsStateWithLifecycle()
     val selectedArtistName by viewModel.selectedArtistName.collectAsStateWithLifecycle()
@@ -266,7 +266,7 @@ fun AfterLifeApp(
                         playlists = playlists,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
-                        homeFeedState = homeFeedState,
+                        homeDiscoveryState = homeDiscoveryState,
                         suggestedPlaylists = suggestedPlaylists,
                         downloadTasks = downloadTasks,
                         filter = libraryFilter,
@@ -301,6 +301,7 @@ fun AfterLifeApp(
                         onMatchSpotifyCover = viewModel::openCoverMatcherForTrack,
                         onSearchLyrics = viewModel::openLyricsBrowserForTrack,
                         onEditMetadata = { trackForEditDialog = it },
+                        onExportTrackToPublicMusic = viewModel::exportTrackToPublicMusic,
                         onDeleteTrack = viewModel::deleteTrack,
                         onOpenPlaylist = { id ->
                             ensureNotificationPermission()
@@ -310,6 +311,7 @@ fun AfterLifeApp(
                             ensureNotificationPermission()
                             viewModel.openSuggestedMix(mix)
                         },
+                        onOpenRecommendedPlaylist = viewModel::openRecommendedPlaylist,
                         onCreatePlaylist = viewModel::createPlaylist,
                         onRenamePlaylist = viewModel::renamePlaylist,
                         onDeletePlaylist = viewModel::deletePlaylist,
@@ -530,6 +532,9 @@ fun AfterLifeApp(
                 sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
                 gaplessPlayback = playbackState.gaplessPlayback,
                 crossfadeSeconds = playbackState.crossfadeSeconds,
+                autoDownloadMode = appSettings.autoDownloadMode,
+                downloadDirectoryPath = viewModel.downloadDirectoryPath,
+                recommendationApiBaseUrl = appSettings.recommendationApiBaseUrl,
                 filterLocalRecordings = appSettings.filterLocalRecordings,
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,
                 imageCacheSizeLabel = imageCacheSizeLabel,
@@ -559,6 +564,8 @@ fun AfterLifeApp(
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
                 onGaplessPlaybackChange = viewModel::setGaplessPlayback,
                 onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
+                onAutoDownloadModeChange = viewModel::setAutoDownloadMode,
+                onRecommendationApiBaseUrlChange = viewModel::setRecommendationApiBaseUrl,
                 onFilterLocalRecordingsChange = viewModel::setFilterLocalRecordings,
                 onMinTrackDurationChange = viewModel::setMinTrackDurationSeconds,
                 onCleanupRecordings = viewModel::cleanupLocalRecordingsNow,
@@ -638,6 +645,7 @@ fun AfterLifeApp(
     if (isDownloadsSheetOpen) {
         DownloadsModalSheet(
             tasks = downloadTasks,
+            downloadDirectoryPath = viewModel.downloadDirectoryPath,
             onDismiss = { isDownloadsSheetOpen = false },
             onCancel = viewModel::cancelDownload,
             onRetry = viewModel::retryDownload,
@@ -646,7 +654,8 @@ fun AfterLifeApp(
             onAddLyrics = { task ->
                 isDownloadsSheetOpen = false
                 viewModel.openLyricsBrowserForDownload(task)
-            }
+            },
+            onExportCompletedTask = viewModel::exportDownloadTaskToPublicMusic
         )
     }
 

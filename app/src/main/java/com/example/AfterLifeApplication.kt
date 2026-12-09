@@ -13,6 +13,7 @@ import com.example.data.MusicRepository
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.artist.ArtistImageRepository
 import com.example.data.discovery.RecommendationRepository
+import com.example.data.discovery.RecommendationsBackendClient
 import com.example.data.download.SongDownloadManager
 import com.example.data.local.AfterLifeDatabase
 import com.example.data.local.PlaybackPreferences
@@ -66,8 +67,10 @@ class AppContainer(application: Application) {
         AfterLifeApiRepository(okHttpClient, moshi, metadataParser)
     val artistImageRepository: ArtistImageRepository =
         ArtistImageRepository(afterLifeApiRepository)
+    val recommendationsBackendClient: RecommendationsBackendClient =
+        RecommendationsBackendClient(okHttpClient)
     val recommendationRepository: RecommendationRepository =
-        RecommendationRepository(afterLifeApiRepository)
+        RecommendationRepository(afterLifeApiRepository, recommendationsBackendClient)
     val lyricsRepository: LyricsRepository = LyricsRepository(okHttpClient)
     val downloadManager: SongDownloadManager = SongDownloadManager(
         context = context,

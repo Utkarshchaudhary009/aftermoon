@@ -68,6 +68,9 @@ class SongDownloadManager(
         File(base, "AfterLife").apply { if (!exists()) mkdirs() }
     }
 
+    val downloadDirectoryPath: String
+        get() = downloadDir.absolutePath
+
     fun attachLyricsToPendingTask(taskId: Long, lyrics: String) {
         val cleaned = lyrics.trim()
         if (cleaned.isNotEmpty()) {
@@ -299,10 +302,11 @@ class SongDownloadManager(
 
         dao.updateTaskState(taskId, DownloadStatus.RESOLVING, progressPercent = 5)
 
-        // Step 1: Ensure we have the exact track URL from the Afterlife API.
+        // Step 1: Ensure we have the exact downloadable track URL from the Afterlife API.
         val resolvedTrack: OnlineTrack? = when {
-            knownTrack != null && knownTrack.trackUrl.isNotBlank() -> knownTrack
-            task.sourceUrl.isNotBlank() -> OnlineTrack(
+            knownTrack != null && knownTrack.trackUrl.isNotBlank() && !knownTrack.trackUrl.startsWith("ytm:") ->
+                knownTrack
+            task.sourceUrl.isNotBlank() && !task.sourceUrl.startsWith("ytm:") -> OnlineTrack(
                 id = task.spotifyTrackId ?: task.id.toString(),
                 title = task.title,
                 artists = task.artist,

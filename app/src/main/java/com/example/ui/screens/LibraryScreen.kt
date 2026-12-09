@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.api.OnlineTrack
+import com.example.data.discovery.HomeDiscoveryBundle
+import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistEntity
@@ -94,7 +96,7 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
-    homeFeedState: UiLoadState<List<OnlineTrack>>,
+    homeDiscoveryState: UiLoadState<HomeDiscoveryBundle>,
     suggestedPlaylists: List<SuggestedPlaylist>,
     downloadTasks: List<DownloadTaskEntity>,
     filter: LibraryFilter,
@@ -121,9 +123,11 @@ fun LibraryScreen(
     onMatchSpotifyCover: (TrackEntity) -> Unit,
     onSearchLyrics: (TrackEntity) -> Unit,
     onEditMetadata: (TrackEntity) -> Unit,
+    onExportTrackToPublicMusic: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
     onOpenPlaylist: (Long) -> Unit,
     onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
+    onOpenRecommendedPlaylist: (RecommendedPlaylistItem) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onRenamePlaylist: (Long, String, String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
@@ -416,7 +420,7 @@ fun LibraryScreen(
                 if (filter == LibraryFilter.ALL) {
                     item {
                         HomeForYouSection(
-                            feedState = homeFeedState,
+                            discoveryState = homeDiscoveryState,
                             suggestedPlaylists = suggestedPlaylists,
                             artists = artists,
                             artistAvatarUrls = artistAvatarUrls,
@@ -426,6 +430,7 @@ fun LibraryScreen(
                             onResolveArtistAvatar = onResolveArtistAvatar,
                             onOpenArtist = onOpenArtist,
                             onOpenSuggestedMix = onOpenSuggestedMix,
+                            onOpenRecommendedPlaylist = onOpenRecommendedPlaylist,
                             onStreamTrack = onStreamOnlineTrack,
                             onDownloadTrack = onDownloadOnlineTrack
                         )
@@ -502,6 +507,7 @@ fun LibraryScreen(
                         onSearchLyrics = { onSearchLyrics(track) },
                         onGoToArtist = { onOpenArtist(track.artist) },
                         onEditMetadata = { onEditMetadata(track) },
+                        onExportToPublicMusic = { onExportTrackToPublicMusic(track) },
                         onDelete = { onDeleteTrack(track) }
                     )
                 }

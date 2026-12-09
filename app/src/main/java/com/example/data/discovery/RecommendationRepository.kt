@@ -22,8 +22,68 @@ data class SuggestedPlaylist(
  * favorites, and recency), expanded exclusively via the Afterlife OpenAPI `/api/v1/search`.
  */
 class RecommendationRepository(
-    private val apiRepository: AfterLifeApiRepository
+    private val apiRepository: AfterLifeApiRepository,
+    private val backendClient: RecommendationsBackendClient? = null
 ) {
+
+    /**
+     * Fetches the unified 4-section Home discovery bundle from the `ytmusic-api` backend when
+     * [backendBaseUrl] is configured, and falls back gracefully to the on-device Afterlife
+     * catalog recommender whenever unconfigured or offline.
+     */
+    suspend fun fetchHomeDiscoveryBundle(
+        tracks: List<TrackEntity>,
+        tasteProfile: UserTasteProfile,
+        backendBaseUrl: String,
+        countryCode: String = java.util.Locale.getDefault().country.ifBlank { "US" }
+    ): HomeDiscoveryBundle = withContext(Dispatchers.IO) {
+        val cleanedUrl = backendBaseUrl.trim()
+        if (cleanedUrl.isNotBlank() && backendClient != null) {
+            val remote = backendClient.fetchHomeDiscovery(
+                baseUrl = cleanedUrl,
+                tasteProfile = tasteProfile,
+                ownedTracks = tracks,
+                countryCode = countryCode
+            ).getOrNull()
+
+            if (remote != null && !remote.isEmpty) {
+                val suggested = if (remote.suggestedTracks.isNotEmpty()) {
+                    remote.suggestedTracks
+                } else {
+                    recommendTracks(tracks, tasteProfile)
+                }
+                return@withContext remote.copy(suggestedTracks = suggested)
+            }
+        }
+
+        // Seamless fallback when backend URL is not set or temporarily unreachable
+        val fallbackTracks = if (tracks.isNotEmpty()) {
+            recommendTracks(tracks, tasteProfile)
+        } else {
+            emptyList()
+        }
+        HomeDiscoveryBundle(
+            suggestedTracks = fallbackTracks,
+            trendingTracks = emptyList(),
+            recommendedPlaylists = emptyList(),
+            similarArtists = emptyList(),
+            fromBackend = false
+        )
+    }
+
+    suspend fun fetchRecommendedPlaylistTracks(
+        playlistId: String,
+        backendBaseUrl: String,
+        countryCode: String = java.util.Locale.getDefault().country.ifBlank { "US" }
+    ): Result<List<OnlineTrack>> {
+        val client = backendClient
+            ?: return Result.failure(IllegalStateException("Recommendations backend client not initialized"))
+        return client.fetchPlaylistTracks(
+            baseUrl = backendBaseUrl,
+            playlistId = playlistId,
+            countryCode = countryCode
+        )
+    }
 
     fun topSeedArtists(tracks: List<TrackEntity>, limit: Int = 4): List<String> {
         val now = System.currentTimeMillis()
