@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +67,7 @@ import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UnifiedSearchOverlay
 import com.example.ui.viewmodel.AfterLifeViewModel
+import com.example.util.ConnectivityObserver
 
 @Composable
 fun AfterLifeApp(
@@ -133,6 +136,9 @@ fun AfterLifeApp(
     val imageCacheSizeLabel by viewModel.imageCacheSizeLabel.collectAsStateWithLifecycle()
     val memorySnapshot by viewModel.memorySnapshot.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val snackbarHasInternetAction by viewModel.snackbarHasInternetAction.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val recentlyReconnected by viewModel.recentlyReconnected.collectAsStateWithLifecycle()
 
     val artistFallbackCover = remember(selectedArtistTracks, selectedArtistName, artistAvatarUrls) {
         selectedArtistName?.let { artistAvatarUrls[it] }
@@ -161,6 +167,10 @@ fun AfterLifeApp(
                 )
             }
         }
+    }
+
+    val openInternetSettings: () -> Unit = {
+        ConnectivityObserver.openInternetSettings(context)
     }
 
     val showArtistOnboarding = isEditingTasteArtists || (
@@ -239,9 +249,16 @@ fun AfterLifeApp(
         }
     }
 
-    LaunchedEffect(snackbarMessage) {
+    LaunchedEffect(snackbarMessage, snackbarHasInternetAction) {
         val msg = snackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        val result = snackbarHostState.showSnackbar(
+            message = msg,
+            actionLabel = if (snackbarHasInternetAction) "Turn on" else null,
+            duration = if (snackbarHasInternetAction) SnackbarDuration.Long else SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed && snackbarHasInternetAction) {
+            openInternetSettings()
+        }
         viewModel.consumeSnackbar()
     }
 
@@ -349,11 +366,15 @@ fun AfterLifeApp(
                         activeDownloadCount = activeDownloadCount,
                         failedDownloadCount = failedDownloadCount,
                         hasAppUpdate = appUpdateState is AppUpdateState.UpdateAvailable,
+                        isOnline = isOnline,
+                        recentlyReconnected = recentlyReconnected,
                         playbackState = playbackState,
                         onFilterChange = viewModel::setLibraryFilter,
                         onSelectHomeMood = viewModel::selectHomeMood,
                         onRefreshHomeFeed = viewModel::refreshHomeFeed,
                         onLoadMoreFeed = viewModel::loadNextHomeFeedPage,
+                        onOpenInternetSettings = openInternetSettings,
+                        onGoToLibrary = { activeSurfaceMode = AppSurfaceMode.LIBRARY },
                         onStreamOnlineTrack = { track, queue ->
                             ensureNotificationPermission()
                             viewModel.streamOnlineTrack(track, queue)
@@ -510,11 +531,13 @@ fun AfterLifeApp(
                             localTracks = selectedArtistTracks,
                             allLibraryTracks = allTracks,
                             profileState = artistProfileState,
+                            isOnline = isOnline,
                             fallbackCoverPath = artistFallbackCover,
                             downloadTasks = downloadTasks,
                             playbackState = playbackState,
                             onBack = viewModel::closeArtist,
                             onRefreshProfile = viewModel::refreshArtistProfile,
+                            onOpenInternetSettings = openInternetSettings,
                             onPlayLocalTracks = { list, idx, shuffle ->
                                 ensureNotificationPermission()
                                 viewModel.playbackController.setPlaybackSourceContext("artist")
@@ -556,11 +579,13 @@ fun AfterLifeApp(
                         artistAvatarUrls = artistAvatarUrls,
                         allLibraryTracks = allTracks,
                         onlineState = onlineSearchState,
+                        isOnline = isOnline,
                         downloadTasks = downloadTasks,
                         playbackState = playbackState,
                         tasteProfile = userTasteProfile,
                         onQueryChange = viewModel::setUnifiedSearchQuery,
                         onSubmitSearch = viewModel::submitUnifiedSearch,
+                        onOpenInternetSettings = openInternetSettings,
                         onSelectSearchSuggestion = viewModel::selectSearchSuggestion,
                         onRecordRecentSearch = viewModel::recordRecentSearch,
                         onRemoveRecentSearch = viewModel::removeRecentSearch,
@@ -646,13 +671,17 @@ fun AfterLifeApp(
                 onSyncNow = viewModel::syncLibraryToCloud,
                 onRestoreCloudTrack = { cloudTrack ->
                     viewModel.restoreCloudTrack(cloudTrack)
-                    isSettingsOpen = false
-                    isNotificationsSheetOpen = true
+                    if (isOnline) {
+                        isSettingsOpen = false
+                        isNotificationsSheetOpen = true
+                    }
                 },
                 onRestoreAllCloudTracks = { missingTracks ->
                     viewModel.restoreAllMissingCloudTracks(missingTracks)
-                    isSettingsOpen = false
-                    isNotificationsSheetOpen = true
+                    if (isOnline) {
+                        isSettingsOpen = false
+                        isNotificationsSheetOpen = true
+                    }
                 },
                 onSignOut = {
                     signOutUser(credentialManager = credentialManager, scope = scope)
@@ -760,6 +789,8 @@ fun AfterLifeApp(
                 selectedRegion = selectedOnboardingRegion,
                 artistAvatarUrls = artistAvatarUrls,
                 isEditMode = isEditingTasteArtists,
+                isOnline = isOnline,
+                onOpenInternetSettings = openInternetSettings,
                 onConfigureGrid = viewModel::configureOnboardingGrid,
                 onSelectRegion = viewModel::selectOnboardingRegion,
                 onToggleArtist = viewModel::toggleOnboardingArtist,
@@ -835,11 +866,13 @@ fun AfterLifeApp(
         AlbumTracklistSheet(
             album = album,
             tracksState = albumTracksState,
+            isOnline = isOnline,
             allLibraryTracks = allTracks,
             downloadTasks = downloadTasks,
             playbackState = playbackState,
             onDismiss = viewModel::closeAlbum,
             onRetry = viewModel::retrySelectedAlbum,
+            onOpenInternetSettings = openInternetSettings,
             onPlayLocalTrack = { track ->
                 ensureNotificationPermission()
                 viewModel.playbackController.playTracks(listOf(track), 0, false)

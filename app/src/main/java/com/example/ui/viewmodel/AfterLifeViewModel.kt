@@ -156,7 +156,14 @@ class AfterLifeViewModel(
     private val localMediaWatcher = container.localMediaWatcher
     private val playbackPreferences = container.playbackPreferences
     private val appUpdateChecker = container.appUpdateChecker
+    private val connectivityObserver = container.connectivityObserver
     val playbackController = container.playbackController
+
+    val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
+
+    private val _recentlyReconnected = MutableStateFlow(false)
+    val recentlyReconnected: StateFlow<Boolean> = _recentlyReconnected.asStateFlow()
+    private var reconnectedBannerJob: Job? = null
 
     val downloadDirectoryPath: String
         get() = downloadManager.downloadDirectoryPath
@@ -461,6 +468,9 @@ class AfterLifeViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _snackbarHasInternetAction = MutableStateFlow(false)
+    val snackbarHasInternetAction: StateFlow<Boolean> = _snackbarHasInternetAction.asStateFlow()
+
     private val _selectedHomeMood = MutableStateFlow(HomeMoodFilter.ALL)
     val selectedHomeMood: StateFlow<HomeMoodFilter> = _selectedHomeMood.asStateFlow()
 
@@ -591,8 +601,54 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             appSettings.collect { settings ->
                 if (!hasAutoCheckedUpdate && settings.autoCheckAppUpdates) {
-                    hasAutoCheckedUpdate = true
-                    checkForAppUpdate(silent = true)
+                    if (connectivityObserver.isCurrentlyOnline()) {
+                        hasAutoCheckedUpdate = true
+                        checkForAppUpdate(silent = true)
+                    }
+                }
+            }
+        }
+        // Live connectivity observer: show calm "Back online" confirmation & auto-recover waiting online surfaces
+        viewModelScope.launch {
+            var wasOffline = !connectivityObserver.isCurrentlyOnline()
+            connectivityObserver.isOnline.collect { online ->
+                if (!online) {
+                    wasOffline = true
+                    reconnectedBannerJob?.cancel()
+                    _recentlyReconnected.value = false
+                } else if (wasOffline) {
+                    wasOffline = false
+                    reconnectedBannerJob?.cancel()
+                    _recentlyReconnected.value = true
+                    reconnectedBannerJob = viewModelScope.launch {
+                        delay(2_400L)
+                        _recentlyReconnected.value = false
+                    }
+                    // Silently auto-recover any online surface that was waiting for connection
+                    if (_homeDiscoveryShelves.value.isEmpty() ||
+                        _homeDiscoveryState.value !is UiLoadState.Success
+                    ) {
+                        refreshHomeFeed()
+                    }
+                    if (_selectedArtistName.value != null &&
+                        _artistProfileState.value !is UiLoadState.Success
+                    ) {
+                        refreshArtistProfile()
+                    }
+                    if (_selectedAlbum.value != null &&
+                        _albumTracksState.value !is UiLoadState.Success
+                    ) {
+                        retrySelectedAlbum()
+                    }
+                    if (_unifiedSearchQuery.value.trim().length >= 2 &&
+                        _onlineSearchState.value !is UiLoadState.Success
+                    ) {
+                        submitUnifiedSearch()
+                    }
+                    if (!hasAutoCheckedUpdate && appSettings.value.autoCheckAppUpdates) {
+                        hasAutoCheckedUpdate = true
+                        checkForAppUpdate(silent = true)
+                    }
                 }
             }
         }
@@ -612,6 +668,13 @@ class AfterLifeViewModel(
     }
 
     fun checkForAppUpdate(silent: Boolean = false) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            _appUpdateState.value = AppUpdateState.Idle
+            if (!silent) {
+                showOfflineNotice("check for updates")
+            }
+            return
+        }
         val repo = effectiveGithubUpdateRepo()
         appUpdateCheckJob?.cancel()
         appUpdateCheckJob = viewModelScope.launch {
@@ -1005,6 +1068,10 @@ class AfterLifeViewModel(
 
     fun selectHomeMood(mood: HomeMoodFilter) {
         if (_selectedHomeMood.value == mood) return
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("switch discovery moods")
+            return
+        }
         _selectedHomeMood.value = mood
         refreshHomeFeed()
     }
@@ -1012,6 +1079,13 @@ class AfterLifeViewModel(
     fun refreshHomeFeed() {
         homeFeedJob?.cancel()
         loadMoreFeedJob?.cancel()
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            if (_homeDiscoveryShelves.value.isEmpty()) {
+                _homeDiscoveryState.value = UiLoadState.Idle
+            }
+            _isLoadingMoreFeed.value = false
+            return
+        }
         _homeDiscoveryShelves.value = emptyList()
         _endlessDiscoveryShelves.value = emptyList()
         loadedDiscoveryChapterCount = 0
@@ -1031,6 +1105,12 @@ class AfterLifeViewModel(
         onboardingArtists: List<String> = appSettings.value.selectedOnboardingArtists,
         forceLoading: Boolean = false
     ) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            if (_homeDiscoveryShelves.value.isEmpty()) {
+                _homeDiscoveryState.value = UiLoadState.Idle
+            }
+            return
+        }
         val backendUrl = effectiveRecommendationApiBaseUrl()
         val effectiveTaste = if (onboardingArtists.isNotEmpty() && userTasteProfile.value.topArtists.isEmpty()) {
             UserTasteProfile.build(
@@ -1064,11 +1144,18 @@ class AfterLifeViewModel(
                 _canLoadMoreFeed.value = true
                 UiLoadState.Success(rich.legacyBundle)
             },
-            onFailure = { UiLoadState.Error(it.message ?: "Could not refresh your feed") }
+            onFailure = {
+                if (!connectivityObserver.isCurrentlyOnline()) {
+                    UiLoadState.Idle
+                } else {
+                    UiLoadState.Error(it.message ?: "Could not refresh your feed")
+                }
+            }
         )
     }
 
     fun loadNextHomeFeedPage() {
+        if (!connectivityObserver.isCurrentlyOnline()) return
         if (_isLoadingMoreFeed.value || !_canLoadMoreFeed.value) return
         if (_homeDiscoveryState.value !is UiLoadState.Success) return
         if (loadedDiscoveryChapterCount >= MAX_ENDLESS_FEED_PAGES) {
@@ -1170,10 +1257,17 @@ class AfterLifeViewModel(
 
     fun consumeSnackbar() {
         _snackbarMessage.value = null
+        _snackbarHasInternetAction.value = false
     }
 
     private fun showSnackbar(message: String) {
+        _snackbarHasInternetAction.value = false
         _snackbarMessage.value = message
+    }
+
+    fun showOfflineNotice(actionPhrase: String) {
+        _snackbarHasInternetAction.value = true
+        _snackbarMessage.value = "You're offline — turn on internet to $actionPhrase"
     }
 
     // --- App & Playback Settings ---
@@ -1391,11 +1485,19 @@ class AfterLifeViewModel(
 
     fun syncLibraryToCloud() {
         if (currentUserId.isNullOrBlank()) return
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("sync with cloud")
+            return
+        }
         localSyncService.triggerManualSync()
         showSnackbar("Background sync started to Firebase Cloud")
     }
 
     fun restoreCloudTrack(cloudTrack: CloudSavedTrack) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("restore songs from cloud")
+            return
+        }
         downloadManager.enqueueRestoreByQuery(
             title = cloudTrack.title,
             artist = cloudTrack.artist,
@@ -1408,6 +1510,10 @@ class AfterLifeViewModel(
     }
 
     fun restoreAllMissingCloudTracks(cloudTracks: List<CloudSavedTrack>) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("restore songs from cloud")
+            return
+        }
         val localTracks = allTracks.value
         val localKeySet = localTracks
             .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
@@ -1691,6 +1797,10 @@ class AfterLifeViewModel(
 
     fun retrySelectedAlbum() {
         val album = _selectedAlbum.value ?: return
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("load this tracklist")
+            return
+        }
         loadAlbumTracks(album)
     }
 
@@ -1703,6 +1813,10 @@ class AfterLifeViewModel(
 
     private fun loadAlbumTracks(album: OnlineAlbum) {
         albumTracksJob?.cancel()
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            _albumTracksState.value = UiLoadState.Idle
+            return
+        }
         _albumTracksState.value = UiLoadState.Loading
         albumTracksJob = viewModelScope.launch {
             val result = if (album.albumUrl.startsWith(YTM_PLAYLIST_URL_PREFIX)) {
@@ -1719,14 +1833,17 @@ class AfterLifeViewModel(
                     _albumTracksState.value = UiLoadState.Success(tracks)
                 }
                 .onFailure { error ->
-                    _albumTracksState.value = UiLoadState.Error(
-                        error.message ?: "Unable to load tracklist."
-                    )
+                    _albumTracksState.value = if (!connectivityObserver.isCurrentlyOnline()) {
+                        UiLoadState.Idle
+                    } else {
+                        UiLoadState.Error(error.message ?: "Unable to load tracklist.")
+                    }
                 }
         }
     }
 
     fun ensureArtistAvatar(artistName: String) {
+        if (!connectivityObserver.isCurrentlyOnline()) return
         val key = artistName.trim()
         if (key.isBlank()) return
         if (_artistAvatarUrls.value.containsKey(key) ||
@@ -1754,6 +1871,10 @@ class AfterLifeViewModel(
 
     private fun loadArtistProfile(artistName: String, forceRefresh: Boolean) {
         artistProfileJob?.cancel()
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            _artistProfileState.value = UiLoadState.Idle
+            return
+        }
         _artistProfileState.value = UiLoadState.Loading
         artistProfileJob = viewModelScope.launch {
             try {
@@ -1771,9 +1892,11 @@ class AfterLifeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _artistProfileState.value = UiLoadState.Error(
-                    e.message ?: "Unable to load artist profile."
-                )
+                _artistProfileState.value = if (!connectivityObserver.isCurrentlyOnline()) {
+                    UiLoadState.Idle
+                } else {
+                    UiLoadState.Error(e.message ?: "Unable to load artist profile.")
+                }
             }
         }
     }
@@ -1971,11 +2094,21 @@ class AfterLifeViewModel(
     }
 
     private suspend fun executeOnlineSearch(query: String) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            _onlineSearchState.value = UiLoadState.Idle
+            return
+        }
         _onlineSearchState.value = UiLoadState.Loading
         val result = apiRepository.searchAllCatalog(query)
         _onlineSearchState.value = result.fold(
             onSuccess = { UiLoadState.Success(it) },
-            onFailure = { UiLoadState.Error(it.localizedMessage ?: "Couldn't reach Afterlife catalog") }
+            onFailure = {
+                if (!connectivityObserver.isCurrentlyOnline()) {
+                    UiLoadState.Idle
+                } else {
+                    UiLoadState.Error(it.localizedMessage ?: "Couldn't reach Afterlife catalog")
+                }
+            }
         )
     }
 
@@ -1985,6 +2118,19 @@ class AfterLifeViewModel(
         track: OnlineTrack,
         queue: List<OnlineTrack> = listOf(track)
     ) {
+        val localLibrary = allTracks.value
+        val clickedLocal = findMatchingLocalTrack(track, localLibrary)
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            if (clickedLocal != null) {
+                playbackController.setPlaybackSourceContext("library")
+                playbackController.playTracks(listOf(clickedLocal), 0, shuffle = false)
+                recordTrackPlay()
+            } else {
+                showOfflineNotice("stream \"${track.title}\"")
+            }
+            return
+        }
+
         val effectiveQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
         val needsResolution = effectiveQueue.any {
             it.trackUrl.isBlank() || it.trackUrl.startsWith("ytm:")
@@ -1998,8 +2144,6 @@ class AfterLifeViewModel(
         // Resolve ytmusic-api tracks lazily against the Afterlife audio catalog so streaming,
         // lyrics, and auto-download all work seamlessly.
         viewModelScope.launch {
-            val localLibrary = allTracks.value
-            val clickedLocal = findMatchingLocalTrack(track, localLibrary)
             if (clickedLocal != null) {
                 playbackController.setPlaybackSourceContext("stream")
                 playbackController.playTracks(listOf(clickedLocal), 0, shuffle = false)
@@ -2009,7 +2153,11 @@ class AfterLifeViewModel(
 
             val resolvedClicked = resolveOnlineTrackForPlayback(track)
             if (resolvedClicked == null) {
-                showSnackbar("Could not find a playable stream for \"${track.title}\"")
+                if (!connectivityObserver.isCurrentlyOnline()) {
+                    showOfflineNotice("stream \"${track.title}\"")
+                } else {
+                    showSnackbar("Could not find a playable stream for \"${track.title}\"")
+                }
                 return@launch
             }
 
@@ -2189,6 +2337,13 @@ class AfterLifeViewModel(
                 }
 
                 // 2. Fetch from LRCLIB + Afterlife API in parallel, preferring time-synced LRC.
+                if (!connectivityObserver.isCurrentlyOnline()) {
+                    attemptedSyncedLyricsKeys.remove(attemptKey)
+                    if (force) {
+                        showOfflineNotice("fetch online lyrics")
+                    }
+                    return@launch
+                }
                 val bestOnline = fetchBestLyricsFromAllSources(currentTrack)
                 val bestText = bestOnline?.trim()?.takeIf { it.isNotBlank() }
                 val bestIsSynced = bestText != null && LyricsParser.parse(bestText).isSynced
@@ -2300,6 +2455,10 @@ class AfterLifeViewModel(
     // --- Cover / Tag Matcher for Existing Local Tracks ---
 
     fun openCoverMatcherForTrack(track: TrackEntity) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("search online covers & tags")
+            return
+        }
         _matchingTrack.value = track
         val query = listOf(track.title, track.artist)
             .filter { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
@@ -2313,6 +2472,11 @@ class AfterLifeViewModel(
     }
 
     fun searchCoverMatches(query: String) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            _coverMatchResults.value = UiLoadState.Error("You're offline. Turn on internet to search covers.")
+            showOfflineNotice("search online covers & tags")
+            return
+        }
         viewModelScope.launch {
             _coverMatchResults.value = UiLoadState.Loading
             val result = apiRepository.searchSongs(query, limit = 10)
@@ -2354,6 +2518,10 @@ class AfterLifeViewModel(
         track: OnlineTrack,
         preloadedLyrics: String? = null
     ) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("download songs")
+            return
+        }
         downloadManager.enqueueOnlineTrack(track, preloadedLyrics = preloadedLyrics)
         currentUserId?.let { uid ->
             viewModelScope.launch {
@@ -2378,6 +2546,10 @@ class AfterLifeViewModel(
     }
 
     fun retryDownload(task: DownloadTaskEntity) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("retry downloads")
+            return
+        }
         downloadManager.retryTask(task)
     }
 
@@ -2474,6 +2646,10 @@ class AfterLifeViewModel(
     }
 
     fun autoFetchLyricsForTarget(target: LyricsTarget) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("fetch online lyrics")
+            return
+        }
         when (target) {
             is LyricsTarget.LibraryTrack -> {
                 viewModelScope.launch {

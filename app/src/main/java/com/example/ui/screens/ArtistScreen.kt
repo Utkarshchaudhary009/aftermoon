@@ -50,6 +50,7 @@ import com.example.ui.components.ArtistAlbumCard
 import com.example.ui.components.ArtistHeroHeader
 import com.example.ui.components.ArtistProfileSkeleton
 import com.example.ui.components.ArtistTopSongRow
+import com.example.ui.components.OfflineNoticeCard
 import com.example.ui.components.SimilarArtistCard
 import com.example.ui.components.TrackRowItem
 import com.example.ui.theme.rememberArtworkDynamicPalette
@@ -63,11 +64,13 @@ fun ArtistDetailScreen(
     localTracks: List<TrackEntity>,
     allLibraryTracks: List<TrackEntity>,
     profileState: UiLoadState<ArtistProfileData>,
+    isOnline: Boolean = true,
     fallbackCoverPath: String?,
     downloadTasks: List<DownloadTaskEntity>,
     playbackState: PlaybackUiState,
     onBack: () -> Unit,
     onRefreshProfile: () -> Unit,
+    onOpenInternetSettings: () -> Unit = {},
     onPlayLocalTracks: (List<TrackEntity>, Int, Boolean?) -> Unit,
     onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadOnlineTrack: (OnlineTrack) -> Unit,
@@ -87,7 +90,7 @@ fun ArtistDetailScreen(
     BackHandler(onBack = onBack)
 
     val profile = (profileState as? UiLoadState.Success)?.data
-    val isLoadingProfile = profileState is UiLoadState.Loading || profileState is UiLoadState.Idle
+    val isLoadingProfile = isOnline && (profileState is UiLoadState.Loading || profileState is UiLoadState.Idle)
     val displayName = profile?.name?.takeIf { it.isNotBlank() } ?: artistName
     val heroImageUrl = profile?.heroImageUrl
     val dynamicPalette = rememberArtworkDynamicPalette(heroImageUrl ?: fallbackCoverPath)
@@ -175,8 +178,22 @@ fun ArtistDetailScreen(
             )
         }
 
-        // YouTube-style shimmer skeleton while full artist profile resolves
-        if (isLoadingProfile && profile == null) {
+        // Offline notice or shimmer skeleton while online artist profile resolves
+        if (!isOnline && profile == null) {
+            item(key = "profile_offline") {
+                OfflineNoticeCard(
+                    title = "You're offline",
+                    message = if (localTracks.isNotEmpty()) {
+                        "Your downloaded songs are ready below. Turn on internet for top songs, albums, and bio."
+                    } else {
+                        "Turn on Wi-Fi or mobile data to load top songs, albums, and artist bio."
+                    },
+                    onOpenInternetSettings = onOpenInternetSettings,
+                    compact = localTracks.isNotEmpty(),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                )
+            }
+        } else if (isLoadingProfile && profile == null) {
             item(key = "profile_loading") {
                 ArtistProfileSkeleton()
             }

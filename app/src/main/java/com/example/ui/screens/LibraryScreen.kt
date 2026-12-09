@@ -90,6 +90,7 @@ import com.example.playback.PlaybackUiState
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.ArtworkTier
+import com.example.ui.components.ConnectivityStatusBanner
 import com.example.ui.components.ShimmerSurface
 import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
@@ -130,11 +131,15 @@ fun LibraryScreen(
     activeDownloadCount: Int,
     failedDownloadCount: Int,
     hasAppUpdate: Boolean,
+    isOnline: Boolean,
+    recentlyReconnected: Boolean,
     playbackState: PlaybackUiState,
     onFilterChange: (LibraryFilter) -> Unit,
     onSelectHomeMood: (HomeMoodFilter) -> Unit,
     onRefreshHomeFeed: () -> Unit,
     onLoadMoreFeed: () -> Unit,
+    onOpenInternetSettings: () -> Unit,
+    onGoToLibrary: () -> Unit,
     onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadOnlineTrack: (OnlineTrack) -> Unit,
     onOpenSearch: () -> Unit,
@@ -308,6 +313,13 @@ fun LibraryScreen(
                 )
             }
 
+            // Slim Spotify/Apple-style connectivity status pill
+            ConnectivityStatusBanner(
+                isOnline = isOnline,
+                recentlyReconnected = recentlyReconnected,
+                onOpenInternetSettings = onOpenInternetSettings
+            )
+
             when (surfaceMode) {
                 AppSurfaceMode.LISTEN -> {
                     if (allTracksCount == 0 && isImporting) {
@@ -350,6 +362,7 @@ fun LibraryScreen(
                         ) {
                             homeEndlessFeedItems(
                                 selectedMood = selectedHomeMood,
+                                isOnline = isOnline,
                                 discoveryState = homeDiscoveryState,
                                 primaryShelves = homeDiscoveryShelves,
                                 endlessShelves = endlessDiscoveryShelves,
@@ -362,6 +375,8 @@ fun LibraryScreen(
                                 playbackState = playbackState,
                                 onSelectMood = onSelectHomeMood,
                                 onRefresh = onRefreshHomeFeed,
+                                onOpenInternetSettings = onOpenInternetSettings,
+                                onGoToLibrary = onGoToLibrary,
                                 onResolveArtistAvatar = onResolveArtistAvatar,
                                 onOpenArtist = onOpenArtist,
                                 onOpenSuggestedMix = onOpenSuggestedMix,

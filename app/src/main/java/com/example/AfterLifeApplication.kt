@@ -88,6 +88,8 @@ class AppContainer(application: Application) {
     val localSyncService: LocalSyncService = LocalSyncService(context)
     val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
     val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
+    val connectivityObserver: com.example.util.ConnectivityObserver =
+        com.example.util.ConnectivityObserver(context)
 }
 
 class AfterLifeApplication : Application(), ImageLoaderFactory {

@@ -73,6 +73,7 @@ import com.example.data.discovery.OnboardingArtistCatalog
 import com.example.data.discovery.OnboardingRegionFilter
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.ArtworkTier
+import com.example.ui.components.OfflineNoticeCard
 import com.example.ui.viewmodel.OnboardingArtistSlot
 import kotlin.math.ceil
 
@@ -93,6 +94,8 @@ fun ArtistOnboardingScreen(
     selectedRegion: OnboardingRegionFilter,
     artistAvatarUrls: Map<String, String>,
     isEditMode: Boolean,
+    isOnline: Boolean = true,
+    onOpenInternetSettings: () -> Unit = {},
     onConfigureGrid: (columns: Int, initialRows: Int, countryCode: String) -> Unit,
     onSelectRegion: (OnboardingRegionFilter) -> Unit,
     onToggleArtist: (slotId: Int, columns: Int) -> Unit,
@@ -287,6 +290,16 @@ fun ArtistOnboardingScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (!isOnline) {
+                        Spacer(Modifier.height(12.dp))
+                        OfflineNoticeCard(
+                            title = "You're offline",
+                            message = "Turn on internet for artist photos and live suggestions, or tap Scan for local music.",
+                            onOpenInternetSettings = onOpenInternetSettings,
+                            compact = true
+                        )
                     }
                 }
             }

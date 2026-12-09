@@ -191,11 +191,13 @@ fun UnifiedSearchOverlay(
     artistAvatarUrls: Map<String, String>,
     allLibraryTracks: List<TrackEntity>,
     onlineState: UiLoadState<SearchCatalogResults>,
+    isOnline: Boolean = true,
     downloadTasks: List<DownloadTaskEntity>,
     playbackState: PlaybackUiState,
     tasteProfile: UserTasteProfile = UserTasteProfile(),
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
+    onOpenInternetSettings: () -> Unit = {},
     onSelectSearchSuggestion: (String) -> Unit,
     onRecordRecentSearch: (String) -> Unit,
     onRemoveRecentSearch: (String) -> Unit,
@@ -927,7 +929,21 @@ fun UnifiedSearchOverlay(
                     }
                 }
 
-                when (onlineState) {
+                if (!isOnline && onlineState !is UiLoadState.Success) {
+                    item(key = "search_offline_notice") {
+                        com.example.ui.components.OfflineNoticeCard(
+                            title = "Online catalog unavailable offline",
+                            message = if (hasAnyResults) {
+                                "Showing matches from your Library. Turn on internet to search millions of songs."
+                            } else {
+                                "No local matches found. Turn on internet to search songs, artists, and albums."
+                            },
+                            onOpenInternetSettings = onOpenInternetSettings,
+                            compact = true,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                        )
+                    }
+                } else when (onlineState) {
                     is UiLoadState.Loading -> {
                         item(key = "search_loading") {
                             Box(modifier = Modifier.padding(top = 6.dp)) {

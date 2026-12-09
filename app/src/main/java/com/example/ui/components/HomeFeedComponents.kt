@@ -80,6 +80,7 @@ private val activeDownloadStatuses = setOf(
  */
 fun LazyListScope.homeEndlessFeedItems(
     selectedMood: HomeMoodFilter,
+    isOnline: Boolean,
     discoveryState: UiLoadState<HomeDiscoveryBundle>,
     primaryShelves: List<HomeDiscoveryShelf>,
     endlessShelves: List<HomeDiscoveryShelf>,
@@ -92,6 +93,8 @@ fun LazyListScope.homeEndlessFeedItems(
     playbackState: PlaybackUiState,
     onSelectMood: (HomeMoodFilter) -> Unit,
     onRefresh: () -> Unit,
+    onOpenInternetSettings: () -> Unit,
+    onGoToLibrary: () -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
@@ -224,8 +227,19 @@ fun LazyListScope.homeEndlessFeedItems(
         }
     }
 
-    // 3. Loading / Error states for primary discovery shelves
-    when (discoveryState) {
+    // 3. Offline / Loading / Error states for primary discovery shelves
+    if (!isOnline && primaryShelves.isEmpty()) {
+        item(key = "home_discovery_offline") {
+            Spacer(Modifier.height(16.dp))
+            OfflineNoticeCard(
+                title = "You're offline",
+                message = "Turn on Wi-Fi or mobile data to discover new songs, albums, and playlists.",
+                onOpenInternetSettings = onOpenInternetSettings,
+                secondaryActionLabel = "Go to Library",
+                onSecondaryAction = onGoToLibrary
+            )
+        }
+    } else when (discoveryState) {
         is UiLoadState.Loading, UiLoadState.Idle -> {
             if (primaryShelves.isEmpty()) {
                 item(key = "home_discovery_skeleton") {

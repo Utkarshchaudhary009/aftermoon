@@ -682,11 +682,13 @@ fun SimilarArtistCard(
 fun AlbumTracklistSheet(
     album: OnlineAlbum,
     tracksState: UiLoadState<List<OnlineTrack>>,
+    isOnline: Boolean = true,
     allLibraryTracks: List<TrackEntity>,
     downloadTasks: List<DownloadTaskEntity>,
     playbackState: PlaybackUiState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
+    onOpenInternetSettings: () -> Unit = {},
     onPlayLocalTrack: (TrackEntity) -> Unit,
     onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadOnlineTrack: (OnlineTrack) -> Unit,
@@ -756,7 +758,16 @@ fun AlbumTracklistSheet(
 
             Spacer(Modifier.height(14.dp))
 
-            when (tracksState) {
+            if (!isOnline && tracksState !is UiLoadState.Success) {
+                OfflineNoticeCard(
+                    title = "You're offline",
+                    message = "Turn on Wi-Fi or mobile data to load this tracklist.",
+                    onOpenInternetSettings = onOpenInternetSettings,
+                    secondaryActionLabel = "Retry",
+                    onSecondaryAction = onRetry,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 18.dp)
+                )
+            } else when (tracksState) {
                 is UiLoadState.Idle, UiLoadState.Loading -> {
                     AlbumTracklistSkeleton(count = 7)
                 }
