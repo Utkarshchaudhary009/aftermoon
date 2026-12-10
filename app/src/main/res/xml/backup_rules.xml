@@ -4,8 +4,6 @@
     <include domain="database" path="afterlife_offline.db" />
     <include domain="file" path="datastore/" />
     <include domain="sharedpref" path="." />
-    <!-- Exclude large downloaded audio binaries & transient artwork caches to stay well under the 25MB quota -->
-    <exclude domain="external" path="." />
-    <exclude domain="file" path="music/" />
-    <exclude domain="file" path="covers/" />
+    <!-- Only the include entries above are backed up, so large downloaded audio binaries
+         and transient artwork caches are excluded by this allow-list automatically. -->
 </full-backup-content>

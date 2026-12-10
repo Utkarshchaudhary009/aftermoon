@@ -4,14 +4,10 @@
         <include domain="database" path="afterlife_offline.db" />
         <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
-        <exclude domain="external" path="." />
-        <exclude domain="file" path="music/" />
-        <exclude domain="file" path="covers/" />
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="afterlife_offline.db" />
         <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
-        <exclude domain="file" path="covers/" />
     </device-transfer>
 </data-extraction-rules>
