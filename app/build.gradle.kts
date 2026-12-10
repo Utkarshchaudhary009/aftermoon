@@ -18,7 +18,7 @@ android {
     val githubRepo = (project.findProperty("githubRepo") as? String)?.trim()?.ifBlank { null }
       ?: "Utkarshchaudhary009/aftermoon"
 
-    applicationId = "com.aistudio.pulsedeck.kxmrqt"
+    applicationId = "com.afterlife"
     minSdk = 24
     targetSdk = 36
     versionCode = if (buildRunNumber > 0) buildRunNumber else 1
