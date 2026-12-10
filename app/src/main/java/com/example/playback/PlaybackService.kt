@@ -36,6 +36,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import com.example.AfterLifeApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.max
 
 /**
@@ -49,6 +57,7 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var bitmapLoaderExecutor: ListeningExecutorService? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -126,6 +135,18 @@ class PlaybackService : MediaSessionService() {
             .build()
         notificationProvider.setSmallIcon(R.drawable.ic_notification_music)
         setMediaNotificationProvider(notificationProvider)
+
+        val prefs = (application as? AfterLifeApplication)?.container?.playbackPreferences
+        if (prefs != null) {
+            serviceScope.launch {
+                prefs.settingsFlow
+                    .map { it.pauseOnHeadsetDisconnect }
+                    .distinctUntilChanged()
+                    .collect { pauseOnDisconnect ->
+                        player.setHandleAudioBecomingNoisy(pauseOnDisconnect)
+                    }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -147,6 +168,7 @@ class PlaybackService : MediaSessionService() {
         }
         bitmapLoaderExecutor?.shutdownNow()
         bitmapLoaderExecutor = null
+        serviceScope.cancel()
         super.onDestroy()
     }
 

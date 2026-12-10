@@ -30,6 +30,9 @@ interface TrackDao {
     )
     suspend fun getAllTracksOnce(): List<TrackEntity>
 
+    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    suspend fun getAllTracksWithLyricsOnce(): List<TrackEntity>
+
     @Query("SELECT audioUri FROM tracks")
     suspend fun getAllAudioUris(): List<String>
 
@@ -117,6 +120,9 @@ interface TrackDao {
 
     @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId")
     suspend fun updateLyrics(trackId: Long, lyrics: String?)
+
+    @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId AND (lyrics IS NULL OR TRIM(lyrics) = '')")
+    suspend fun updateLyricsIfBlank(trackId: Long, lyrics: String)
 
     @Query("UPDATE tracks SET coverArtPath = :coverArtPath WHERE id = :trackId")
     suspend fun updateCoverArtPath(trackId: Long, coverArtPath: String?)
@@ -284,6 +290,9 @@ interface DownloadTaskDao {
 interface ListeningEventDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEvent(event: ListeningEventEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertEventsIgnoreDuplicates(events: List<ListeningEventEntity>): List<Long>
 
     @Query("SELECT * FROM listening_events WHERE sessionKey = :sessionKey LIMIT 1")
     suspend fun getEventBySessionKey(sessionKey: String): ListeningEventEntity?

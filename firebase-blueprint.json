@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated listener profile and cloud sync summary for AfterLife player.",
+      "description": "Authenticated listener profile, full preferences, custom themes, Bluetooth settings, taste profile, last playback session, and recent listening insights snapshot.",
       "type": "object",
       "properties": {
         "userId": {
@@ -16,6 +16,90 @@
         "totalPlays": {
           "type": "integer",
           "description": "Cumulative song play counter synced across devices."
+        },
+        "totalListenTimeMs": {
+          "type": "integer",
+          "description": "Cumulative listening duration in milliseconds."
+        },
+        "topArtists": {
+          "type": "array",
+          "description": "Computed top artists list."
+        },
+        "topGenres": {
+          "type": "array",
+          "description": "Computed top genres list."
+        },
+        "skippedArtists": {
+          "type": "array",
+          "description": "Artists frequently skipped by the user."
+        },
+        "peakListeningSlot": {
+          "type": "string",
+          "description": "Peak listening time-of-day label."
+        },
+        "recentSearches": {
+          "type": "array",
+          "description": "Recent search queries."
+        },
+        "selectedTasteArtists": {
+          "type": "array",
+          "description": "User-selected favorite artists from taste onboarding."
+        },
+        "hasCompletedOnboarding": {
+          "type": "boolean",
+          "description": "Whether the user has completed initial artist taste onboarding."
+        },
+        "themeMode": {
+          "type": "integer",
+          "description": "Selected default theme mode ordinal."
+        },
+        "activeCustomThemeId": {
+          "type": "string",
+          "description": "Optional active custom theme ID."
+        },
+        "customThemesJson": {
+          "type": "string",
+          "description": "Bounded JSON array of saved custom themes from Theme Studio."
+        },
+        "playbackSpeed": {
+          "type": "number",
+          "description": "Preferred playback speed multiplier."
+        },
+        "gaplessPlayback": {
+          "type": "boolean",
+          "description": "Whether gapless playback is enabled."
+        },
+        "crossfadeSeconds": {
+          "type": "integer",
+          "description": "Crossfade duration in seconds."
+        },
+        "shuffleEnabled": {
+          "type": "boolean",
+          "description": "Whether shuffle mode is enabled."
+        },
+        "repeatMode": {
+          "type": "integer",
+          "description": "Repeat mode ordinal."
+        },
+        "rememberBluetoothVolume": {
+          "type": "boolean",
+          "description": "Whether per-device Bluetooth volume memory is enabled."
+        },
+        "pauseOnHeadsetDisconnect": {
+          "type": "boolean",
+          "description": "Whether playback pauses when headset disconnects."
+        },
+        "deviceVolumesJson": {
+          "type": "string",
+          "description": "Bounded JSON map of remembered per-device volume percentages."
+        },
+        "lastPlaybackSessionJson": {
+          "type": "string",
+          "description": "Bounded JSON snapshot of the last playing song, queue, and timestamp."
+        },
+        "listeningEventsJson": {
+          "type": "string",
+          "description": "Bounded compact JSON snapshot of recent listening insight events."
         },
         "createdAt": {
           "type": "string",
@@ -70,7 +154,7 @@
     },
     "CloudSavedTrack": {
       "title": "CloudSavedTrack",
-      "description": "Cloud-backed favorite or catalog song metadata so users can restore favorites and redownload tracks across devices.",
+      "description": "Cloud-backed favorite or catalog song metadata including stats and saved lyrics so users can restore favorites, playlists, lyrics, and redownload tracks across devices.",
       "type": "object",
       "properties": {
         "userId": {
@@ -88,6 +172,10 @@
         "album": {
           "type": "string",
           "description": "Optional album name."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Optional genre label."
         },
         "releaseYear": {
           "type": "string",
@@ -109,6 +197,26 @@
           "type": "boolean",
           "description": "Whether the track is marked as a favorite."
         },
+        "playCount": {
+          "type": "integer",
+          "description": "Cumulative play count."
+        },
+        "skipCount": {
+          "type": "integer",
+          "description": "Cumulative skip count."
+        },
+        "totalListenedMs": {
+          "type": "integer",
+          "description": "Cumulative milliseconds listened."
+        },
+        "lastPlayedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when last played."
+        },
+        "lyrics": {
+          "type": "string",
+          "description": "Optional saved or synced LRC/plain lyrics text."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -126,7 +234,7 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Per-user profile and listening count document isolated by Firebase Auth UID."
+      "description": "Per-user profile, settings, themes, taste profile, and listening insights snapshot isolated by Firebase Auth UID."
     },
     "/users/{userId}/playlists/{playlistId}": {
       "schema": { "$ref": "#/entities/CloudPlaylist" },
@@ -134,7 +242,7 @@
     },
     "/users/{userId}/saved_tracks/{trackId}": {
       "schema": { "$ref": "#/entities/CloudSavedTrack" },
-      "description": "Per-user cloud-backed favorites and iTunes track metadata for cross-device sync."
+      "description": "Per-user cloud-backed favorites, stats, lyrics, and catalog track metadata for cross-device restore."
     }
   }
 }

@@ -9,17 +9,24 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -75,6 +82,8 @@ fun AddTrackToPlaylistSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .imePadding()
                 .padding(horizontal = 16.dp)
         ) {
             Text(
@@ -138,7 +147,8 @@ fun AddTrackToPlaylistSheet(
                             PlaylistMosaicArtwork(
                                 coverPaths = summary.coverPaths,
                                 modifier = Modifier.size(44.dp),
-                                cornerRadius = 8.dp
+                                cornerRadius = 8.dp,
+                                fallbackSeed = summary.playlist.name
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -172,7 +182,10 @@ fun EditTrackMetadataDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit Track Metadata") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -244,6 +257,8 @@ fun MatchCoverSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .imePadding()
                 .padding(horizontal = 16.dp)
         ) {
             Text(
@@ -329,7 +344,8 @@ fun MatchCoverSheet(
                                         AlbumArtwork(
                                             remoteUrl = candidate.coverUrl,
                                             size = 54.dp,
-                                            cornerRadius = 10.dp
+                                            cornerRadius = 10.dp,
+                                            fallbackSeed = candidate.title
                                         )
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {

@@ -82,6 +82,8 @@ class MusicRepository(
 
     suspend fun getAllTracksOnce(): List<TrackEntity> = trackDao.getAllTracksOnce()
 
+    suspend fun getAllTracksWithLyricsOnce(): List<TrackEntity> = trackDao.getAllTracksWithLyricsOnce()
+
     suspend fun getAllPlaylistsOnce(): List<PlaylistEntity> = playlistDao.getAllPlaylistsOnce()
 
     suspend fun getTracksForPlaylistOnce(playlistId: Long): List<TrackEntity> =
@@ -792,6 +794,16 @@ class MusicRepository(
         updated
     }
 
+    suspend fun updateTrackLyricsIfBlank(trackId: Long, lyrics: String?) = withContext(Dispatchers.IO) {
+        val cleaned = lyrics
+            ?.replace("\r\n", "\n")
+            ?.replace('\r', '\n')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: return@withContext
+        trackDao.updateLyricsIfBlank(trackId, cleaned)
+    }
+
     suspend fun extractAndCacheEmbeddedLyrics(track: TrackEntity): TrackEntity? = withContext(Dispatchers.IO) {
         if (!track.lyrics.isNullOrBlank()) return@withContext track
         val extracted = metadataParser.extractEmbeddedLyrics(track.audioUri) ?: return@withContext null
@@ -854,6 +866,41 @@ class MusicRepository(
 
     suspend fun getRecentListeningEventsOnce(limit: Int = 1000): List<com.example.data.local.ListeningEventEntity> =
         listeningEventDao.getRecentEventsOnce(limit)
+
+    suspend fun importListeningEvents(
+        events: List<com.example.data.local.ListeningEventEntity>
+    ): Int = withContext(Dispatchers.IO) {
+        if (events.isEmpty()) return@withContext 0
+        val existingTracks = trackDao.getAllTracksOnce()
+        val trackIdByKey = existingTracks.associate { track ->
+            "${normalizeIdentityToken(track.title)}|${extractPrimaryArtistToken(track.artist)}" to track.id
+        }
+        val trackIdByCatalog = existingTracks.mapNotNull { track ->
+            track.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { it to track.id }
+        }.toMap()
+
+        val normalized = events.mapNotNull { ev ->
+            val cleanTitle = ev.title.trim()
+            val cleanArtist = ev.artist.trim().ifBlank { "Unknown Artist" }
+            if (cleanTitle.isBlank()) return@mapNotNull null
+            val resolvedTrackId = ev.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { trackIdByCatalog[it] }
+                ?: trackIdByKey["${normalizeIdentityToken(cleanTitle)}|${extractPrimaryArtistToken(cleanArtist)}"]
+                ?: 0L
+            val stableSessionKey = ev.sessionKey?.takeIf { it.isNotBlank() }
+                ?: "imp_${ev.startedAt}_${normalizeIdentityToken(cleanTitle).take(24)}_${extractPrimaryArtistToken(cleanArtist).take(20)}"
+            ev.copy(
+                id = 0L,
+                trackId = resolvedTrackId,
+                title = cleanTitle,
+                artist = cleanArtist,
+                sessionKey = stableSessionKey
+            )
+        }
+        if (normalized.isEmpty()) return@withContext 0
+        val inserted = listeningEventDao.insertEventsIgnoreDuplicates(normalized)
+        listeningEventDao.pruneOldEvents(1500)
+        inserted.count { it > 0L }
+    }
 
     suspend fun mergeCloudListeningStats(
         trackId: Long,

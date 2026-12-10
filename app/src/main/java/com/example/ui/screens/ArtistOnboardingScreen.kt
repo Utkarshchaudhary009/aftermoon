@@ -23,15 +23,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -93,6 +98,7 @@ fun ArtistOnboardingScreen(
     slots: List<OnboardingArtistSlot>,
     selectedRegion: OnboardingRegionFilter,
     artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String> = emptySet(),
     isEditMode: Boolean,
     isOnline: Boolean = true,
     onOpenInternetSettings: () -> Unit = {},
@@ -120,6 +126,7 @@ fun ArtistOnboardingScreen(
             .background(backgroundColor)
             .testTag("artist_onboarding_screen")
     ) {
+        val isCompactHeight = maxHeight < 500.dp
         val contentMaxWidth = maxWidth.coerceAtMost(960.dp)
         val columns = when {
             maxWidth < 480.dp -> 3
@@ -132,13 +139,14 @@ fun ArtistOnboardingScreen(
         val columnSpacing = if (columns >= 5) 14.dp else 10.dp
         val gridInnerWidth = (contentMaxWidth - horizontalPadding * 2).coerceAtLeast(240.dp)
         val cellWidth = (gridInnerWidth - columnSpacing * (columns - 1)) / columns
-        val ringDiameter = (cellWidth - 10.dp).coerceIn(76.dp, 112.dp)
+        val ringDiameter = (cellWidth - 10.dp).coerceIn(if (isCompactHeight) 68.dp else 76.dp, 112.dp)
         val estimatedRowHeight = ringDiameter + 54.dp
         // Account for status bar + header + region pills + sticky bottom CTA clearance
-        val usableGridHeight = (maxHeight - 252.dp).coerceAtLeast(320.dp)
+        val usableGridHeight = (maxHeight - if (isCompactHeight) 172.dp else 252.dp)
+            .coerceAtLeast(if (isCompactHeight) 180.dp else 320.dp)
         val initialRows = ceil(usableGridHeight / estimatedRowHeight)
             .toInt()
-            .coerceIn(3, 5)
+            .coerceIn(if (isCompactHeight) 2 else 3, 5)
 
         LaunchedEffect(columns, initialRows, countryCode) {
             onConfigureGrid(columns, initialRows, countryCode)
@@ -152,12 +160,13 @@ fun ArtistOnboardingScreen(
                 .widthIn(max = 960.dp)
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .testTag("artist_onboarding_grid"),
             contentPadding = PaddingValues(
                 start = horizontalPadding,
                 end = horizontalPadding,
-                top = 12.dp,
-                bottom = 132.dp
+                top = if (isCompactHeight) 6.dp else 12.dp,
+                bottom = if (isCompactHeight) 96.dp else 132.dp
             )
         ) {
             item(key = "onboarding_header") {
@@ -316,9 +325,15 @@ fun ArtistOnboardingScreen(
                     horizontalArrangement = Arrangement.spacedBy(columnSpacing)
                 ) {
                     rowSlots.forEach { slot ->
+                        val resolvedUrl = slot.imageUrl ?: artistAvatarUrls[slot.name]
+                        val isPendingAvatar = isOnline &&
+                            resolvedUrl.isNullOrBlank() &&
+                            slot.name.trim() !in settledArtistAvatars
                         OnboardingArtistTile(
                             slot = slot,
-                            remoteImageUrl = slot.imageUrl ?: artistAvatarUrls[slot.name],
+                            remoteImageUrl = resolvedUrl,
+                            isOnline = isOnline,
+                            isPendingAvatar = isPendingAvatar,
                             ringDiameter = ringDiameter,
                             onResolveAvatar = { onResolveArtistAvatar(slot.name) },
                             onClick = { onToggleArtist(slot.slotId, columns) },
@@ -368,7 +383,8 @@ fun ArtistOnboardingScreen(
                     )
                 )
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 20.dp, vertical = if (isCompactHeight) 8.dp else 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Button(
@@ -388,7 +404,7 @@ fun ArtistOnboardingScreen(
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(if (isCompactHeight) 48.dp else 54.dp)
                     .testTag("onboarding_done_button")
             ) {
                 if (canFinish) {
@@ -417,6 +433,8 @@ fun ArtistOnboardingScreen(
 private fun OnboardingArtistTile(
     slot: OnboardingArtistSlot,
     remoteImageUrl: String?,
+    isOnline: Boolean,
+    isPendingAvatar: Boolean,
     ringDiameter: Dp,
     onResolveAvatar: () -> Unit,
     onClick: () -> Unit,
@@ -433,8 +451,8 @@ private fun OnboardingArtistTile(
     )
     val artworkSize = (ringDiameter - 8.dp).coerceAtLeast(64.dp)
 
-    LaunchedEffect(slot.name) {
-        if (remoteImageUrl.isNullOrBlank()) {
+    LaunchedEffect(slot.name, isOnline) {
+        if (isOnline && remoteImageUrl.isNullOrBlank()) {
             onResolveAvatar()
         }
     }
@@ -487,7 +505,9 @@ private fun OnboardingArtistTile(
                             remoteUrl = remoteImageUrl,
                             size = artworkSize,
                             cornerRadius = artworkSize / 2,
-                            tier = ArtworkTier.PORTRAIT
+                            tier = ArtworkTier.PORTRAIT,
+                            isPendingSource = isPendingAvatar,
+                            fallbackSeed = displayName
                         )
                     }
                 }

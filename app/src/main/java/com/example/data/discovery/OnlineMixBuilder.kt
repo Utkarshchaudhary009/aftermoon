@@ -123,17 +123,20 @@ class OnlineMixBuilder(
                 mixTracks = dailyDiscovery
             )?.let { mixes += it }
 
-            // 2. Taste Mix 1, Mix 2, Mix 3 (Spotify Daily Mix style)
+            // 2. Artist-anchored Radio mixes (e.g., "Arijit Singh Radio")
             tasteClusters.forEach { (num, clusterArtists, rawTracks) ->
                 val cleaned = dedupeTracks(rawTracks, maxPerArtist = 3, limit = 18)
-                val subtitle = if (clusterArtists.size >= 2) {
-                    "${clusterArtists[0]}, ${clusterArtists[1]} & more"
-                } else {
-                    "${clusterArtists.firstOrNull().orEmpty()} & kindred artists"
+                val anchor = clusterArtists.firstOrNull()?.trim().orEmpty()
+                val buddy = clusterArtists.getOrNull(1)?.trim().orEmpty()
+                val title = if (anchor.isNotBlank()) "$anchor Radio" else "Discovery Radio"
+                val subtitle = when {
+                    buddy.isNotBlank() -> "With $buddy & kindred artists"
+                    anchor.isNotBlank() -> "Similar sounds & kindred artists"
+                    else -> "Curated around your listening taste"
                 }
                 buildMix(
                     id = "online_taste_mix_$num",
-                    title = "Mix $num",
+                    title = title,
                     subtitle = subtitle,
                     mixTracks = cleaned
                 )?.let { mixes += it }

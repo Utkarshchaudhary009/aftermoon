@@ -102,4 +102,22 @@
     <string name="settings_app_updates">App Updates</string>
     <string name="settings_check_updates">Check for Updates</string>
     <string name="settings_download_update">Download Latest APK</string>
+
+    <!-- Local Backup & Restore -->
+    <string name="settings_backup_section">Offline Backup &amp; Restore</string>
+    <string name="settings_backup_title">Local Backup File</string>
+    <string name="settings_backup_subtitle">Saves playlists, custom themes, favorites, lyrics, Bluetooth volumes &amp; listening history into one portable file.</string>
+    <string name="settings_backup_export">Export Backup</string>
+    <string name="settings_backup_import">Import Backup</string>
+    <string name="settings_backup_redownload_missing">Re-download %1$d Missing Song(s)</string>
+    <string name="settings_cloud_restore_missing">Restore %1$d Cloud Song(s)</string>
+    <string name="cd_dismiss_backup_restore">Dismiss restore prompt</string>
+
+    <!-- Google Sign-In Troubleshooting -->
+    <string name="settings_signin_troubleshoot">Having trouble signing in?</string>
+    <string name="settings_signin_troubleshoot_title">Release APK Signing Stamp</string>
+    <string name="settings_signin_troubleshoot_body">Google Sign-In checks this APK\'s SHA-1 &amp; SHA-256 stamp against Firebase project gen-lang-client-0029498447. Copy both below, paste them in Firebase Console -&gt; Project Settings -&gt; Your apps -&gt; Add fingerprint, and tap Sign in again.</string>
+    <string name="settings_signin_open_firebase">Open Firebase Console</string>
+    <string name="settings_signin_copy">Copy</string>
+    <string name="settings_signin_copied">Copied</string>
 </resources>

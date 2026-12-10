@@ -19,12 +19,21 @@ data class CloudUserProfile(
     val skippedArtists: List<String> = emptyList(),
     val peakListeningSlot: String? = null,
     val recentSearches: List<String> = emptyList(),
+    val selectedTasteArtists: List<String> = emptyList(),
+    val hasCompletedOnboarding: Boolean? = null,
     val themeMode: Int? = null,
+    val activeCustomThemeId: String? = null,
+    val customThemesJson: String? = null,
     val playbackSpeed: Double? = null,
     val gaplessPlayback: Boolean? = null,
     val crossfadeSeconds: Int? = null,
     val shuffleEnabled: Boolean? = null,
     val repeatMode: Int? = null,
+    val rememberBluetoothVolume: Boolean? = null,
+    val pauseOnHeadsetDisconnect: Boolean? = null,
+    val deviceVolumesJson: String? = null,
+    val lastPlaybackSessionJson: String? = null,
+    val listeningEventsJson: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -60,6 +69,7 @@ data class CloudSavedTrack(
     val skipCount: Long = 0L,
     val totalListenedMs: Long = 0L,
     val lastPlayedAt: Long? = null,
+    val lyrics: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

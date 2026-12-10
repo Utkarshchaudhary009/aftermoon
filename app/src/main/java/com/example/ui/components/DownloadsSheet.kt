@@ -64,7 +64,8 @@ internal fun DownloadTaskRow(
                     localPath = null,
                     remoteUrl = task.spotifyCoverUrl ?: task.ytThumbnailUrl,
                     size = 44.dp,
-                    cornerRadius = 10.dp
+                    cornerRadius = 10.dp,
+                    fallbackSeed = task.title
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {

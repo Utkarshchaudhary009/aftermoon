@@ -14,6 +14,8 @@ import com.example.data.MusicRepository
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.RepeatModeState
+import com.example.data.local.SavedPlaybackSession
+import com.example.data.local.SavedTrackSnapshot
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import java.util.Calendar
@@ -51,6 +53,10 @@ data class PlaybackUiState(
     val gaplessPlayback: Boolean = true,
     val crossfadeSeconds: Int = 0,
     val sleepTimerRemainingMs: Long? = null,
+    val sleepTimerTotalMs: Long? = null,
+    val sleepTimerEndOfTrack: Boolean = false,
+    val isPendingColdResume: Boolean = false,
+    val savedSessionForResume: SavedPlaybackSession? = null,
     val accentColorArgb: Int = DEFAULT_ACCENT_ARGB,
     val errorMessage: String? = null
 ) {
@@ -129,6 +135,10 @@ class PlaybackController(
     private var activeSessionContext: String = "library"
 
     private val queueTracks = mutableListOf<TrackEntity>()
+    private var lastSessionCheckpointAtMs: Long = 0L
+
+    /** Invoked when the user presses Play on a cold-resumed online stream whose URL may have expired. */
+    var onResumeOnlineSessionRequested: ((SavedPlaybackSession) -> Unit)? = null
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
@@ -272,7 +282,7 @@ class PlaybackController(
             } else {
                 persistActiveSessionSnapshot(isPlaybackError = false)
                 stopPositionTicker()
-                persistCurrentPosition()
+                persistCurrentPosition(force = true)
             }
         }
 
@@ -284,11 +294,13 @@ class PlaybackController(
             val controller = mediaController
             val duration = controller?.duration?.takeIf { it > 0L }
                 ?: _uiState.value.currentTrack?.durationMs ?: 0L
+            val clearEndOfTrack = playbackState == Player.STATE_ENDED && _uiState.value.sleepTimerEndOfTrack
             _uiState.update {
                 it.copy(
                     isBuffering = buffering,
                     durationMs = duration,
-                    positionMs = controller?.currentPosition?.coerceAtLeast(0L) ?: it.positionMs
+                    positionMs = controller?.currentPosition?.coerceAtLeast(0L) ?: it.positionMs,
+                    sleepTimerEndOfTrack = if (clearEndOfTrack) false else it.sleepTimerEndOfTrack
                 )
             }
         }
@@ -298,7 +310,13 @@ class PlaybackController(
             codecRecoveryAttempts = 0
             val controller = mediaController
             val state = _uiState.value
-            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            val isAutoOrRepeatTransition = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            if (state.sleepTimerEndOfTrack && isAutoOrRepeatTransition) {
+                interTrackGapJob?.cancel()
+                controller?.pause()
+                _uiState.update { it.copy(sleepTimerEndOfTrack = false) }
+            } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
                 state.crossfadeSeconds == 0 &&
                 !state.gaplessPlayback &&
                 controller != null &&
@@ -322,6 +340,7 @@ class PlaybackController(
                 nextTrack = nextTrack
             )
             syncCurrentTrackFromPlayer()
+            persistCurrentPosition(force = true)
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -414,6 +433,8 @@ class PlaybackController(
             if (controller.mediaItemCount > 0) {
                 syncCurrentTrackFromPlayer()
                 if (controller.isPlaying) startPositionTicker()
+            } else {
+                restoreColdStartSession()
             }
             controller
         } catch (e: Exception) {
@@ -425,12 +446,14 @@ class PlaybackController(
     fun playTracks(
         tracks: List<TrackEntity>,
         startIndex: Int = 0,
-        shuffle: Boolean? = null
+        shuffle: Boolean? = null,
+        startPositionMs: Long = 0L
     ) {
         if (tracks.isEmpty()) return
         scope.launch {
             val controller = connectToService() ?: return@launch
             val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+            val safePos = startPositionMs.coerceAtLeast(0L)
 
             queueTracks.clear()
             queueTracks.addAll(tracks)
@@ -445,7 +468,7 @@ class PlaybackController(
             }
 
             resetAudioTransitionState(controller)
-            controller.setMediaItems(mediaItems, safeIndex, 0L)
+            controller.setMediaItems(mediaItems, safeIndex, safePos)
             controller.prepare()
             controller.play()
 
@@ -456,12 +479,15 @@ class PlaybackController(
                     currentIndex = safeIndex,
                     currentTrack = targetTrack,
                     durationMs = targetTrack.durationMs,
-                    positionMs = 0L,
+                    positionMs = safePos,
                     isSmartShuffleActive = false,
                     activeSmartShufflePlaylistId = null,
+                    isPendingColdResume = false,
+                    savedSessionForResume = null,
                     errorMessage = null
                 )
             }
+            persistCurrentPosition(force = true)
         }
     }
 
@@ -505,16 +531,35 @@ class PlaybackController(
                     shuffleEnabled = false,
                     isSmartShuffleActive = true,
                     activeSmartShufflePlaylistId = playlistId,
+                    isPendingColdResume = false,
+                    savedSessionForResume = null,
                     errorMessage = null
                 )
             }
+            persistCurrentPosition(force = true)
         }
     }
 
     fun togglePlayPause() {
         scope.launch {
             val controller = connectToService() ?: return@launch
-            if (controller.mediaItemCount == 0) return@launch
+            if (controller.mediaItemCount == 0) {
+                val state = _uiState.value
+                val saved = state.savedSessionForResume
+                if (state.isPendingColdResume && saved != null) {
+                    val resumeSession = saved.copy(positionMs = state.positionMs.coerceAtLeast(0L))
+                    if (resumeSession.currentTrack.sourceType == TrackSourceType.ONLINE_STREAM) {
+                        val callback = onResumeOnlineSessionRequested
+                        if (callback != null) {
+                            _uiState.update { it.copy(isBuffering = true, errorMessage = null) }
+                            callback(resumeSession)
+                            return@launch
+                        }
+                    }
+                    resumeSavedLocalSession(resumeSession)
+                }
+                return@launch
+            }
             if (controller.isPlaying) {
                 controller.pause()
             } else {
@@ -524,6 +569,80 @@ class PlaybackController(
                 controller.play()
             }
         }
+    }
+
+    private suspend fun restoreColdStartSession() {
+        val saved = withContext(Dispatchers.IO) {
+            preferences.getSavedPlaybackSessionOnce()
+        } ?: return
+
+        val restoredQueue = saved.queueSnapshots.map { it.toTrackEntity() }.ifEmpty {
+            listOf(saved.currentTrack.toTrackEntity())
+        }
+        val safeIdx = saved.queueIndex.coerceIn(0, restoredQueue.lastIndex)
+        val currentTrack = restoredQueue.getOrElse(safeIdx) { saved.currentTrack.toTrackEntity() }
+        val duration = currentTrack.durationMs.coerceAtLeast(0L)
+        val safePos = if (duration > 0L) {
+            saved.positionMs.coerceIn(0L, (duration - 1500L).coerceAtLeast(0L))
+        } else {
+            saved.positionMs.coerceAtLeast(0L)
+        }
+
+        queueTracks.clear()
+        queueTracks.addAll(restoredQueue)
+
+        _uiState.update { state ->
+            if (state.currentTrack != null && !state.isPendingColdResume) {
+                state
+            } else {
+                state.copy(
+                    currentTrack = currentTrack,
+                    queue = restoredQueue,
+                    currentIndex = safeIdx,
+                    durationMs = duration,
+                    positionMs = safePos,
+                    isPlaying = false,
+                    isBuffering = false,
+                    isPendingColdResume = true,
+                    savedSessionForResume = saved.copy(positionMs = safePos)
+                )
+            }
+        }
+    }
+
+    private suspend fun resumeSavedLocalSession(session: SavedPlaybackSession) {
+        val resolvedQueue = withContext(Dispatchers.IO) {
+            val baseQueue = session.queueSnapshots.map { snap ->
+                val fresh = if (snap.id > 0L) runCatching { repository.getTrackById(snap.id) }.getOrNull() else null
+                fresh ?: snap.toTrackEntity()
+            }.ifEmpty {
+                val fresh = if (session.currentTrack.id > 0L) {
+                    runCatching { repository.getTrackById(session.currentTrack.id) }.getOrNull()
+                } else null
+                listOf(fresh ?: session.currentTrack.toTrackEntity())
+            }
+            baseQueue
+        }
+        val safeIndex = session.queueIndex.coerceIn(0, resolvedQueue.lastIndex)
+        playTracks(
+            tracks = resolvedQueue,
+            startIndex = safeIndex,
+            shuffle = null,
+            startPositionMs = session.positionMs
+        )
+    }
+
+    fun setBufferingForOnlineResume(buffering: Boolean, error: String? = null) {
+        _uiState.update {
+            it.copy(
+                isBuffering = buffering,
+                errorMessage = error ?: it.errorMessage
+            )
+        }
+    }
+
+    fun persistSessionNow() {
+        persistCurrentPosition(force = true)
     }
 
     fun skipToNext() {
@@ -557,11 +676,23 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         scope.launch {
+            val target = positionMs.coerceAtLeast(0L)
+            val state = _uiState.value
+            if (state.isPendingColdResume && (mediaController?.mediaItemCount ?: 0) == 0) {
+                _uiState.update {
+                    it.copy(
+                        positionMs = target,
+                        savedSessionForResume = it.savedSessionForResume?.copy(positionMs = target)
+                    )
+                }
+                persistCurrentPosition(force = true)
+                return@launch
+            }
             val controller = connectToService() ?: return@launch
             resetAudioTransitionState(controller)
-            val target = positionMs.coerceAtLeast(0L)
             controller.seekTo(target)
             _uiState.update { it.copy(positionMs = target) }
+            persistCurrentPosition(force = true)
         }
     }
 
@@ -593,11 +724,11 @@ class PlaybackController(
 
     fun setPlaybackSpeed(speed: Float) {
         scope.launch {
-            val clamped = speed.coerceIn(0.5f, 2.0f)
+            val snapped = (kotlin.math.round(speed * 20f) / 20f).coerceIn(0.5f, 2.0f)
             val controller = connectToService() ?: return@launch
-            controller.setPlaybackSpeed(clamped)
-            preferences.setPlaybackSpeed(clamped)
-            _uiState.update { it.copy(playbackSpeed = clamped) }
+            controller.setPlaybackSpeed(snapped)
+            preferences.setPlaybackSpeed(snapped)
+            _uiState.update { it.copy(playbackSpeed = snapped) }
         }
     }
 
@@ -622,13 +753,55 @@ class PlaybackController(
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
         if (minutes == null || minutes <= 0) {
-            _uiState.update { it.copy(sleepTimerRemainingMs = null) }
+            _uiState.update {
+                it.copy(
+                    sleepTimerRemainingMs = null,
+                    sleepTimerTotalMs = null,
+                    sleepTimerEndOfTrack = false
+                )
+            }
             return
         }
-        val totalMs = minutes * 60_000L
-        _uiState.update { it.copy(sleepTimerRemainingMs = totalMs) }
+        val clampedMins = minutes.coerceIn(1, 180)
+        val totalMs = clampedMins * 60_000L
+        startSleepCountdown(initialRemainingMs = totalMs, totalDurationMs = totalMs)
+    }
+
+    fun adjustSleepTimerMinutes(deltaMinutes: Int) {
+        val current = _uiState.value.sleepTimerRemainingMs ?: return
+        val updatedRemaining = current + deltaMinutes * 60_000L
+        if (updatedRemaining <= 0L) {
+            setSleepTimerMinutes(null)
+            return
+        }
+        val clampedRemaining = updatedRemaining.coerceIn(60_000L, 180 * 60_000L)
+        val existingTotal = _uiState.value.sleepTimerTotalMs ?: clampedRemaining
+        val updatedTotal = maxOf(existingTotal, clampedRemaining)
+        startSleepCountdown(initialRemainingMs = clampedRemaining, totalDurationMs = updatedTotal)
+    }
+
+    fun setSleepTimerEndOfTrack(enabled: Boolean) {
+        sleepTimerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                sleepTimerRemainingMs = null,
+                sleepTimerTotalMs = null,
+                sleepTimerEndOfTrack = enabled
+            )
+        }
+    }
+
+    private fun startSleepCountdown(initialRemainingMs: Long, totalDurationMs: Long) {
+        sleepTimerJob?.cancel()
+        _uiState.update {
+            it.copy(
+                sleepTimerRemainingMs = initialRemainingMs,
+                sleepTimerTotalMs = totalDurationMs,
+                sleepTimerEndOfTrack = false
+            )
+        }
         sleepTimerJob = scope.launch {
-            var remaining = totalMs
+            var remaining = initialRemainingMs
             while (remaining > 0L && isActive) {
                 delay(1000L)
                 remaining = (remaining - 1000L).coerceAtLeast(0L)
@@ -636,7 +809,13 @@ class PlaybackController(
             }
             if (isActive) {
                 mediaController?.pause()
-                _uiState.update { it.copy(sleepTimerRemainingMs = null) }
+                _uiState.update {
+                    it.copy(
+                        sleepTimerRemainingMs = null,
+                        sleepTimerTotalMs = null,
+                        sleepTimerEndOfTrack = false
+                    )
+                }
             }
         }
     }
@@ -808,6 +987,10 @@ class PlaybackController(
                     val dur = controller.duration.takeIf { it > 0L }
                         ?: _uiState.value.currentTrack?.durationMs ?: 0L
                     _uiState.update { it.copy(positionMs = pos, durationMs = dur) }
+                    val now = System.currentTimeMillis()
+                    if (now - lastSessionCheckpointAtMs >= 5_000L) {
+                        persistCurrentPosition(force = false)
+                    }
 
                     val crossfadeMs = crossfadeSec * 1000L
                     if (crossfadeMs > 0L &&
@@ -869,12 +1052,46 @@ class PlaybackController(
         positionTickerJob = null
     }
 
-    private fun persistCurrentPosition() {
-        val current = _uiState.value.currentTrack ?: return
-        if (current.id <= 0L) return
-        val pos = mediaController?.currentPosition ?: _uiState.value.positionMs
+    private fun persistCurrentPosition(force: Boolean = false) {
+        val state = _uiState.value
+        val current = state.currentTrack ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSessionCheckpointAtMs < 4_500L) return
+        lastSessionCheckpointAtMs = now
+
+        val pos = if (state.isPendingColdResume) {
+            state.positionMs.coerceAtLeast(0L)
+        } else {
+            (mediaController?.currentPosition ?: state.positionMs).coerceAtLeast(0L)
+        }
+        val activeQueue = queueTracks.toList().ifEmpty { listOf(current) }
+        val activeIndex = state.currentIndex.coerceIn(0, activeQueue.lastIndex)
+
+        // Store up to 40 tracks centered around the active index for fast cold-start resume
+        val windowRadius = 20
+        val start = (activeIndex - windowRadius).coerceAtLeast(0)
+        val end = (start + 40).coerceAtMost(activeQueue.size)
+        val adjustedStart = (end - 40).coerceAtLeast(0)
+        val windowTracks = activeQueue.subList(adjustedStart, end)
+        val windowIndex = (activeIndex - adjustedStart).coerceIn(0, windowTracks.lastIndex)
+
+        val currentWithDuration = if (current.durationMs <= 0L && state.durationMs > 0L) {
+            current.copy(durationMs = state.durationMs)
+        } else {
+            current
+        }
+        val session = SavedPlaybackSession(
+            currentTrack = SavedTrackSnapshot.fromTrackEntity(currentWithDuration),
+            positionMs = pos,
+            queueSnapshots = windowTracks.mapIndexed { idx, tr ->
+                val resolved = if (idx == windowIndex) currentWithDuration else tr
+                SavedTrackSnapshot.fromTrackEntity(resolved)
+            },
+            queueIndex = windowIndex,
+            savedAtMs = now
+        )
         scope.launch {
-            preferences.saveLastPlayed(current.id, pos)
+            runCatching { preferences.savePlaybackSession(session) }
         }
     }
 

@@ -11,7 +11,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.playbackDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "afterlife_playback_prefs"
@@ -44,6 +47,86 @@ enum class AppThemeMode(val value: Int) {
     }
 }
 
+enum class ThemeBaseCanvas(val id: String, val label: String, val isDark: Boolean) {
+    LIGHT("light", "Light", false),
+    WARM_PAPER("warm_paper", "Paper", false),
+    DARK("dark", "Dark", true),
+    MIDNIGHT_SLATE("midnight_slate", "Slate", true),
+    AMOLED("amoled", "Black", true);
+
+    companion object {
+        fun fromId(id: String?): ThemeBaseCanvas =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DARK
+    }
+}
+
+data class CustomThemePreset(
+    val id: String,
+    val name: String,
+    val baseCanvas: ThemeBaseCanvas = ThemeBaseCanvas.DARK,
+    val accentArgb: Long = 0xFFFF663DL,
+    val surfaceTintStrength: Float = 0.24f,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class SavedTrackSnapshot(
+    val id: Long,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val genre: String = "",
+    val releaseYear: String = "",
+    val durationMs: Long = 0L,
+    val audioUri: String = "",
+    val coverArtPath: String? = null,
+    val sourceType: String = TrackSourceType.LOCAL_IMPORT,
+    val spotifyTrackId: String? = null,
+    val spotifyAlbumId: String? = null,
+    val spotifyArtistId: String? = null
+) {
+    fun toTrackEntity(): TrackEntity = TrackEntity(
+        id = id,
+        title = title,
+        artist = artist,
+        album = album,
+        genre = genre,
+        releaseYear = releaseYear,
+        durationMs = durationMs,
+        audioUri = audioUri,
+        coverArtPath = coverArtPath,
+        sourceType = sourceType,
+        spotifyTrackId = spotifyTrackId,
+        spotifyAlbumId = spotifyAlbumId,
+        spotifyArtistId = spotifyArtistId
+    )
+
+    companion object {
+        fun fromTrackEntity(track: TrackEntity): SavedTrackSnapshot = SavedTrackSnapshot(
+            id = track.id,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            genre = track.genre,
+            releaseYear = track.releaseYear,
+            durationMs = track.durationMs,
+            audioUri = track.audioUri,
+            coverArtPath = track.coverArtPath,
+            sourceType = track.sourceType,
+            spotifyTrackId = track.spotifyTrackId,
+            spotifyAlbumId = track.spotifyAlbumId,
+            spotifyArtistId = track.spotifyArtistId
+        )
+    }
+}
+
+data class SavedPlaybackSession(
+    val currentTrack: SavedTrackSnapshot,
+    val positionMs: Long = 0L,
+    val queueSnapshots: List<SavedTrackSnapshot> = emptyList(),
+    val queueIndex: Int = 0,
+    val savedAtMs: Long = System.currentTimeMillis()
+)
+
 enum class AutoDownloadMode(val value: Int, val label: String) {
     ALWAYS(0, "Always"),
     WIFI_ONLY(1, "Wi-Fi Only"),
@@ -62,6 +145,11 @@ data class PlaybackSettings(
     val lastTrackId: Long = -1L,
     val lastPositionMs: Long = 0L,
     val themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    val activeCustomThemeId: String? = null,
+    val customThemes: List<CustomThemePreset> = emptyList(),
+    val rememberBluetoothVolume: Boolean = false,
+    val pauseOnHeadsetDisconnect: Boolean = true,
+    val deviceVolumes: Map<String, Int> = emptyMap(),
     val gaplessPlayback: Boolean = true,
     val crossfadeSeconds: Int = 0,
     val filterLocalRecordings: Boolean = true,
@@ -73,7 +161,10 @@ data class PlaybackSettings(
     val autoCheckAppUpdates: Boolean = true,
     val selectedOnboardingArtists: List<String> = emptyList(),
     val hasCompletedArtistOnboarding: Boolean = false
-)
+) {
+    val activeCustomTheme: CustomThemePreset?
+        get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
+}
 
 class PlaybackPreferences(private val context: Context) {
 
@@ -83,7 +174,13 @@ class PlaybackPreferences(private val context: Context) {
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val LAST_TRACK_ID = longPreferencesKey("last_track_id")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        val SAVED_PLAYBACK_SESSION = stringPreferencesKey("saved_playback_session_v1")
         val THEME_MODE = intPreferencesKey("theme_mode")
+        val ACTIVE_CUSTOM_THEME_ID = stringPreferencesKey("active_custom_theme_id")
+        val CUSTOM_THEMES_JSON = stringPreferencesKey("custom_themes_json_v1")
+        val REMEMBER_BT_VOLUME = booleanPreferencesKey("remember_bluetooth_volume")
+        val PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_headset_disconnect")
+        val DEVICE_VOLUMES_JSON = stringPreferencesKey("device_volumes_json_v1")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
         val FILTER_LOCAL_RECORDINGS = booleanPreferencesKey("filter_local_recordings")
@@ -110,6 +207,10 @@ class PlaybackPreferences(private val context: Context) {
         } else {
             rawOnboarding.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
         }
+        val customThemes = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
+        val rawActiveCustom = prefs[Keys.ACTIVE_CUSTOM_THEME_ID]?.takeIf { id ->
+            id.isNotBlank() && customThemes.any { it.id == id }
+        }
         PlaybackSettings(
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
             repeatMode = RepeatModeState.fromInt(prefs[Keys.REPEAT_MODE] ?: 0),
@@ -117,6 +218,11 @@ class PlaybackPreferences(private val context: Context) {
             lastTrackId = prefs[Keys.LAST_TRACK_ID] ?: -1L,
             lastPositionMs = prefs[Keys.LAST_POSITION_MS] ?: 0L,
             themeMode = AppThemeMode.fromInt(prefs[Keys.THEME_MODE] ?: AppThemeMode.LIGHT.value),
+            activeCustomThemeId = rawActiveCustom,
+            customThemes = customThemes,
+            rememberBluetoothVolume = prefs[Keys.REMEMBER_BT_VOLUME] ?: false,
+            pauseOnHeadsetDisconnect = prefs[Keys.PAUSE_ON_DISCONNECT] ?: true,
+            deviceVolumes = decodeDeviceVolumes(prefs[Keys.DEVICE_VOLUMES_JSON].orEmpty()),
             gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
             filterLocalRecordings = prefs[Keys.FILTER_LOCAL_RECORDINGS] ?: true,
@@ -152,8 +258,91 @@ class PlaybackPreferences(private val context: Context) {
         }
     }
 
+    suspend fun savePlaybackSession(session: SavedPlaybackSession) {
+        val encoded = encodeSavedSession(session)
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.LAST_TRACK_ID] = session.currentTrack.id
+            prefs[Keys.LAST_POSITION_MS] = session.positionMs.coerceAtLeast(0L)
+            prefs[Keys.SAVED_PLAYBACK_SESSION] = encoded
+        }
+    }
+
+    suspend fun getSavedPlaybackSessionOnce(): SavedPlaybackSession? {
+        val prefs = context.playbackDataStore.data.first()
+        val raw = prefs[Keys.SAVED_PLAYBACK_SESSION].orEmpty()
+        return decodeSavedSession(raw)
+    }
+
+    suspend fun clearSavedPlaybackSession() {
+        context.playbackDataStore.edit { prefs ->
+            prefs.remove(Keys.SAVED_PLAYBACK_SESSION)
+        }
+    }
+
     suspend fun setThemeMode(mode: AppThemeMode) {
-        context.playbackDataStore.edit { it[Keys.THEME_MODE] = mode.value }
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.value
+            prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
+        }
+    }
+
+    suspend fun selectCustomTheme(themeId: String?) {
+        context.playbackDataStore.edit { prefs ->
+            if (themeId.isNullOrBlank()) {
+                prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
+            } else {
+                prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = themeId
+            }
+        }
+    }
+
+    suspend fun saveCustomTheme(preset: CustomThemePreset, applyImmediately: Boolean = true) {
+        context.playbackDataStore.edit { prefs ->
+            val current = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty()).toMutableList()
+            val idx = current.indexOfFirst { it.id == preset.id }
+            val cleaned = preset.copy(
+                name = preset.name.trim().ifBlank { "Custom Theme" }.take(28),
+                surfaceTintStrength = preset.surfaceTintStrength.coerceIn(0f, 1f)
+            )
+            if (idx >= 0) {
+                current[idx] = cleaned
+            } else {
+                current.add(0, cleaned)
+            }
+            prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(current.take(MAX_CUSTOM_THEMES))
+            if (applyImmediately) {
+                prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = cleaned.id
+            }
+        }
+    }
+
+    suspend fun deleteCustomTheme(themeId: String) {
+        context.playbackDataStore.edit { prefs ->
+            val updated = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
+                .filterNot { it.id == themeId }
+            prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(updated)
+            if (prefs[Keys.ACTIVE_CUSTOM_THEME_ID] == themeId) {
+                prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
+            }
+        }
+    }
+
+    suspend fun setRememberBluetoothVolume(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.REMEMBER_BT_VOLUME] = enabled }
+    }
+
+    suspend fun setPauseOnHeadsetDisconnect(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.PAUSE_ON_DISCONNECT] = enabled }
+    }
+
+    suspend fun setDeviceVolume(deviceKey: String, volumePercent: Int) {
+        val cleanedKey = deviceKey.trim()
+        if (cleanedKey.isBlank()) return
+        context.playbackDataStore.edit { prefs ->
+            val map = decodeDeviceVolumes(prefs[Keys.DEVICE_VOLUMES_JSON].orEmpty()).toMutableMap()
+            map[cleanedKey] = volumePercent.coerceIn(0, 100)
+            prefs[Keys.DEVICE_VOLUMES_JSON] = encodeDeviceVolumes(map)
+        }
     }
 
     suspend fun setGaplessPlayback(enabled: Boolean) {
@@ -251,21 +440,66 @@ class PlaybackPreferences(private val context: Context) {
     }
 
     suspend fun applyCloudPreferences(
-        themeMode: Int?,
-        playbackSpeed: Float?,
-        gaplessPlayback: Boolean?,
-        crossfadeSeconds: Int?,
-        shuffleEnabled: Boolean?,
-        repeatMode: Int?,
-        cloudRecentSearches: List<String>
+        themeMode: Int? = null,
+        playbackSpeed: Float? = null,
+        gaplessPlayback: Boolean? = null,
+        crossfadeSeconds: Int? = null,
+        shuffleEnabled: Boolean? = null,
+        repeatMode: Int? = null,
+        cloudRecentSearches: List<String> = emptyList(),
+        selectedTasteArtists: List<String> = emptyList(),
+        hasCompletedOnboarding: Boolean? = null,
+        activeCustomThemeId: String? = null,
+        customThemesJson: String? = null,
+        rememberBluetoothVolume: Boolean? = null,
+        pauseOnHeadsetDisconnect: Boolean? = null,
+        deviceVolumesJson: String? = null,
+        lastPlaybackSessionJson: String? = null,
+        preferIncomingScalars: Boolean = false
     ) {
         context.playbackDataStore.edit { prefs ->
-            themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
-            playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
-            gaplessPlayback?.let { prefs[Keys.GAPLESS_PLAYBACK] = it }
-            crossfadeSeconds?.let { prefs[Keys.CROSSFADE_SECONDS] = it.coerceIn(0, 12) }
-            shuffleEnabled?.let { prefs[Keys.SHUFFLE_ENABLED] = it }
-            repeatMode?.let { prefs[Keys.REPEAT_MODE] = RepeatModeState.fromInt(it).value }
+            val isFreshInstall = prefs[Keys.THEME_MODE] == null &&
+                prefs[Keys.PLAYBACK_SPEED] == null &&
+                prefs[Keys.CUSTOM_THEMES_JSON].isNullOrBlank() &&
+                prefs[Keys.SAVED_PLAYBACK_SESSION].isNullOrBlank()
+            val adoptScalars = preferIncomingScalars || isFreshInstall
+
+            if (adoptScalars) {
+                themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
+                playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
+                gaplessPlayback?.let { prefs[Keys.GAPLESS_PLAYBACK] = it }
+                crossfadeSeconds?.let { prefs[Keys.CROSSFADE_SECONDS] = it.coerceIn(0, 12) }
+                shuffleEnabled?.let { prefs[Keys.SHUFFLE_ENABLED] = it }
+                repeatMode?.let { prefs[Keys.REPEAT_MODE] = RepeatModeState.fromInt(it).value }
+                rememberBluetoothVolume?.let { prefs[Keys.REMEMBER_BT_VOLUME] = it }
+                pauseOnHeadsetDisconnect?.let { prefs[Keys.PAUSE_ON_DISCONNECT] = it }
+            } else {
+                if (prefs[Keys.THEME_MODE] == null) {
+                    themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
+                }
+                if (prefs[Keys.PLAYBACK_SPEED] == null) {
+                    playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
+                }
+                if (prefs[Keys.GAPLESS_PLAYBACK] == null) {
+                    gaplessPlayback?.let { prefs[Keys.GAPLESS_PLAYBACK] = it }
+                }
+                if (prefs[Keys.CROSSFADE_SECONDS] == null) {
+                    crossfadeSeconds?.let { prefs[Keys.CROSSFADE_SECONDS] = it.coerceIn(0, 12) }
+                }
+                if (prefs[Keys.SHUFFLE_ENABLED] == null) {
+                    shuffleEnabled?.let { prefs[Keys.SHUFFLE_ENABLED] = it }
+                }
+                if (prefs[Keys.REPEAT_MODE] == null) {
+                    repeatMode?.let { prefs[Keys.REPEAT_MODE] = RepeatModeState.fromInt(it).value }
+                }
+                if (prefs[Keys.REMEMBER_BT_VOLUME] == null) {
+                    rememberBluetoothVolume?.let { prefs[Keys.REMEMBER_BT_VOLUME] = it }
+                }
+                if (prefs[Keys.PAUSE_ON_DISCONNECT] == null) {
+                    pauseOnHeadsetDisconnect?.let { prefs[Keys.PAUSE_ON_DISCONNECT] = it }
+                }
+            }
+
             if (cloudRecentSearches.isNotEmpty()) {
                 val localRecent = prefs[Keys.RECENT_SEARCHES]
                     .orEmpty()
@@ -278,10 +512,213 @@ class PlaybackPreferences(private val context: Context) {
                     .take(MAX_RECENT_SEARCHES)
                 prefs[Keys.RECENT_SEARCHES] = merged.joinToString("\n")
             }
+
+            if (selectedTasteArtists.isNotEmpty()) {
+                val localArtists = prefs[Keys.SELECTED_ONBOARDING_ARTISTS]
+                    .orEmpty()
+                    .split("\n")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val mergedArtists = (localArtists + selectedTasteArtists.map { it.replace("\n", " ").trim() })
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                    .take(48)
+                if (mergedArtists.isNotEmpty()) {
+                    prefs[Keys.SELECTED_ONBOARDING_ARTISTS] = mergedArtists.joinToString("\n")
+                }
+            }
+
+            if (hasCompletedOnboarding == true || selectedTasteArtists.isNotEmpty()) {
+                prefs[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] = true
+            }
+
+            val incomingThemes = decodeCustomThemes(customThemesJson.orEmpty())
+            val localThemes = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
+            val mergedThemes = if (incomingThemes.isNotEmpty()) {
+                val byId = LinkedHashMap<String, CustomThemePreset>()
+                localThemes.forEach { byId[it.id] = it }
+                incomingThemes.forEach { incoming ->
+                    if (!byId.containsKey(incoming.id) || adoptScalars) {
+                        byId[incoming.id] = incoming
+                    }
+                }
+                byId.values.take(MAX_CUSTOM_THEMES)
+            } else {
+                localThemes
+            }
+            if (mergedThemes.isNotEmpty() && incomingThemes.isNotEmpty()) {
+                prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(mergedThemes)
+            }
+            val cleanedActiveTheme = activeCustomThemeId?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanedActiveTheme != null && mergedThemes.any { it.id == cleanedActiveTheme }) {
+                if (adoptScalars || prefs[Keys.ACTIVE_CUSTOM_THEME_ID].isNullOrBlank()) {
+                    prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = cleanedActiveTheme
+                }
+            }
+
+            val incomingVolumes = decodeDeviceVolumes(deviceVolumesJson.orEmpty())
+            if (incomingVolumes.isNotEmpty()) {
+                val localVolumes = decodeDeviceVolumes(prefs[Keys.DEVICE_VOLUMES_JSON].orEmpty())
+                val mergedVolumes = LinkedHashMap<String, Int>()
+                mergedVolumes.putAll(incomingVolumes)
+                if (!adoptScalars) {
+                    mergedVolumes.putAll(localVolumes)
+                }
+                prefs[Keys.DEVICE_VOLUMES_JSON] = encodeDeviceVolumes(mergedVolumes)
+            }
+
+            val incomingSession = decodeSavedSession(lastPlaybackSessionJson.orEmpty())
+            if (incomingSession != null) {
+                val localSession = decodeSavedSession(prefs[Keys.SAVED_PLAYBACK_SESSION].orEmpty())
+                val shouldAdoptSession = localSession == null ||
+                    (adoptScalars && incomingSession.savedAtMs >= localSession.savedAtMs) ||
+                    incomingSession.savedAtMs > localSession.savedAtMs
+                if (shouldAdoptSession) {
+                    prefs[Keys.SAVED_PLAYBACK_SESSION] = encodeSavedSession(incomingSession)
+                    prefs[Keys.LAST_TRACK_ID] = incomingSession.currentTrack.id
+                    prefs[Keys.LAST_POSITION_MS] = incomingSession.positionMs.coerceAtLeast(0L)
+                }
+            }
         }
     }
 
     companion object {
         private const val MAX_RECENT_SEARCHES = 15
+        private const val MAX_CUSTOM_THEMES = 24
+
+        fun encodeCustomThemes(themes: List<CustomThemePreset>): String {
+            val arr = JSONArray()
+            themes.forEach { t ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", t.id)
+                        put("name", t.name)
+                        put("base", t.baseCanvas.id)
+                        put("accent", t.accentArgb)
+                        put("tint", t.surfaceTintStrength.toDouble())
+                        put("createdAt", t.createdAtMs)
+                    }
+                )
+            }
+            return arr.toString()
+        }
+
+        fun decodeCustomThemes(raw: String): List<CustomThemePreset> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                        val name = obj.optString("name").takeIf { it.isNotBlank() } ?: "Custom Theme"
+                        add(
+                            CustomThemePreset(
+                                id = id,
+                                name = name,
+                                baseCanvas = ThemeBaseCanvas.fromId(obj.optString("base")),
+                                accentArgb = obj.optLong("accent", 0xFFFF663DL),
+                                surfaceTintStrength = obj.optDouble("tint", 0.24).toFloat().coerceIn(0f, 1f),
+                                createdAtMs = obj.optLong("createdAt", 0L)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        fun encodeDeviceVolumes(map: Map<String, Int>): String {
+            val obj = JSONObject()
+            map.entries.take(40).forEach { (k, v) -> obj.put(k, v.coerceIn(0, 100)) }
+            return obj.toString()
+        }
+
+        fun decodeDeviceVolumes(raw: String): Map<String, Int> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val out = mutableMapOf<String, Int>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    out[key] = obj.optInt(key, 60).coerceIn(0, 100)
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+
+        private fun encodeTrackSnapshot(track: SavedTrackSnapshot): JSONObject = JSONObject().apply {
+            put("id", track.id)
+            put("title", track.title)
+            put("artist", track.artist)
+            put("album", track.album)
+            put("genre", track.genre)
+            put("releaseYear", track.releaseYear)
+            put("durationMs", track.durationMs)
+            put("audioUri", track.audioUri)
+            if (!track.coverArtPath.isNullOrBlank()) put("coverArtPath", track.coverArtPath)
+            put("sourceType", track.sourceType)
+            if (!track.spotifyTrackId.isNullOrBlank()) put("spotifyTrackId", track.spotifyTrackId)
+            if (!track.spotifyAlbumId.isNullOrBlank()) put("spotifyAlbumId", track.spotifyAlbumId)
+            if (!track.spotifyArtistId.isNullOrBlank()) put("spotifyArtistId", track.spotifyArtistId)
+        }
+
+        private fun decodeTrackSnapshot(obj: JSONObject?): SavedTrackSnapshot? {
+            obj ?: return null
+            val title = obj.optString("title").trim()
+            if (title.isBlank()) return null
+            return SavedTrackSnapshot(
+                id = obj.optLong("id", 0L),
+                title = title,
+                artist = obj.optString("artist", "Unknown Artist"),
+                album = obj.optString("album", ""),
+                genre = obj.optString("genre", ""),
+                releaseYear = obj.optString("releaseYear", ""),
+                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                audioUri = obj.optString("audioUri", ""),
+                coverArtPath = obj.optString("coverArtPath").takeIf { it.isNotBlank() },
+                sourceType = obj.optString("sourceType", TrackSourceType.LOCAL_IMPORT),
+                spotifyTrackId = obj.optString("spotifyTrackId").takeIf { it.isNotBlank() },
+                spotifyAlbumId = obj.optString("spotifyAlbumId").takeIf { it.isNotBlank() },
+                spotifyArtistId = obj.optString("spotifyArtistId").takeIf { it.isNotBlank() }
+            )
+        }
+
+        fun encodeSavedSession(session: SavedPlaybackSession): String {
+            val queueArr = JSONArray()
+            session.queueSnapshots.take(40).forEach { queueArr.put(encodeTrackSnapshot(it)) }
+            return JSONObject().apply {
+                put("current", encodeTrackSnapshot(session.currentTrack))
+                put("positionMs", session.positionMs.coerceAtLeast(0L))
+                put("queue", queueArr)
+                put("queueIndex", session.queueIndex.coerceAtLeast(0))
+                put("savedAtMs", session.savedAtMs)
+            }.toString()
+        }
+
+        fun decodeSavedSession(raw: String): SavedPlaybackSession? {
+            if (raw.isBlank()) return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                val current = decodeTrackSnapshot(obj.optJSONObject("current")) ?: return null
+                val queueArr = obj.optJSONArray("queue")
+                val queue = if (queueArr != null) {
+                    buildList(queueArr.length()) {
+                        for (i in 0 until queueArr.length()) {
+                            decodeTrackSnapshot(queueArr.optJSONObject(i))?.let(::add)
+                        }
+                    }
+                } else {
+                    listOf(current)
+                }
+                SavedPlaybackSession(
+                    currentTrack = current,
+                    positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                    queueSnapshots = queue.ifEmpty { listOf(current) },
+                    queueIndex = obj.optInt("queueIndex", 0).coerceIn(0, (queue.size - 1).coerceAtLeast(0)),
+                    savedAtMs = obj.optLong("savedAtMs", 0L)
+                )
+            }.getOrNull()
+        }
     }
 }

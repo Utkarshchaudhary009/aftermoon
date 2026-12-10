@@ -58,14 +58,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,12 +84,20 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import com.example.R
 import com.example.data.local.TrackEntity
+import com.example.ui.theme.ArtworkFallbackGradientsDark
+import com.example.ui.theme.ArtworkFallbackGradientsLight
 import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
 import java.io.File
 import java.util.Locale
 
-private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any {
+private enum class ArtworkVisualState {
+    LOADING,
+    LOADED,
+    FALLBACK
+}
+
+private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any? {
     val trimmedLocal = localPath?.trim().orEmpty()
     if (trimmedLocal.isNotEmpty()) {
         when {
@@ -104,7 +116,37 @@ private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any {
     }
     val trimmedRemote = remoteUrl?.trim().orEmpty()
     if (trimmedRemote.isNotEmpty()) return trimmedRemote
-    return R.drawable.img_default_album_art_1796642456981
+    return null
+}
+
+/**
+ * Deterministic multi-stop diagonal color gradient shown whenever an item genuinely has no
+ * artwork or its image fails to load. Harmonized to the active Light/Dark/AMOLED color scheme.
+ */
+@Composable
+fun ArtworkGradientFallback(
+    seed: String,
+    modifier: Modifier = Modifier,
+    shape: Shape = RectangleShape
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val palettes = if (isDark) ArtworkFallbackGradientsDark else ArtworkFallbackGradientsLight
+    val colors = remember(seed, isDark) {
+        val normalized = seed.trim().lowercase().ifEmpty { "afterlife_fallback" }
+        val idx = (normalized.hashCode() and 0x7FFFFFFF) % palettes.size
+        palettes[idx]
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = colors,
+                    start = Offset.Zero,
+                    end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                )
+            )
+    )
 }
 
 private fun isUsableArtworkPath(path: String): Boolean {
@@ -169,80 +211,209 @@ fun AlbumArtwork(
     size: Dp = 56.dp,
     cornerRadius: Dp = 14.dp,
     modifier: Modifier = Modifier,
-    tier: ArtworkTier = ArtworkTier.THUMBNAIL
+    tier: ArtworkTier = ArtworkTier.THUMBNAIL,
+    isPendingSource: Boolean = false,
+    fallbackSeed: String = ""
 ) {
     val context = LocalContext.current
-    val model: Any = remember(localPath, remoteUrl) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val model: Any? = remember(localPath, remoteUrl) {
         resolveArtworkModel(localPath, remoteUrl)
     }
     val modelKey = remember(localPath, remoteUrl) {
         localPath?.trim()?.takeIf { it.isNotEmpty() }
             ?: remoteUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "default_art"
+            ?: ""
     }
-    val isRemoteLoad = remember(localPath, remoteUrl) {
-        localPath.isNullOrBlank() && !remoteUrl.isNullOrBlank()
+    val effectiveSeed = remember(fallbackSeed, modelKey) {
+        fallbackSeed.ifBlank { modelKey.ifBlank { "album_art" } }
     }
-    val isAlreadyInMemoryCache = remember(context, modelKey, tier) {
-        context.imageLoader.memoryCache?.get(MemoryCache.Key("${modelKey}_${tier.name}")) != null
+    val isAlreadyInMemoryCache = remember(context, model, modelKey, tier) {
+        if (model == null || modelKey.isEmpty()) {
+            false
+        } else {
+            context.imageLoader.memoryCache?.get(MemoryCache.Key("${modelKey}_${tier.name}")) != null
+        }
     }
     val request = remember(context, model, modelKey, tier, remoteUrl, isAlreadyInMemoryCache) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(tier.maxPx, tier.maxPx)
-            .precision(Precision.INEXACT)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .memoryCacheKey("${modelKey}_${tier.name}")
-            .apply {
-                when (tier) {
-                    ArtworkTier.HERO -> {
-                        val previewTier = if (!remoteUrl.isNullOrBlank()) {
-                            ArtworkTier.PORTRAIT
-                        } else {
-                            ArtworkTier.THUMBNAIL
+        model?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(tier.maxPx, tier.maxPx)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .memoryCacheKey("${modelKey}_${tier.name}")
+                .apply {
+                    when (tier) {
+                        ArtworkTier.HERO -> {
+                            val previewTier = if (!remoteUrl.isNullOrBlank()) {
+                                ArtworkTier.PORTRAIT
+                            } else {
+                                ArtworkTier.THUMBNAIL
+                            }
+                            placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
+                            // Stream hero into view without evicting thumbnails from the tiny RAM cache
+                            memoryCachePolicy(CachePolicy.READ_ONLY)
+                            crossfade(if (isAlreadyInMemoryCache) 0 else 160)
                         }
-                        placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
-                        // Stream hero into view without evicting thumbnails from the tiny RAM cache
-                        memoryCachePolicy(CachePolicy.READ_ONLY)
-                        crossfade(if (isAlreadyInMemoryCache) 0 else 160)
-                    }
-                    ArtworkTier.MOSAIC_TILE -> {
-                        crossfade(false)
-                    }
-                    ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
-                        crossfade(if (isAlreadyInMemoryCache) 0 else 120)
+                        ArtworkTier.MOSAIC_TILE -> {
+                            crossfade(false)
+                        }
+                        ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
+                            crossfade(if (isAlreadyInMemoryCache) 0 else 120)
+                        }
                     }
                 }
-            }
-            .build()
+                .build()
+        }
     }
 
-    var isImageLoading by remember(modelKey, isAlreadyInMemoryCache) {
-        mutableStateOf(isRemoteLoad && !isAlreadyInMemoryCache)
+    var visualState by remember(modelKey, model, isPendingSource, isAlreadyInMemoryCache) {
+        mutableStateOf(
+            when {
+                isPendingSource && model == null -> ArtworkVisualState.LOADING
+                model == null -> ArtworkVisualState.FALLBACK
+                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
+                else -> ArtworkVisualState.LOADING
+            }
+        )
     }
 
     Surface(
         modifier = modifier.size(size),
-        shape = RoundedCornerShape(cornerRadius),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (isImageLoading) {
-                ShimmerSurface(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(cornerRadius)
+            when (visualState) {
+                ArtworkVisualState.LOADING -> {
+                    ShimmerSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = shape
+                    )
+                }
+                ArtworkVisualState.FALLBACK -> {
+                    ArtworkGradientFallback(
+                        seed = effectiveSeed,
+                        modifier = Modifier.fillMaxSize(),
+                        shape = shape
+                    )
+                }
+                ArtworkVisualState.LOADED -> Unit
+            }
+
+            if (request != null) {
+                AsyncImage(
+                    model = request,
+                    placeholder = null,
+                    error = null,
+                    contentDescription = stringResource(R.string.cd_album_art),
+                    contentScale = ContentScale.Crop,
+                    onLoading = {
+                        if (!isAlreadyInMemoryCache) {
+                            visualState = ArtworkVisualState.LOADING
+                        }
+                    },
+                    onSuccess = { visualState = ArtworkVisualState.LOADED },
+                    onError = { visualState = ArtworkVisualState.FALLBACK },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+    }
+}
+
+/**
+ * Full-bleed or card-shaped editorial banner image (Artist Hero, Landscape Artist Pane, About Card)
+ * with continuous synchronized shimmer during upstream lookup & decode and a deterministic color
+ * gradient fallback when unavailable or failed.
+ */
+@Composable
+fun ArtworkBannerImage(
+    imageUrl: String?,
+    fallbackPath: String?,
+    fallbackSeed: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    isPendingSource: Boolean = false,
+    decodeWidthPx: Int = 700,
+    decodeHeightPx: Int = 700,
+    crossfadeMs: Int = 200,
+    shape: Shape = RectangleShape
+) {
+    val context = LocalContext.current
+    val model: Any? = remember(imageUrl, fallbackPath) {
+        val primary = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (primary != null) primary else resolveArtworkModel(fallbackPath, null)
+    }
+    val modelKey = remember(imageUrl, fallbackPath) {
+        imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+    }
+    val cacheKey = remember(modelKey, decodeWidthPx, decodeHeightPx) {
+        if (modelKey.isEmpty()) "" else "${modelKey}_BANNER_${decodeWidthPx}x${decodeHeightPx}"
+    }
+    val isAlreadyInMemoryCache = remember(context, cacheKey) {
+        cacheKey.isNotEmpty() && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+    }
+    val request = remember(context, model, cacheKey, decodeWidthPx, decodeHeightPx, crossfadeMs, isAlreadyInMemoryCache) {
+        model?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(decodeWidthPx, decodeHeightPx)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .memoryCacheKey(cacheKey)
+                .crossfade(if (isAlreadyInMemoryCache || crossfadeMs <= 0) 0 else crossfadeMs)
+                .build()
+        }
+    }
+
+    var visualState by remember(modelKey, model, isPendingSource, isAlreadyInMemoryCache) {
+        mutableStateOf(
+            when {
+                isPendingSource && model == null -> ArtworkVisualState.LOADING
+                model == null -> ArtworkVisualState.FALLBACK
+                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
+                else -> ArtworkVisualState.LOADING
+            }
+        )
+    }
+
+    Box(modifier = modifier.clip(shape)) {
+        when (visualState) {
+            ArtworkVisualState.LOADING -> {
+                ShimmerSurface(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = shape
+                )
+            }
+            ArtworkVisualState.FALLBACK -> {
+                ArtworkGradientFallback(
+                    seed = fallbackSeed,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = shape
+                )
+            }
+            ArtworkVisualState.LOADED -> Unit
+        }
+
+        if (request != null) {
             AsyncImage(
                 model = request,
-                placeholder = if (isRemoteLoad) null else painterResource(R.drawable.img_default_album_art_1796642456981),
-                error = painterResource(R.drawable.img_default_album_art_1796642456981),
-                contentDescription = stringResource(R.string.cd_album_art),
+                placeholder = null,
+                error = null,
+                contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onLoading = { if (!isAlreadyInMemoryCache) isImageLoading = true },
-                onSuccess = { isImageLoading = false },
-                onError = { isImageLoading = false },
+                onLoading = {
+                    if (!isAlreadyInMemoryCache) {
+                        visualState = ArtworkVisualState.LOADING
+                    }
+                },
+                onSuccess = { visualState = ArtworkVisualState.LOADED },
+                onError = { visualState = ArtworkVisualState.FALLBACK },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -253,47 +424,51 @@ fun AlbumArtwork(
 fun PlaylistMosaicArtwork(
     coverPaths: List<String>,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 18.dp
+    cornerRadius: Dp = 18.dp,
+    isLoading: Boolean = false,
+    fallbackSeed: String = ""
 ) {
-    val context = LocalContext.current
+    val shape = RoundedCornerShape(cornerRadius)
     val validPaths = remember(coverPaths) {
         coverPaths.filter(::isUsableArtworkPath).take(4)
     }
+    val effectiveSeed = remember(fallbackSeed, coverPaths) {
+        fallbackSeed.ifBlank { coverPaths.firstOrNull().orEmpty().ifBlank { "playlist_mosaic" } }
+    }
     Surface(
         modifier = modifier.aspectRatio(1f),
-        shape = RoundedCornerShape(cornerRadius),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         if (validPaths.size >= 4) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validPaths[0], Modifier.weight(1f).fillMaxSize())
-                    MosaicTile(validPaths[1], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[0], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_0")
+                    MosaicTile(validPaths[1], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_1")
                 }
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validPaths[2], Modifier.weight(1f).fillMaxSize())
-                    MosaicTile(validPaths[3], Modifier.weight(1f).fillMaxSize())
+                    MosaicTile(validPaths[2], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_2")
+                    MosaicTile(validPaths[3], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_3")
                 }
             }
         } else if (validPaths.isNotEmpty()) {
-            MosaicTile(validPaths.first(), Modifier.fillMaxSize(), maxPx = ArtworkTier.THUMBNAIL.maxPx)
+            MosaicTile(
+                path = validPaths.first(),
+                modifier = Modifier.fillMaxSize(),
+                maxPx = ArtworkTier.THUMBNAIL.maxPx,
+                fallbackSeed = effectiveSeed
+            )
+        } else if (isLoading) {
+            ShimmerSurface(
+                modifier = Modifier.fillMaxSize(),
+                shape = shape
+            )
         } else {
-            val defaultRequest = remember(context) {
-                ImageRequest.Builder(context)
-                    .data(R.drawable.img_default_album_art_1796642456981)
-                    .size(ArtworkTier.THUMBNAIL.maxPx, ArtworkTier.THUMBNAIL.maxPx)
-                    .precision(Precision.INEXACT)
-                    .bitmapConfig(Bitmap.Config.RGB_565)
-                    .memoryCacheKey("default_mosaic_art")
-                    .crossfade(false)
-                    .build()
-            }
-            AsyncImage(
-                model = defaultRequest,
-                contentDescription = stringResource(R.string.cd_album_art),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+            ArtworkGradientFallback(
+                seed = effectiveSeed,
+                modifier = Modifier.fillMaxSize(),
+                shape = shape
             )
         }
     }
@@ -303,28 +478,73 @@ fun PlaylistMosaicArtwork(
 private fun MosaicTile(
     path: String,
     modifier: Modifier,
-    maxPx: Int = ArtworkTier.MOSAIC_TILE.maxPx
+    maxPx: Int = ArtworkTier.MOSAIC_TILE.maxPx,
+    fallbackSeed: String = path
 ) {
     val context = LocalContext.current
     val model = remember(path) { resolveArtworkModel(path, null) }
-    val request = remember(context, model, path, maxPx) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(maxPx, maxPx)
-            .precision(Precision.INEXACT)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .memoryCacheKey("${path}_MOSAIC_${maxPx}")
-            .crossfade(false)
-            .build()
+    val cacheKey = "${path}_MOSAIC_${maxPx}"
+    val isAlreadyInMemoryCache = remember(context, model, cacheKey) {
+        model != null && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
     }
-    AsyncImage(
-        model = request,
-        placeholder = painterResource(R.drawable.img_default_album_art_1796642456981),
-        error = painterResource(R.drawable.img_default_album_art_1796642456981),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-    )
+    val request = remember(context, model, cacheKey, maxPx) {
+        model?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(maxPx, maxPx)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .memoryCacheKey(cacheKey)
+                .crossfade(false)
+                .build()
+        }
+    }
+    var tileState by remember(cacheKey, model, isAlreadyInMemoryCache) {
+        mutableStateOf(
+            when {
+                model == null -> ArtworkVisualState.FALLBACK
+                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
+                else -> ArtworkVisualState.LOADING
+            }
+        )
+    }
+
+    Box(modifier = modifier) {
+        when (tileState) {
+            ArtworkVisualState.LOADING -> {
+                ShimmerSurface(
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RectangleShape
+                )
+            }
+            ArtworkVisualState.FALLBACK -> {
+                ArtworkGradientFallback(
+                    seed = fallbackSeed,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RectangleShape
+                )
+            }
+            ArtworkVisualState.LOADED -> Unit
+        }
+
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                placeholder = null,
+                error = null,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onLoading = {
+                    if (!isAlreadyInMemoryCache) {
+                        tileState = ArtworkVisualState.LOADING
+                    }
+                },
+                onSuccess = { tileState = ArtworkVisualState.LOADED },
+                onError = { tileState = ArtworkVisualState.FALLBACK },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
 }
 
 @Composable
@@ -446,7 +666,8 @@ fun TrackRowItem(
                 AlbumArtwork(
                     localPath = track.coverArtPath,
                     size = artSize,
-                    cornerRadius = 11.dp
+                    cornerRadius = 11.dp,
+                    fallbackSeed = track.title
                 )
                 if (isCurrentTrack) {
                     Box(
@@ -531,7 +752,8 @@ fun TrackRowItem(
                     AlbumArtwork(
                         localPath = track.coverArtPath,
                         size = 48.dp,
-                        cornerRadius = 12.dp
+                        cornerRadius = 12.dp,
+                        fallbackSeed = track.title
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -594,13 +816,16 @@ fun TrackRowItem(
                         onAddToPlaylist()
                     }
                 )
+                val multiArtistTrack = remember(track.artist, track.title) {
+                    com.example.util.ArtistCreditParser.hasMultipleArtists(track.artist, track.title)
+                }
                 if (onGoToArtist != null &&
                     track.artist.isNotBlank() &&
                     !track.artist.equals("Unknown Artist", ignoreCase = true)
                 ) {
                     TrackSheetActionRow(
                         icon = Icons.Filled.Person,
-                        label = stringResource(R.string.artist_go_to),
+                        label = if (multiArtistTrack) "View Artists" else stringResource(R.string.artist_go_to),
                         onClick = {
                             menuExpanded = false
                             onGoToArtist()

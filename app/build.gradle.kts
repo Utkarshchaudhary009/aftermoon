@@ -13,16 +13,17 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.pulsedeck.kxmrqt"
-    minSdk = 24
-    targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
-
     val buildCommitSha = (project.findProperty("buildCommitSha") as? String)?.trim().orEmpty()
     val buildRunNumber = (project.findProperty("buildRunNumber") as? String)?.trim()?.toIntOrNull() ?: 0
     val githubRepo = (project.findProperty("githubRepo") as? String)?.trim()?.ifBlank { null }
       ?: "Utkarshchaudhary009/aftermoon"
+
+    applicationId = "com.aistudio.pulsedeck.kxmrqt"
+    minSdk = 24
+    targetSdk = 36
+    versionCode = if (buildRunNumber > 0) buildRunNumber else 1
+    versionName = if (buildRunNumber > 0) "1.0.$buildRunNumber" else "1.0"
+
     buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
     buildConfigField("int", "BUILD_RUN_NUMBER", "$buildRunNumber")
     buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubRepo\"")

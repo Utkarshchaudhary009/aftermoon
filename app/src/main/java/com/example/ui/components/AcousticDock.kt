@@ -17,13 +17,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -187,6 +194,167 @@ fun FloatingAcousticDock(
     }
 }
 
+/**
+ * Compact side Navigation Rail for landscape / wide screens.
+ * Moves Listen · Library · Find to the left edge (respecting display cutouts & system bars)
+ * so vertical browsing space is maximized while keeping primary navigation within thumb reach.
+ */
+@Composable
+fun LandscapeNavigationRail(
+    activeMode: AppSurfaceMode,
+    onSelectMode: (AppSurfaceMode) -> Unit,
+    onOpenFind: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxHeight()
+            .testTag("acoustic_mode_rail")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .width(82.dp)
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            RailModeItem(
+                label = "Listen",
+                icon = if (activeMode == AppSurfaceMode.LISTEN) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq,
+                selected = activeMode == AppSurfaceMode.LISTEN,
+                onClick = { onSelectMode(AppSurfaceMode.LISTEN) },
+                modifier = Modifier.testTag("dock_mode_listen")
+            )
+            RailModeItem(
+                label = stringResource(R.string.nav_library),
+                icon = if (activeMode == AppSurfaceMode.LIBRARY) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
+                selected = activeMode == AppSurfaceMode.LIBRARY,
+                onClick = { onSelectMode(AppSurfaceMode.LIBRARY) },
+                modifier = Modifier.testTag("dock_mode_library")
+            )
+            RailModeItem(
+                label = "Find",
+                icon = Icons.Filled.Search,
+                selected = false,
+                isAccentAction = true,
+                onClick = onOpenFind,
+                modifier = Modifier.testTag("dock_mode_find")
+            )
+        }
+    }
+}
+
+@Composable
+private fun RailModeItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isAccentAction: Boolean = false
+) {
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.primary
+            isAccentAction -> MaterialTheme.colorScheme.secondaryContainer
+            else -> Color.Transparent
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "rail_pill_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            selected -> MaterialTheme.colorScheme.onPrimary
+            isAccentAction -> MaterialTheme.colorScheme.onSecondaryContainer
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "rail_pill_fg"
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(58.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Slim bottom-centered floating mini-player bar used in landscape mode alongside the side rail.
+ */
+@Composable
+fun LandscapeFloatingMiniPlayerBar(
+    playbackState: PlaybackUiState,
+    onExpandNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onToggleFavorite: (TrackEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (playbackState.currentTrack == null) return
+    val bgColor = MaterialTheme.colorScheme.background
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.55f to bgColor.copy(alpha = 0.85f),
+                        1.0f to bgColor
+                    )
+                )
+            )
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(modifier = Modifier.widthIn(max = 560.dp)) {
+            FloatingMiniPlayerCapsule(
+                playbackState = playbackState,
+                onExpand = onExpandNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
+                onToggleFavorite = onToggleFavorite
+            )
+        }
+    }
+}
+
 @Composable
 private fun DockModePill(
     label: String,
@@ -199,7 +367,7 @@ private fun DockModePill(
     val containerColor by animateColorAsState(
         targetValue = when {
             selected -> MaterialTheme.colorScheme.primary
-            isAccentAction -> MaterialTheme.colorScheme.surfaceContainer
+            isAccentAction -> MaterialTheme.colorScheme.secondaryContainer
             else -> Color.Transparent
         },
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -208,8 +376,8 @@ private fun DockModePill(
     val contentColor by animateColorAsState(
         targetValue = when {
             selected -> MaterialTheme.colorScheme.onPrimary
-            isAccentAction -> MaterialTheme.colorScheme.onSurface
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+            isAccentAction -> MaterialTheme.colorScheme.onSecondaryContainer
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
         },
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "dock_pill_fg"
@@ -229,7 +397,7 @@ private fun DockModePill(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (selected) MaterialTheme.colorScheme.tertiary else contentColor,
+                tint = contentColor,
                 modifier = Modifier.size(19.dp)
             )
             Spacer(Modifier.width(7.dp))
@@ -245,7 +413,7 @@ private fun DockModePill(
 }
 
 @Composable
-private fun FloatingMiniPlayerCapsule(
+internal fun FloatingMiniPlayerCapsule(
     playbackState: PlaybackUiState,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -297,7 +465,8 @@ private fun FloatingMiniPlayerCapsule(
                 AlbumArtwork(
                     localPath = track.coverArtPath,
                     size = 44.dp,
-                    cornerRadius = 13.dp
+                    cornerRadius = 13.dp,
+                    fallbackSeed = track.title
                 )
                 Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -309,8 +478,17 @@ private fun FloatingMiniPlayerCapsule(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val subtitleText = if (
+                        playbackState.isPendingColdResume &&
+                        !playbackState.isPlaying &&
+                        playbackState.positionMs > 0L
+                    ) {
+                        "Resume ${formatDuration(playbackState.positionMs)} • ${track.artist}"
+                    } else {
+                        track.artist
+                    }
                     Text(
-                        text = track.artist,
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = dynamicPalette.miniPlayerMuted,
                         maxLines = 1,

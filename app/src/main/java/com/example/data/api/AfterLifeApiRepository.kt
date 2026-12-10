@@ -708,6 +708,23 @@ class AfterLifeApiRepository(
         result
     }
 
+    private val artistBioCache = java.util.concurrent.ConcurrentHashMap<String, ArtistBio>()
+    private val artistBioMissing = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    suspend fun fetchArtistSpotlightBio(artistName: String): ArtistBio? = withContext(Dispatchers.IO) {
+        val norm = normalizeArtistName(artistName)
+        if (norm.isBlank()) return@withContext null
+        artistBioCache[norm]?.let { return@withContext it }
+        if (norm in artistBioMissing) return@withContext null
+        val fetched = fetchArtistBio(artistName.trim())
+        if (fetched != null) {
+            artistBioCache[norm] = fetched
+        } else {
+            artistBioMissing.add(norm)
+        }
+        fetched
+    }
+
     private fun fetchArtistBio(artistName: String): ArtistBio? {
         val direct = queryWikipediaSummary(artistName)
         if (direct != null && isMusicRelatedBio(direct)) {

@@ -32,6 +32,18 @@ service cloud.firestore {
              (data[field] is list && data[field].size() <= maxLen && (data[field].size() == 0 || data[field][0] is string));
     }
 
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] is bool;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -46,13 +58,22 @@ service cloud.firestore {
              isOptionalStringList(data, 'topGenres', 10) &&
              isOptionalStringList(data, 'skippedArtists', 20) &&
              isOptionalStringList(data, 'recentSearches', 20) &&
-             (!('peakListeningSlot' in data) || data.peakListeningSlot == null || (data.peakListeningSlot is string && data.peakListeningSlot.size() <= 32)) &&
+             isOptionalStringList(data, 'selectedTasteArtists', 30) &&
+             isOptionalBool(data, 'hasCompletedOnboarding') &&
+             isOptionalBoundedString(data, 'peakListeningSlot', 32) &&
              (!('themeMode' in data) || data.themeMode == null || (data.themeMode is int && data.themeMode >= 0 && data.themeMode <= 5)) &&
+             isOptionalBoundedString(data, 'activeCustomThemeId', 80) &&
+             isOptionalBoundedString(data, 'customThemesJson', 32768) &&
              (!('playbackSpeed' in data) || data.playbackSpeed == null || ((data.playbackSpeed is number) && data.playbackSpeed >= 0.5 && data.playbackSpeed <= 2.0)) &&
-             (!('gaplessPlayback' in data) || data.gaplessPlayback == null || data.gaplessPlayback is bool) &&
+             isOptionalBool(data, 'gaplessPlayback') &&
              (!('crossfadeSeconds' in data) || data.crossfadeSeconds == null || (data.crossfadeSeconds is int && data.crossfadeSeconds >= 0 && data.crossfadeSeconds <= 15)) &&
-             (!('shuffleEnabled' in data) || data.shuffleEnabled == null || data.shuffleEnabled is bool) &&
+             isOptionalBool(data, 'shuffleEnabled') &&
              (!('repeatMode' in data) || data.repeatMode == null || (data.repeatMode is int && data.repeatMode >= 0 && data.repeatMode <= 3)) &&
+             isOptionalBool(data, 'rememberBluetoothVolume') &&
+             isOptionalBool(data, 'pauseOnHeadsetDisconnect') &&
+             isOptionalBoundedString(data, 'deviceVolumesJson', 8192) &&
+             isOptionalBoundedString(data, 'lastPlaybackSessionJson', 49152) &&
+             isOptionalBoundedString(data, 'listeningEventsJson', 65536) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -65,7 +86,7 @@ service cloud.firestore {
              data.name is string &&
              data.name.size() >= 1 &&
              data.name.size() <= 80 &&
-             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 240)) &&
+             isOptionalBoundedString(data, 'description', 240) &&
              data.trackKeys is list &&
              data.trackKeys.size() <= 100 &&
              (data.trackKeys.size() == 0 || data.trackKeys[0] is string) &&
@@ -87,26 +108,27 @@ service cloud.firestore {
              data.artist is string &&
              data.artist.size() >= 1 &&
              data.artist.size() <= 160 &&
-             (!('album' in data) || data.album == null || (data.album is string && data.album.size() <= 160)) &&
-             (!('genre' in data) || data.genre == null || (data.genre is string && data.genre.size() <= 64)) &&
-             (!('releaseYear' in data) || data.releaseYear == null || (data.releaseYear is string && data.releaseYear.size() <= 16)) &&
+             isOptionalBoundedString(data, 'album', 160) &&
+             isOptionalBoundedString(data, 'genre', 64) &&
+             isOptionalBoundedString(data, 'releaseYear', 16) &&
              data.durationMs is int &&
              data.durationMs >= 0 &&
              data.durationMs <= 86400000 &&
-             (!('coverUrl' in data) || data.coverUrl == null || (data.coverUrl is string && data.coverUrl.size() <= 600)) &&
-             (!('itunesTrackId' in data) || data.itunesTrackId == null || (data.itunesTrackId is string && data.itunesTrackId.size() <= 64)) &&
+             isOptionalBoundedString(data, 'coverUrl', 600) &&
+             isOptionalBoundedString(data, 'itunesTrackId', 64) &&
              data.favorite is bool &&
              (!('playCount' in data) || data.playCount == null || (data.playCount is int && data.playCount >= 0 && data.playCount <= 1000000)) &&
              (!('skipCount' in data) || data.skipCount == null || (data.skipCount is int && data.skipCount >= 0 && data.skipCount <= 1000000)) &&
              (!('totalListenedMs' in data) || data.totalListenedMs == null || (data.totalListenedMs is int && data.totalListenedMs >= 0 && data.totalListenedMs <= 1000000000000)) &&
              (!('lastPlayedAt' in data) || data.lastPlayedAt == null || (data.lastPlayedAt is int && data.lastPlayedAt >= 0)) &&
+             isOptionalBoundedString(data, 'lyrics', 16384) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
-    // Per-user profile, taste profile & synced preferences
+    // Per-user profile, taste profile, custom themes, Bluetooth prefs & listening insights snapshot
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -117,8 +139,12 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'totalPlays', 'totalListenTimeMs',
                          'topArtists', 'topGenres', 'skippedArtists', 'peakListeningSlot',
-                         'recentSearches', 'themeMode', 'playbackSpeed', 'gaplessPlayback',
-                         'crossfadeSeconds', 'shuffleEnabled', 'repeatMode',
+                         'recentSearches', 'selectedTasteArtists', 'hasCompletedOnboarding',
+                         'themeMode', 'activeCustomThemeId', 'customThemesJson',
+                         'playbackSpeed', 'gaplessPlayback', 'crossfadeSeconds',
+                         'shuffleEnabled', 'repeatMode', 'rememberBluetoothVolume',
+                         'pauseOnHeadsetDisconnect', 'deviceVolumesJson',
+                         'lastPlaybackSessionJson', 'listeningEventsJson',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming(), userId);
@@ -131,8 +157,12 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'totalPlays', 'totalListenTimeMs',
                          'topArtists', 'topGenres', 'skippedArtists', 'peakListeningSlot',
-                         'recentSearches', 'themeMode', 'playbackSpeed', 'gaplessPlayback',
-                         'crossfadeSeconds', 'shuffleEnabled', 'repeatMode',
+                         'recentSearches', 'selectedTasteArtists', 'hasCompletedOnboarding',
+                         'themeMode', 'activeCustomThemeId', 'customThemesJson',
+                         'playbackSpeed', 'gaplessPlayback', 'crossfadeSeconds',
+                         'shuffleEnabled', 'repeatMode', 'rememberBluetoothVolume',
+                         'pauseOnHeadsetDisconnect', 'deviceVolumesJson',
+                         'lastPlaybackSessionJson', 'listeningEventsJson',
                          'createdAt', 'updatedAt'
                        ]);
 
@@ -163,7 +193,7 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(playlistId);
       }
 
-      // Cloud-backed favorites, listening stats & catalog tracks
+      // Cloud-backed favorites, listening stats, lyrics & catalog tracks
       match /saved_tracks/{trackId} {
         allow get: if isOwner(userId) && isValidId(trackId);
         allow list: if isOwner(userId);
@@ -174,7 +204,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
                            'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
-                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt',
+                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt', 'lyrics',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidCloudSavedTrack(incoming(), userId);
@@ -187,7 +217,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
                            'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
-                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt',
+                           'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt', 'lyrics',
                            'createdAt', 'updatedAt'
                          ]);
 

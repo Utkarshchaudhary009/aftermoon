@@ -17,13 +17,20 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -56,6 +63,8 @@ import com.example.ui.components.EditTrackMetadataDialog
 import com.example.ui.components.FloatingAcousticDock
 import com.example.ui.components.FullScreenNowPlayingSheet
 import com.example.ui.components.InAppLyricsBrowserOverlay
+import com.example.ui.components.LandscapeFloatingMiniPlayerBar
+import com.example.ui.components.LandscapeNavigationRail
 import com.example.ui.components.MatchCoverSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.NotificationsModalSheet
@@ -91,6 +100,9 @@ fun AfterLifeApp(
     val playlists by viewModel.playlistSummaries.collectAsStateWithLifecycle()
     val libraryArtists by viewModel.libraryArtists.collectAsStateWithLifecycle()
     val artistAvatarUrls by viewModel.artistAvatarUrls.collectAsStateWithLifecycle()
+    val settledArtistAvatars by viewModel.settledArtistAvatars.collectAsStateWithLifecycle()
+    val artistSpotlights by viewModel.artistSpotlights.collectAsStateWithLifecycle()
+    val pendingArtistPicker by viewModel.pendingArtistPicker.collectAsStateWithLifecycle()
     val homeDiscoveryState by viewModel.homeDiscoveryState.collectAsStateWithLifecycle()
     val homeDiscoveryShelves by viewModel.homeDiscoveryShelves.collectAsStateWithLifecycle()
     val endlessDiscoveryShelves by viewModel.endlessDiscoveryShelves.collectAsStateWithLifecycle()
@@ -129,6 +141,9 @@ fun AfterLifeApp(
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val activeTrackStatus by viewModel.activeTrackStatus.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val audioOutputState by viewModel.audioOutputState.collectAsStateWithLifecycle()
+    val listeningInsights by viewModel.listeningInsights.collectAsStateWithLifecycle()
+    val insightsTimeframe by viewModel.insightsTimeframe.collectAsStateWithLifecycle()
 
     val matchingTrack by viewModel.matchingTrack.collectAsStateWithLifecycle()
     val coverMatchResults by viewModel.coverMatchResults.collectAsStateWithLifecycle()
@@ -142,6 +157,9 @@ fun AfterLifeApp(
     val snackbarHasInternetAction by viewModel.snackbarHasInternetAction.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val recentlyReconnected by viewModel.recentlyReconnected.collectAsStateWithLifecycle()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
+    val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
+    val pendingRestoreBackupTracks by viewModel.pendingRestoreBackupTracks.collectAsStateWithLifecycle()
 
     val artistFallbackCover = remember(selectedArtistTracks, selectedArtistName, artistAvatarUrls) {
         selectedArtistName?.let { artistAvatarUrls[it] }
@@ -155,6 +173,7 @@ fun AfterLifeApp(
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var isNotificationsSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var isListeningInsightsOpen by rememberSaveable { mutableStateOf(false) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(openNowPlayingOnLaunch) }
     var trackForPlaylistSheet by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForEditDialog by remember { mutableStateOf<TrackEntity?>(null) }
@@ -202,6 +221,14 @@ fun AfterLifeApp(
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { uri -> viewModel.importLocalFolder(uri) }
+    )
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+        onResult = { uri -> if (uri != null) viewModel.exportLocalBackup(uri) }
+    )
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) viewModel.importLocalBackup(uri) }
     )
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -289,11 +316,13 @@ fun AfterLifeApp(
     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     ProvideSharedShimmerClock {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        val isLandscapeLayout = maxWidth > maxHeight && maxWidth >= 600.dp
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
@@ -302,7 +331,11 @@ fun AfterLifeApp(
                     hostState = snackbarHostState,
                     modifier = Modifier.padding(
                         bottom = if (isOnRootSurface) {
-                            if (playbackState.currentTrack != null) 142.dp else 72.dp
+                            if (isLandscapeLayout) {
+                                if (playbackState.currentTrack != null) 78.dp else 12.dp
+                            } else {
+                                if (playbackState.currentTrack != null) 142.dp else 72.dp
+                            }
                         } else {
                             0.dp
                         }
@@ -328,7 +361,11 @@ fun AfterLifeApp(
             }
         ) { innerPadding ->
             val rootBottomPadding = PaddingValues(
-                bottom = navBarBottomInset + if (playbackState.currentTrack != null) 154.dp else 86.dp
+                bottom = navBarBottomInset + if (isLandscapeLayout) {
+                    if (playbackState.currentTrack != null) 86.dp else 16.dp
+                } else {
+                    if (playbackState.currentTrack != null) 154.dp else 86.dp
+                }
             )
             val contentBottomPadding = PaddingValues(
                 bottom = if (playbackState.currentTrack != null) {
@@ -343,18 +380,39 @@ fun AfterLifeApp(
                     .fillMaxSize()
                     .padding(top = innerPadding.calculateTopPadding())
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                ) {
-                    LibraryScreen(
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = isLandscapeLayout && isOnRootSurface) {
+                        LandscapeNavigationRail(
+                            activeMode = activeSurfaceMode,
+                            onSelectMode = { activeSurfaceMode = it },
+                            onOpenFind = { isSearchOpen = true }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        if (isLandscapeLayout && isOnRootSurface) WindowInsetsSides.End
+                                        else WindowInsetsSides.Horizontal
+                                    )
+                                )
+                                .statusBarsPadding()
+                        ) {
+                            LibraryScreen(
                         surfaceMode = activeSurfaceMode,
                         allTracksCount = allTracks.size,
                         tracks = filteredTracks,
                         playlists = playlists,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
+                        settledArtistAvatars = settledArtistAvatars,
                         homeDiscoveryState = homeDiscoveryState,
                         homeDiscoveryShelves = homeDiscoveryShelves,
                         endlessDiscoveryShelves = endlessDiscoveryShelves,
@@ -421,33 +479,57 @@ fun AfterLifeApp(
                         onCreatePlaylist = viewModel::createPlaylist,
                         onRenamePlaylist = viewModel::renamePlaylist,
                         onDeletePlaylist = viewModel::deletePlaylist,
-                        onOpenArtist = viewModel::openArtist,
+                        onOpenArtist = { artistRaw -> viewModel.requestOpenArtist(artistRaw) },
                         onResolveArtistAvatar = viewModel::ensureArtistAvatar,
                         bottomInsetPadding = rootBottomPadding
                     )
-                }
+                        }
 
-                // Floating Thumb-Zone Acoustic Dock (Now Playing Capsule + Listen / Vault / Find)
-                AnimatedVisibility(
-                    visible = isOnRootSurface,
-                    enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
-                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                ) {
-                    FloatingAcousticDock(
-                        activeMode = activeSurfaceMode,
-                        playbackState = playbackState,
-                        onSelectMode = { activeSurfaceMode = it },
-                        onOpenFind = { isSearchOpen = true },
-                        onExpandNowPlaying = { nowPlayingExpanded = true },
-                        onTogglePlayPause = {
-                            ensureNotificationPermission()
-                            viewModel.playbackController.togglePlayPause()
-                        },
-                        onSkipNext = { viewModel.playbackController.skipToNext() },
-                        onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
-                        onToggleFavorite = { viewModel.toggleFavorite(it) }
-                    )
+                        // Portrait: Stacked Floating Acoustic Dock (Mini-Player + Listen / Library / Find)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isOnRootSurface && !isLandscapeLayout,
+                            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                            exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        ) {
+                            FloatingAcousticDock(
+                                activeMode = activeSurfaceMode,
+                                playbackState = playbackState,
+                                onSelectMode = { activeSurfaceMode = it },
+                                onOpenFind = { isSearchOpen = true },
+                                onExpandNowPlaying = { nowPlayingExpanded = true },
+                                onTogglePlayPause = {
+                                    ensureNotificationPermission()
+                                    viewModel.playbackController.togglePlayPause()
+                                },
+                                onSkipNext = { viewModel.playbackController.skipToNext() },
+                                onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) }
+                            )
+                        }
+
+                        // Landscape: Slim bottom-centered floating mini-player paired with the left rail
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isOnRootSurface && isLandscapeLayout && playbackState.currentTrack != null,
+                            enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                            exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                        ) {
+                            LandscapeFloatingMiniPlayerBar(
+                                playbackState = playbackState,
+                                onExpandNowPlaying = { nowPlayingExpanded = true },
+                                onTogglePlayPause = {
+                                    ensureNotificationPermission()
+                                    viewModel.playbackController.togglePlayPause()
+                                },
+                                onSkipNext = { viewModel.playbackController.skipToNext() },
+                                onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                                onToggleFavorite = { viewModel.toggleFavorite(it) }
+                            )
+                        }
+                    }
                 }
 
                 val openPlaylist = selectedPlaylist
@@ -584,6 +666,7 @@ fun AfterLifeApp(
                         localPlaylistMatches = localPlaylistSearchMatches,
                         localArtistMatches = localArtistSearchMatches,
                         artistAvatarUrls = artistAvatarUrls,
+                        settledArtistAvatars = settledArtistAvatars,
                         allLibraryTracks = allTracks,
                         onlineState = onlineSearchState,
                         isOnline = isOnline,
@@ -619,10 +702,12 @@ fun AfterLifeApp(
                         onMatchSpotifyCover = viewModel::openCoverMatcherForTrack,
                         onSearchLyrics = viewModel::openLyricsBrowserForTrack,
                         onOpenArtist = { artistName ->
-                            isSearchOpen = false
-                            viewModel.clearUnifiedSearch()
-                            viewModel.openArtist(artistName)
+                            if (viewModel.requestOpenArtist(artistName)) {
+                                isSearchOpen = false
+                                viewModel.clearUnifiedSearch()
+                            }
                         },
+                        onResolveArtistAvatar = viewModel::ensureArtistAvatar,
                         onOpenPlaylist = { playlistId ->
                             isSearchOpen = false
                             viewModel.clearUnifiedSearch()
@@ -698,7 +783,11 @@ fun AfterLifeApp(
                 isSyncing = isCloudSyncing,
                 syncSummary = cloudSyncStatus.lastSummary,
                 themeMode = appSettings.themeMode,
+                playbackSpeed = playbackState.playbackSpeed,
                 sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
+                sleepTimerTotalMs = playbackState.sleepTimerTotalMs,
+                sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
+                currentTrackTitle = playbackState.currentTrack?.title,
                 gaplessPlayback = playbackState.gaplessPlayback,
                 crossfadeSeconds = playbackState.crossfadeSeconds,
                 autoDownloadMode = appSettings.autoDownloadMode,
@@ -739,7 +828,10 @@ fun AfterLifeApp(
                 },
                 onResetTasteHistory = viewModel::resetTasteHistory,
                 onThemeModeChange = viewModel::setThemeMode,
+                onChangeSpeed = viewModel.playbackController::setPlaybackSpeed,
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
+                onAdjustSleepTimer = viewModel.playbackController::adjustSleepTimerMinutes,
+                onSetSleepTimerEndOfTrack = viewModel.playbackController::setSleepTimerEndOfTrack,
                 onGaplessPlaybackChange = viewModel::setGaplessPlayback,
                 onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
                 onAutoDownloadModeChange = viewModel::setAutoDownloadMode,
@@ -763,7 +855,71 @@ fun AfterLifeApp(
                 },
                 onAutoCheckAppUpdatesChange = viewModel::setAutoCheckAppUpdates,
                 onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
-                onOpenUpdateDownloadUrl = openExternalUrl
+                onOpenUpdateDownloadUrl = openExternalUrl,
+                activeCustomThemeId = appSettings.activeCustomThemeId,
+                customThemes = appSettings.customThemes,
+                listeningInsights = listeningInsights,
+                audioOutputState = audioOutputState,
+                rememberBluetoothVolume = appSettings.rememberBluetoothVolume,
+                pauseOnHeadsetDisconnect = appSettings.pauseOnHeadsetDisconnect,
+                onOpenListeningInsights = { isListeningInsightsOpen = true },
+                onSelectCustomTheme = viewModel::selectCustomTheme,
+                onSaveCustomTheme = viewModel::saveCustomTheme,
+                onDeleteCustomTheme = viewModel::deleteCustomTheme,
+                onSetAudioVolumePercent = viewModel::setAudioVolumePercent,
+                onToggleAudioMute = viewModel::toggleAudioMute,
+                onRememberBluetoothVolumeChange = viewModel::setRememberBluetoothVolume,
+                onPauseOnHeadsetDisconnectChange = viewModel::setPauseOnHeadsetDisconnect,
+                onBluetoothPermissionResult = viewModel::onBluetoothPermissionResult,
+                isBackupBusy = isBackupBusy,
+                lastBackupStatus = lastBackupStatus,
+                pendingBackupMissingCount = pendingRestoreBackupTracks.size,
+                onExportLocalBackup = {
+                    backupExportLauncher.launch(viewModel.suggestBackupFilename())
+                },
+                onImportLocalBackup = {
+                    backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onRestoreMissingBackupTracks = {
+                    viewModel.restoreMissingBackupTracks()
+                    if (isOnline) {
+                        isSettingsOpen = false
+                        isNotificationsSheetOpen = true
+                    }
+                },
+                onDismissPendingBackupRestore = viewModel::dismissPendingBackupRestore
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isListeningInsightsOpen,
+            enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut()
+        ) {
+            com.example.ui.screens.ListeningInsightsScreen(
+                insights = listeningInsights,
+                selectedTimeframe = insightsTimeframe,
+                onSelectTimeframe = viewModel::setInsightsTimeframe,
+                onBack = { isListeningInsightsOpen = false },
+                onOpenArtist = { artistName ->
+                    isListeningInsightsOpen = false
+                    isSettingsOpen = false
+                    viewModel.openArtist(artistName)
+                },
+                onPlayTrack = { track ->
+                    ensureNotificationPermission()
+                    viewModel.playbackController.playTracks(listOf(track), 0, false)
+                },
+                onSearchAndPlaySong = { title, artist ->
+                    ensureNotificationPermission()
+                    viewModel.playInsightSongByTitleAndArtist(title, artist)
+                },
+                onEditTasteArtists = {
+                    isListeningInsightsOpen = false
+                    isSettingsOpen = false
+                    viewModel.reopenArtistOnboarding()
+                },
+                onResetTasteHistory = viewModel::resetTasteHistory
             )
         }
 
@@ -788,6 +944,8 @@ fun AfterLifeApp(
                 onToggleFavorite = viewModel::toggleFavorite,
                 onChangeSpeed = viewModel.playbackController::setPlaybackSpeed,
                 onSetSleepTimer = viewModel.playbackController::setSleepTimerMinutes,
+                onAdjustSleepTimer = viewModel.playbackController::adjustSleepTimerMinutes,
+                onSetSleepTimerEndOfTrack = viewModel.playbackController::setSleepTimerEndOfTrack,
                 onMatchSpotifyCover = { track ->
                     viewModel.openCoverMatcherForTrack(track)
                 },
@@ -795,12 +953,30 @@ fun AfterLifeApp(
                     nowPlayingExpanded = false
                     viewModel.openArtist(artistName)
                 },
+                onRequestOpenArtist = { artistRaw, titleRaw ->
+                    if (viewModel.requestOpenArtist(artistRaw, titleRaw)) {
+                        nowPlayingExpanded = false
+                    }
+                },
+                artistAvatarUrls = artistAvatarUrls,
+                settledArtistAvatars = settledArtistAvatars,
+                artistSpotlights = artistSpotlights,
+                onResolveArtistAvatar = viewModel::ensureArtistAvatar,
+                onEnsureArtistSpotlight = viewModel::ensureArtistSpotlight,
                 onEnsureEmbeddedLyrics = viewModel::ensureEmbeddedLyricsLoaded,
                 onAutoFetchLyrics = viewModel::autoFetchLyricsForTrack,
                 onOpenLyricsBrowser = viewModel::openLyricsBrowserForTrack,
                 onSaveManualLyrics = viewModel::saveLyricsForTrack,
                 onJumpToQueueIndex = viewModel.playbackController::jumpToQueueIndex,
-                onRemoveFromQueue = viewModel.playbackController::removeFromQueue
+                onRemoveFromQueue = viewModel.playbackController::removeFromQueue,
+                audioOutputState = audioOutputState,
+                rememberBluetoothVolume = appSettings.rememberBluetoothVolume,
+                pauseOnDisconnect = appSettings.pauseOnHeadsetDisconnect,
+                onSetVolumePercent = viewModel::setAudioVolumePercent,
+                onToggleMute = viewModel::toggleAudioMute,
+                onRememberBluetoothVolumeChange = viewModel::setRememberBluetoothVolume,
+                onPauseOnDisconnectChange = viewModel::setPauseOnHeadsetDisconnect,
+                onBluetoothPermissionResult = viewModel::onBluetoothPermissionResult
             )
         }
 
@@ -831,6 +1007,7 @@ fun AfterLifeApp(
                 slots = onboardingArtistSlots,
                 selectedRegion = selectedOnboardingRegion,
                 artistAvatarUrls = artistAvatarUrls,
+                settledArtistAvatars = settledArtistAvatars,
                 isEditMode = isEditingTasteArtists,
                 isOnline = isOnline,
                 onOpenInternetSettings = openInternetSettings,
@@ -902,6 +1079,24 @@ fun AfterLifeApp(
             onSearch = viewModel::searchCoverMatches,
             onApplyMatch = { candidate -> viewModel.applyCoverMatchToTrack(track, candidate) },
             onDismiss = viewModel::closeCoverMatcher
+        )
+    }
+
+    pendingArtistPicker?.let { candidates ->
+        com.example.ui.components.ArtistPickerBottomSheet(
+            artists = candidates,
+            artistAvatarUrls = artistAvatarUrls,
+            settledArtistAvatars = settledArtistAvatars,
+            onResolveArtistAvatar = viewModel::ensureArtistAvatar,
+            onSelectArtist = { picked ->
+                nowPlayingExpanded = false
+                if (isSearchOpen) {
+                    isSearchOpen = false
+                    viewModel.clearUnifiedSearch()
+                }
+                viewModel.selectArtistFromPicker(picked)
+            },
+            onDismiss = viewModel::dismissArtistPicker
         )
     }
     }

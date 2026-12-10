@@ -187,8 +187,8 @@ class HomeSnapshotCache(context: Context) {
 
     private fun parseOnlineMix(obj: JSONObject): OnlineMixItem? {
         val id = obj.optString("id")
-        val title = obj.optString("title")
-        if (id.isBlank() || title.isBlank()) return null
+        val rawTitle = obj.optString("title")
+        if (id.isBlank() || rawTitle.isBlank()) return null
         val covers = mutableListOf<String>()
         val coversJson = obj.optJSONArray("coverUrls") ?: JSONArray()
         for (i in 0 until coversJson.length()) {
@@ -201,10 +201,33 @@ class HomeSnapshotCache(context: Context) {
             parseTrack(tracksJson.optJSONObject(i) ?: continue)?.let { tracks += it }
         }
         if (tracks.isEmpty()) return null
+
+        val rawSubtitle = obj.optString("subtitle")
+        val (title, subtitle) = if (id.startsWith("online_taste_mix_") && LEGACY_MIX_TITLE_REGEX.matches(rawTitle.trim())) {
+            val parts = rawSubtitle
+                .replace("& more", "", ignoreCase = true)
+                .replace("& kindred artists", "", ignoreCase = true)
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            val anchor = parts.firstOrNull()
+                ?: tracks.firstOrNull()?.artists?.split(",", "&", "feat.", "ft.", ignoreCase = true)?.firstOrNull()?.trim().orEmpty()
+            val buddy = parts.getOrNull(1).orEmpty()
+            val normalizedTitle = if (anchor.isNotBlank()) "$anchor Radio" else "Discovery Radio"
+            val normalizedSubtitle = when {
+                buddy.isNotBlank() -> "With $buddy & kindred artists"
+                anchor.isNotBlank() -> "Similar sounds & kindred artists"
+                else -> "Curated around your listening taste"
+            }
+            normalizedTitle to normalizedSubtitle
+        } else {
+            rawTitle to rawSubtitle
+        }
+
         return OnlineMixItem(
             id = id,
             title = title,
-            subtitle = obj.optString("subtitle"),
+            subtitle = subtitle,
             coverUrls = covers,
             tracks = tracks
         )
@@ -307,5 +330,6 @@ class HomeSnapshotCache(context: Context) {
     companion object {
         private const val SNAPSHOT_FILE_NAME = "home_discovery_snapshot_v2.json"
         private const val MAX_CACHE_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+        private val LEGACY_MIX_TITLE_REGEX = Regex("^Mix\\s+\\d+$", RegexOption.IGNORE_CASE)
     }
 }

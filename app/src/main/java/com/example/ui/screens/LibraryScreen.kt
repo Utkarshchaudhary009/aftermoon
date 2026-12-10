@@ -29,8 +29,10 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
@@ -115,6 +117,7 @@ fun LibraryScreen(
     playlists: List<PlaylistSummary>,
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String> = emptySet(),
     homeDiscoveryState: UiLoadState<HomeDiscoveryBundle>,
     homeDiscoveryShelves: List<HomeDiscoveryShelf>,
     endlessDiscoveryShelves: List<HomeDiscoveryShelf>,
@@ -214,7 +217,7 @@ fun LibraryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp)
+                .widthIn(max = 1040.dp)
         ) {
             // Classic Minimal Top Bar: Old Logo + AfterLife on left • Notifications Bell + Avatar on right
             Row(
@@ -381,6 +384,7 @@ fun LibraryScreen(
                                 artists = artists,
                                 pickedArtistNames = pickedArtistNames,
                                 artistAvatarUrls = artistAvatarUrls,
+                                settledArtistAvatars = settledArtistAvatars,
                                 latestTaskByTrack = latestTaskByTrack,
                                 activeTrackStatus = activeTrackStatus,
                                 onRefresh = onRefreshHomeFeed,
@@ -408,6 +412,8 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .widthIn(max = 560.dp)
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 6.dp)
                     ) {
@@ -472,6 +478,8 @@ fun LibraryScreen(
                             ArtistGridSection(
                                 artists = artists,
                                 avatarUrls = artistAvatarUrls,
+                                settledArtistAvatars = settledArtistAvatars,
+                                isOnline = isOnline,
                                 onOpenArtist = onOpenArtist,
                                 onResolveArtistAvatar = onResolveArtistAvatar,
                                 bottomInsetPadding = bottomInsetPadding
@@ -671,43 +679,48 @@ private fun EmptyStageWelcome(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(
                 start = 28.dp,
                 end = 28.dp,
+                top = 16.dp,
                 bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.size(84.dp)
+                modifier = Modifier.size(76.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Filled.MusicNote,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 text = stringResource(R.string.empty_library_title),
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.empty_library_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(22.dp))
             Button(
                 onClick = onOpenSearch,
                 shape = CircleShape,
@@ -717,7 +730,7 @@ private fun EmptyStageWelcome(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .testTag("empty_search_music_btn")
             ) {
                 Icon(Icons.Filled.Search, null, Modifier.size(18.dp))
@@ -735,7 +748,7 @@ private fun EmptyStageWelcome(
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .testTag("empty_scan_device_btn")
             ) {
                 Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
@@ -750,6 +763,8 @@ private fun EmptyStageWelcome(
 private fun ArtistGridSection(
     artists: List<ArtistSummary>,
     avatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String>,
+    isOnline: Boolean,
     onOpenArtist: (String) -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     bottomInsetPadding: PaddingValues
@@ -794,10 +809,16 @@ private fun ArtistGridSection(
             key = { it.name },
             contentType = { "artist_grid_card" }
         ) { artist ->
-            LaunchedEffect(artist.name) {
-                onResolveArtistAvatar(artist.name)
+            LaunchedEffect(artist.name, isOnline) {
+                if (isOnline) {
+                    onResolveArtistAvatar(artist.name)
+                }
             }
             val remoteImageUrl = avatarUrls[artist.name]
+            val isPendingAvatar = isOnline &&
+                remoteImageUrl.isNullOrBlank() &&
+                artist.fallbackCoverPath.isNullOrBlank() &&
+                artist.name.trim() !in settledArtistAvatars
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -822,7 +843,9 @@ private fun ArtistGridSection(
                             remoteUrl = remoteImageUrl,
                             size = 84.dp,
                             cornerRadius = 42.dp,
-                            tier = ArtworkTier.PORTRAIT
+                            tier = ArtworkTier.PORTRAIT,
+                            isPendingSource = isPendingAvatar,
+                            fallbackSeed = artist.name
                         )
                     }
                 }

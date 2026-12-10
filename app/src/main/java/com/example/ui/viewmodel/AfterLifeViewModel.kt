@@ -12,16 +12,20 @@ import coil.imageLoader
 import com.example.AfterLifeApplication
 import com.example.AppContainer
 import com.example.BuildConfig
+import com.example.data.backup.BackupPlaylistRecord
+import com.example.data.backup.BackupTrackRecord
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudSyncRepository
 import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
+import com.example.data.local.CustomThemePreset
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
+import com.example.data.local.SavedPlaybackSession
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.example.data.api.ArtistProfileData
@@ -32,6 +36,9 @@ import com.example.data.api.SearchCatalogResults
 import com.example.data.api.SimilarArtistItem
 import com.example.data.discovery.HomeDiscoveryBundle
 import com.example.data.discovery.HomeDiscoveryShelf
+import com.example.data.discovery.InsightsTimeframe
+import com.example.data.discovery.ListeningInsightsEngine
+import com.example.data.discovery.ListeningInsightsSnapshot
 import com.example.data.discovery.OnboardingArtistCatalog
 import com.example.data.discovery.OnboardingRegionFilter
 import com.example.data.discovery.OnlineMixItem
@@ -45,6 +52,7 @@ import com.example.data.sync.LocalSyncStatus
 import com.example.data.update.AppUpdateState
 import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.ActiveTrackStatus
+import com.example.playback.AudioOutputUiState
 import com.example.playback.PlaybackUiState
 import com.example.playback.toActiveTrackStatus
 import com.example.ui.components.ArtworkTier
@@ -52,6 +60,7 @@ import com.example.ui.components.formatByteSize
 import com.example.ui.components.prefetchArtworkUrls
 import com.example.ui.theme.ArtworkSwatchCache
 import com.example.util.AppMemorySnapshot
+import com.example.util.ArtistCreditParser
 import com.example.util.MemoryMonitor
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -106,6 +115,12 @@ sealed interface UiLoadState<out T> {
     data class Error(val message: String) : UiLoadState<Nothing>
 }
 
+sealed interface ArtistSpotlightState {
+    data object Loading : ArtistSpotlightState
+    data class Ready(val summary: String, val tagline: String?) : ArtistSpotlightState
+    data object Unavailable : ArtistSpotlightState
+}
+
 data class OnboardingArtistSlot(
     val slotId: Int,
     val name: String,
@@ -152,7 +167,25 @@ class AfterLifeViewModel(
     private val playbackPreferences = container.playbackPreferences
     private val appUpdateChecker = container.appUpdateChecker
     private val connectivityObserver = container.connectivityObserver
+    private val localBackupManager = container.localBackupManager
     val playbackController = container.playbackController
+    val audioOutputController = container.audioOutputController
+
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
+    private val _lastBackupStatus = MutableStateFlow<String?>(null)
+    val lastBackupStatus: StateFlow<String?> = _lastBackupStatus.asStateFlow()
+
+    private val _pendingRestoreBackupTracks = MutableStateFlow<List<BackupTrackRecord>>(emptyList())
+    val pendingRestoreBackupTracks: StateFlow<List<BackupTrackRecord>> = _pendingRestoreBackupTracks.asStateFlow()
+
+    private val _pendingRestoreBackupPlaylists = MutableStateFlow<List<BackupPlaylistRecord>>(emptyList())
+
+    val audioOutputState: StateFlow<AudioOutputUiState> = audioOutputController.uiState
+
+    private val _insightsTimeframe = MutableStateFlow(InsightsTimeframe.ALL_TIME)
+    val insightsTimeframe: StateFlow<InsightsTimeframe> = _insightsTimeframe.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
 
@@ -346,6 +379,18 @@ class AfterLifeViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserTasteProfile())
 
+    val listeningInsights: StateFlow<ListeningInsightsSnapshot> = combine(
+        allTracks,
+        musicRepository.recentListeningEvents,
+        _insightsTimeframe
+    ) { tracks, events, timeframe ->
+        ListeningInsightsEngine.build(
+            tracks = tracks,
+            events = events,
+            timeframe = timeframe
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ListeningInsightsSnapshot())
+
     val suggestedPlaylists: StateFlow<List<SuggestedPlaylist>> = combine(
         allTracks,
         userTasteProfile
@@ -396,11 +441,22 @@ class AfterLifeViewModel(
     private val _artistAvatarUrls = MutableStateFlow<Map<String, String>>(emptyMap())
     val artistAvatarUrls: StateFlow<Map<String, String>> = _artistAvatarUrls.asStateFlow()
 
+    private val _settledArtistAvatars = MutableStateFlow<Set<String>>(emptySet())
+    val settledArtistAvatars: StateFlow<Set<String>> = _settledArtistAvatars.asStateFlow()
+
+    private val _artistSpotlights = MutableStateFlow<Map<String, ArtistSpotlightState>>(emptyMap())
+    val artistSpotlights: StateFlow<Map<String, ArtistSpotlightState>> = _artistSpotlights.asStateFlow()
+
+    private val _pendingArtistPicker = MutableStateFlow<List<String>?>(null)
+    val pendingArtistPicker: StateFlow<List<String>?> = _pendingArtistPicker.asStateFlow()
+
     private var artistProfileJob: Job? = null
     private var albumTracksJob: Job? = null
     private val artistAvatarJobs = mutableMapOf<String, Job>()
     private val attemptedArtistAvatars = mutableSetOf<String>()
     private val artistAvatarSemaphore = Semaphore(permits = 2)
+    private val artistSpotlightJobs = mutableMapOf<String, Job>()
+    private val artistSpotlightSemaphore = Semaphore(permits = 2)
 
     private val _imageCacheSizeLabel = MutableStateFlow("0 KB")
     val imageCacheSizeLabel: StateFlow<String> = _imageCacheSizeLabel.asStateFlow()
@@ -574,6 +630,9 @@ class AfterLifeViewModel(
     private var syncedLyricsJob: Job? = null
 
     init {
+        playbackController.onResumeOnlineSessionRequested = { session ->
+            resumeSavedOnlineSession(session)
+        }
         viewModelScope.launch {
             runCatching { musicRepository.repairMissingLocalCovers() }
         }
@@ -645,18 +704,25 @@ class AfterLifeViewModel(
         }
         viewModelScope.launch {
             downloadManager.completedTracks.collect { savedTrack ->
-                playbackController.upgradeQueuedStreamTrack(savedTrack)
+                val relinked = relinkCompletedTrackWithSavedMetadata(savedTrack)
+                playbackController.upgradeQueuedStreamTrack(relinked)
                 currentUserId?.let { uid ->
                     cloudSyncRepository.upsertCloudSavedTrack(
                         userId = uid,
-                        title = savedTrack.title,
-                        artist = savedTrack.artist,
-                        album = savedTrack.album,
-                        releaseYear = savedTrack.releaseYear,
-                        durationMs = savedTrack.durationMs,
+                        title = relinked.title,
+                        artist = relinked.artist,
+                        album = relinked.album,
+                        releaseYear = relinked.releaseYear,
+                        durationMs = relinked.durationMs,
                         coverUrl = null,
-                        itunesTrackId = savedTrack.spotifyTrackId,
-                        favorite = savedTrack.isFavorite
+                        itunesTrackId = relinked.spotifyTrackId,
+                        favorite = relinked.isFavorite,
+                        genre = relinked.genre,
+                        playCount = relinked.playCount,
+                        skipCount = relinked.skipCount,
+                        totalListenedMs = relinked.totalListenedMs,
+                        lastPlayedAt = relinked.lastPlayedAt,
+                        lyrics = relinked.lyrics
                     )
                     localSyncService.scheduleSyncAfterLocalChange()
                 }
@@ -988,6 +1054,7 @@ class AfterLifeViewModel(
             }
             if (freshAvatars.isNotEmpty()) {
                 _artistAvatarUrls.update { it + freshAvatars.toMap() }
+                _settledArtistAvatars.update { it + freshAvatars.map { pair -> pair.first.trim() } }
             }
 
             // Compute true 2D visual neighbors around tappedIdx for the active column grid
@@ -1109,6 +1176,9 @@ class AfterLifeViewModel(
                 playbackPreferences.setSelectedOnboardingArtists(selectedNames)
             }
             playbackPreferences.setHasCompletedArtistOnboarding(true)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
             loadHomeFeed(
                 tracks = allTracks.value,
                 onboardingArtists = selectedNames.ifEmpty { appSettings.value.selectedOnboardingArtists },
@@ -1604,6 +1674,167 @@ class AfterLifeViewModel(
         }
     }
 
+    fun selectCustomTheme(themeId: String?) {
+        viewModelScope.launch {
+            playbackPreferences.selectCustomTheme(themeId)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+        }
+    }
+
+    fun saveCustomTheme(preset: CustomThemePreset) {
+        viewModelScope.launch {
+            playbackPreferences.saveCustomTheme(preset, applyImmediately = true)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+            showSnackbar("Applied theme \"${preset.name}\"")
+        }
+    }
+
+    fun deleteCustomTheme(themeId: String) {
+        viewModelScope.launch {
+            playbackPreferences.deleteCustomTheme(themeId)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+            showSnackbar("Custom theme deleted")
+        }
+    }
+
+    fun setInsightsTimeframe(timeframe: InsightsTimeframe) {
+        _insightsTimeframe.value = timeframe
+    }
+
+    fun setRememberBluetoothVolume(enabled: Boolean) {
+        viewModelScope.launch {
+            playbackPreferences.setRememberBluetoothVolume(enabled)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+        }
+    }
+
+    fun setPauseOnHeadsetDisconnect(enabled: Boolean) {
+        viewModelScope.launch {
+            playbackPreferences.setPauseOnHeadsetDisconnect(enabled)
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+        }
+    }
+
+    fun setAudioVolumePercent(percent: Int) {
+        audioOutputController.setVolumePercent(percent)
+    }
+
+    fun toggleAudioMute() {
+        audioOutputController.toggleMute()
+    }
+
+    fun onBluetoothPermissionResult() {
+        audioOutputController.onPermissionResult()
+    }
+
+    fun playInsightSongByTitleAndArtist(title: String, artist: String) {
+        val local = allTracks.value.firstOrNull {
+            normalizeTrackKey(it.title) == normalizeTrackKey(title) &&
+                normalizeTrackKey(it.artist) == normalizeTrackKey(artist)
+        }
+        if (local != null) {
+            playbackController.setPlaybackSourceContext("insights")
+            playbackController.playTracks(listOf(local), 0, shuffle = false)
+            recordTrackPlay()
+            return
+        }
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("play \"$title\"")
+            return
+        }
+        viewModelScope.launch {
+            val matched = runCatching { apiRepository.findBestTrackMatch(title, artist) }.getOrNull()
+            if (matched != null) {
+                streamOnlineTrack(matched)
+            } else {
+                showSnackbar("Could not find stream for \"$title\"")
+            }
+        }
+    }
+
+    private fun resumeSavedOnlineSession(session: SavedPlaybackSession) {
+        viewModelScope.launch {
+            val snap = session.currentTrack
+            val localMatch = allTracks.value.firstOrNull { local ->
+                (!snap.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == snap.spotifyTrackId) ||
+                    (normalizeTrackKey(local.title) == normalizeTrackKey(snap.title) &&
+                        normalizeTrackKey(local.artist) == normalizeTrackKey(snap.artist))
+            }
+            if (localMatch != null) {
+                playbackController.setPlaybackSourceContext("library")
+                playbackController.playTracks(
+                    tracks = listOf(localMatch),
+                    startIndex = 0,
+                    shuffle = false,
+                    startPositionMs = session.positionMs
+                )
+                return@launch
+            }
+            if (!connectivityObserver.isCurrentlyOnline()) {
+                playbackController.setBufferingForOnlineResume(false)
+                showOfflineNotice("resume \"${snap.title}\"")
+                return@launch
+            }
+
+            // Re-resolve a fresh playable stream URL if needed, falling back to saved endpoint URI
+            val resolvedMatch = runCatching {
+                apiRepository.findBestTrackMatch(snap.title, snap.artist)
+            }.getOrNull()
+
+            val targetEntity = if (resolvedMatch != null) {
+                val syntheticId = syntheticStreamId(resolvedMatch)
+                streamingTracksById[syntheticId] = resolvedMatch
+                TrackEntity(
+                    id = syntheticId,
+                    title = resolvedMatch.title,
+                    artist = resolvedMatch.artists,
+                    album = resolvedMatch.albumName.ifBlank { snap.album },
+                    releaseYear = resolvedMatch.releaseYear.ifBlank { snap.releaseYear },
+                    durationMs = resolvedMatch.durationMs.takeIf { it > 0L } ?: snap.durationMs,
+                    audioUri = apiRepository.buildAudioEndpointUrl(resolvedMatch.trackUrl),
+                    coverArtPath = resolvedMatch.coverUrl ?: snap.coverArtPath,
+                    sourceType = TrackSourceType.ONLINE_STREAM,
+                    spotifyTrackId = resolvedMatch.id
+                )
+            } else if (snap.audioUri.startsWith("http", ignoreCase = true)) {
+                snap.toTrackEntity()
+            } else {
+                null
+            }
+
+            if (targetEntity == null) {
+                playbackController.setBufferingForOnlineResume(
+                    buffering = false,
+                    error = "Could not resume \"${snap.title}\""
+                )
+                return@launch
+            }
+
+            val restoredQueue = session.queueSnapshots.mapIndexed { idx, item ->
+                if (idx == session.queueIndex) targetEntity else item.toTrackEntity()
+            }.ifEmpty { listOf(targetEntity) }
+            val safeIdx = session.queueIndex.coerceIn(0, restoredQueue.lastIndex)
+
+            playbackController.setPlaybackSourceContext("stream")
+            playbackController.playTracks(
+                tracks = restoredQueue,
+                startIndex = safeIdx,
+                shuffle = false,
+                startPositionMs = session.positionMs
+            )
+        }
+    }
+
     fun setGaplessPlayback(enabled: Boolean) {
         playbackController.setGaplessPlayback(enabled)
         if (!currentUserId.isNullOrBlank()) {
@@ -1849,6 +2080,210 @@ class AfterLifeViewModel(
         showSnackbar("Restoring ${missing.size} song(s) from Firebase Cloud")
     }
 
+    // --- Offline Local Backup & Restore (SAF Zero-Permission) ---
+
+    fun suggestBackupFilename(): String = localBackupManager.suggestBackupFilename()
+
+    fun exportLocalBackup(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val result = localBackupManager.exportToUri(uri)
+            _isBackupBusy.value = false
+            result.onSuccess { summary ->
+                val status = "Exported ${summary.tracksCount} tracks, ${summary.playlistsCount} playlists, ${summary.themesCount} themes"
+                _lastBackupStatus.value = status
+                showSnackbar("Backup saved successfully")
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "Backup export failed"
+                _lastBackupStatus.value = msg
+                showSnackbar(msg)
+            }
+        }
+    }
+
+    fun importLocalBackup(uri: Uri) {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch {
+            _isBackupBusy.value = true
+            val result = localBackupManager.importFromUri(uri)
+            _isBackupBusy.value = false
+            result.onSuccess { summary ->
+                _pendingRestoreBackupTracks.value = summary.missingDownloadTracks
+                _pendingRestoreBackupPlaylists.value = summary.importedPlaylists
+                val missingText = if (summary.missingDownloadTracks.isNotEmpty()) {
+                    " • ${summary.missingDownloadTracks.size} ready to re-download"
+                } else {
+                    ""
+                }
+                val status = "Restored ${summary.playlistsCount} playlists, ${summary.themesCount} themes, ${summary.eventsCount} plays$missingText"
+                _lastBackupStatus.value = status
+                showSnackbar("Backup restored successfully")
+                if (!currentUserId.isNullOrBlank()) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
+            }.onFailure { err ->
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "Could not read backup file"
+                _lastBackupStatus.value = msg
+                showSnackbar(msg)
+            }
+        }
+    }
+
+    fun restoreMissingBackupTracks() {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("re-download songs from backup")
+            return
+        }
+        val localTracks = allTracks.value
+        val localKeySet = localTracks
+            .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+            .toSet()
+        val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+
+        val missing = _pendingRestoreBackupTracks.value.filter { rec ->
+            val key = "${rec.title.trim().lowercase()}|${rec.artist.trim().lowercase()}"
+            key !in localKeySet &&
+                (rec.itunesTrackId.isNullOrBlank() || rec.itunesTrackId !in localCatalogIds)
+        }
+        if (missing.isEmpty()) {
+            _pendingRestoreBackupTracks.value = emptyList()
+            showSnackbar("All backed-up songs are already on this device")
+            return
+        }
+        missing.forEach { rec ->
+            downloadManager.enqueueRestoreByQuery(
+                title = rec.title,
+                artist = rec.artist,
+                album = rec.album,
+                releaseYear = rec.releaseYear,
+                trackId = rec.itunesTrackId,
+                coverUrl = rec.coverUrl
+            )
+        }
+        showSnackbar("Re-downloading ${missing.size} song(s) from backup")
+    }
+
+    fun dismissPendingBackupRestore() {
+        _pendingRestoreBackupTracks.value = emptyList()
+    }
+
+    /**
+     * Immediately relinks a newly finished download with any matching Cloud or imported local-backup
+     * favorite flag, play/skip/listen stats, lyrics, and playlist memberships so re-downloaded songs
+     * seamlessly regain their full history without waiting for the next background sync cycle.
+     */
+    private suspend fun relinkCompletedTrackWithSavedMetadata(savedTrack: TrackEntity): TrackEntity {
+        val trackKey = "${savedTrack.title.trim().lowercase()}|${savedTrack.artist.trim().lowercase()}"
+        val catalogId = savedTrack.spotifyTrackId?.takeIf { it.isNotBlank() }
+
+        var isFav = savedTrack.isFavorite
+        var playCount = savedTrack.playCount
+        var skipCount = savedTrack.skipCount
+        var totalListenedMs = savedTrack.totalListenedMs
+        var lastPlayedAt = savedTrack.lastPlayedAt
+        var lyrics = savedTrack.lyrics
+
+        // 1. Match against Cloud saved tracks
+        val cloudTracks = (cloudTracksState.value as? UiLoadState.Success)?.data.orEmpty()
+        val cloudMatch = cloudTracks.firstOrNull { ct ->
+            (!catalogId.isNullOrBlank() && ct.itunesTrackId == catalogId) ||
+                "${ct.title.trim().lowercase()}|${ct.artist.trim().lowercase()}" == trackKey
+        }
+        if (cloudMatch != null) {
+            if (cloudMatch.favorite) isFav = true
+            playCount = maxOf(playCount, cloudMatch.playCount.toInt().coerceAtLeast(0))
+            skipCount = maxOf(skipCount, cloudMatch.skipCount.toInt().coerceAtLeast(0))
+            totalListenedMs = maxOf(totalListenedMs, cloudMatch.totalListenedMs.coerceAtLeast(0L))
+            val cLast = cloudMatch.lastPlayedAt
+            if (cLast != null && (lastPlayedAt == null || cLast > lastPlayedAt)) {
+                lastPlayedAt = cLast
+            }
+            if (lyrics.isNullOrBlank() && !cloudMatch.lyrics.isNullOrBlank()) {
+                lyrics = cloudMatch.lyrics
+            }
+        }
+
+        // 2. Match against imported Local Backup tracks
+        val backupMatch = _pendingRestoreBackupTracks.value.firstOrNull { bt ->
+            (!catalogId.isNullOrBlank() && bt.itunesTrackId == catalogId) ||
+                "${bt.title.trim().lowercase()}|${bt.artist.trim().lowercase()}" == trackKey
+        }
+        if (backupMatch != null) {
+            if (backupMatch.favorite) isFav = true
+            playCount = maxOf(playCount, backupMatch.playCount.coerceAtLeast(0))
+            skipCount = maxOf(skipCount, backupMatch.skipCount.coerceAtLeast(0))
+            totalListenedMs = maxOf(totalListenedMs, backupMatch.totalListenedMs.coerceAtLeast(0L))
+            val bLast = backupMatch.lastPlayedAt
+            if (bLast != null && (lastPlayedAt == null || bLast > lastPlayedAt)) {
+                lastPlayedAt = bLast
+            }
+            if (lyrics.isNullOrBlank() && !backupMatch.lyrics.isNullOrBlank()) {
+                lyrics = backupMatch.lyrics
+            }
+            _pendingRestoreBackupTracks.update { pending ->
+                pending.filterNot { bt ->
+                    (!catalogId.isNullOrBlank() && bt.itunesTrackId == catalogId) ||
+                        "${bt.title.trim().lowercase()}|${bt.artist.trim().lowercase()}" == trackKey
+                }
+            }
+        }
+
+        // Apply recovered metadata to Room
+        if (isFav && !savedTrack.isFavorite) {
+            musicRepository.setFavorite(savedTrack.id, true)
+        }
+        if (playCount > savedTrack.playCount ||
+            skipCount > savedTrack.skipCount ||
+            totalListenedMs > savedTrack.totalListenedMs
+        ) {
+            musicRepository.mergeCloudListeningStats(
+                trackId = savedTrack.id,
+                playCount = playCount,
+                skipCount = skipCount,
+                totalListenedMs = totalListenedMs,
+                lastPlayedAt = lastPlayedAt
+            )
+        }
+        if (!lyrics.isNullOrBlank() && savedTrack.lyrics.isNullOrBlank()) {
+            musicRepository.updateTrackLyricsIfBlank(savedTrack.id, lyrics)
+        }
+
+        // 3. Auto-relink into matching Cloud and Local Backup playlists
+        val targetPlaylistSpecs = buildList {
+            val cloudPlaylists = (cloudPlaylistsState.value as? UiLoadState.Success)?.data.orEmpty()
+            cloudPlaylists.forEach { cp ->
+                if (cp.trackKeys.any { it.trim().lowercase() == trackKey }) {
+                    add(cp.name.trim() to cp.description.orEmpty())
+                }
+            }
+            _pendingRestoreBackupPlaylists.value.forEach { bp ->
+                if (bp.trackKeys.any { it.trim().lowercase() == trackKey }) {
+                    add(bp.name.trim() to bp.description)
+                }
+            }
+        }.filter { it.first.isNotBlank() }.distinctBy { it.first.lowercase() }
+
+        if (targetPlaylistSpecs.isNotEmpty()) {
+            val existingLocalPlaylists = musicRepository.getAllPlaylistsOnce()
+            val byNormName = existingLocalPlaylists.associateBy { it.name.trim().lowercase() }
+            for ((plName, plDesc) in targetPlaylistSpecs) {
+                val targetId = byNormName[plName.lowercase()]?.id
+                    ?: musicRepository.createPlaylist(name = plName, description = plDesc)
+                musicRepository.addTrackToPlaylist(targetId, savedTrack.id)
+            }
+        }
+
+        return savedTrack.copy(
+            isFavorite = isFav,
+            playCount = playCount,
+            skipCount = skipCount,
+            totalListenedMs = totalListenedMs,
+            lastPlayedAt = lastPlayedAt,
+            lyrics = lyrics
+        )
+    }
+
     // --- Library & Filter Actions (Local SQLite First) ---
 
     fun setLibraryFilter(filter: LibraryFilter) {
@@ -2043,6 +2478,34 @@ class AfterLifeViewModel(
 
     // --- Artist Profile & Album Discography (Afterlife API + Wikipedia Bio) ---
 
+    /**
+     * Unified artist navigation entry point across the entire app (Player, song menus,
+     * Library, Search). Parses multi-singer credits:
+     * - 1 singer -> navigates directly to their Artist Profile and returns `true`.
+     * - 2+ singers -> opens the minimal Artist Picker bottom sheet and returns `false`.
+     */
+    fun requestOpenArtist(artistRaw: String, titleRaw: String? = null): Boolean {
+        val candidates = ArtistCreditParser.parseArtists(artistRaw, titleRaw)
+        if (candidates.isEmpty()) return false
+        if (candidates.size == 1) {
+            _pendingArtistPicker.value = null
+            openArtist(candidates.first())
+            return true
+        }
+        candidates.forEach { ensureArtistAvatar(it) }
+        _pendingArtistPicker.value = candidates
+        return false
+    }
+
+    fun dismissArtistPicker() {
+        _pendingArtistPicker.value = null
+    }
+
+    fun selectArtistFromPicker(artistName: String) {
+        _pendingArtistPicker.value = null
+        openArtist(artistName)
+    }
+
     fun openArtist(artistName: String) {
         val cleaned = artistName.trim()
         if (cleaned.isBlank()) return
@@ -2188,8 +2651,53 @@ class AfterLifeViewModel(
                 if (!url.isNullOrBlank()) {
                     _artistAvatarUrls.value = _artistAvatarUrls.value + (key to url)
                 }
+                _settledArtistAvatars.update { it + key }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                attemptedArtistAvatars.add(key)
+                _settledArtistAvatars.update { it + key }
             } finally {
                 artistAvatarJobs.remove(key)
+            }
+        }
+    }
+
+    fun ensureArtistSpotlight(artistName: String) {
+        val key = artistName.trim()
+        if (key.isBlank()) return
+        ensureArtistAvatar(key)
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            if (_artistSpotlights.value[key] == null) {
+                _artistSpotlights.update { it + (key to ArtistSpotlightState.Unavailable) }
+            }
+            return
+        }
+        val existing = _artistSpotlights.value[key]
+        if (existing is ArtistSpotlightState.Ready ||
+            existing is ArtistSpotlightState.Unavailable ||
+            artistSpotlightJobs.containsKey(key)
+        ) {
+            return
+        }
+        _artistSpotlights.update { it + (key to ArtistSpotlightState.Loading) }
+        artistSpotlightJobs[key] = viewModelScope.launch {
+            try {
+                val bio = artistSpotlightSemaphore.withPermit {
+                    apiRepository.fetchArtistSpotlightBio(key)
+                }
+                val state = if (bio != null && bio.summary.isNotBlank()) {
+                    ArtistSpotlightState.Ready(summary = bio.summary, tagline = bio.tagline)
+                } else {
+                    ArtistSpotlightState.Unavailable
+                }
+                _artistSpotlights.update { it + (key to state) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _artistSpotlights.update { it + (key to ArtistSpotlightState.Unavailable) }
+            } finally {
+                artistSpotlightJobs.remove(key)
             }
         }
     }
@@ -2214,6 +2722,13 @@ class AfterLifeViewModel(
                         (artistName to portrait) +
                         (profile.name to portrait)
                 }
+                profile.bio?.let { bio ->
+                    val ready = ArtistSpotlightState.Ready(bio.summary, bio.tagline)
+                    _artistSpotlights.update {
+                        it + (artistName.trim() to ready) + (profile.name.trim() to ready)
+                    }
+                }
+                _settledArtistAvatars.update { it + artistName.trim() + profile.name.trim() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2916,6 +3431,9 @@ class AfterLifeViewModel(
                 val updated = musicRepository.saveTrackLyrics(track.id, lyricsText)
                 if (updated != null) {
                     playbackController.onTrackUpdated(updated)
+                    if (!currentUserId.isNullOrBlank()) {
+                        localSyncService.scheduleSyncAfterLocalChange()
+                    }
                     val msg = if (updated.lyrics.isNullOrBlank()) {
                         "Cleared lyrics for \"${track.title}\""
                     } else {

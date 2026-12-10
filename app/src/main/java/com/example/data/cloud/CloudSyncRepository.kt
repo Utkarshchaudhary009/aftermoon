@@ -196,7 +196,16 @@ class CloudSyncRepository(
         gaplessPlayback: Boolean,
         crossfadeSeconds: Int,
         shuffleEnabled: Boolean,
-        repeatMode: Int
+        repeatMode: Int,
+        selectedTasteArtists: List<String> = emptyList(),
+        hasCompletedOnboarding: Boolean = false,
+        activeCustomThemeId: String? = null,
+        customThemesJson: String? = null,
+        rememberBluetoothVolume: Boolean = false,
+        pauseOnHeadsetDisconnect: Boolean = true,
+        deviceVolumesJson: String? = null,
+        lastPlaybackSessionJson: String? = null,
+        listeningEventsJson: String? = null
     ): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -208,32 +217,66 @@ class CloudSyncRepository(
             val safeTopGenres = topGenres.map { it.trim().take(48) }.filter { it.isNotEmpty() }.take(8)
             val safeSkipped = skippedArtists.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(15)
             val safeSearches = recentSearches.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(15)
+            val safeTasteArtists = selectedTasteArtists.map { it.trim().take(80) }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.take(30)
             val safeSlot = peakListeningSlot.trim().take(32)
             val safeSpeed = playbackSpeed.toDouble().coerceIn(0.5, 2.0)
+            val safeActiveCustomThemeId = activeCustomThemeId?.trim()?.take(80).orEmpty()
+            val safeCustomThemesJson = customThemesJson?.takeIf { it.isNotBlank() && it.length <= 32768 }
+            val safeDeviceVolumesJson = deviceVolumesJson?.takeIf { it.isNotBlank() && it.length <= 8192 }
+            val safeSessionJson = lastPlaybackSessionJson?.takeIf { it.isNotBlank() && it.length <= 49152 }
+            val safeEventsJson = listeningEventsJson?.takeIf { it.isNotBlank() && it.length <= 65536 }
 
             val docRef = db.collection("users").document(uid)
             val snapshot = docRef.get().await()
             if (snapshot.exists()) {
                 val existingListenMs = snapshot.getLong("totalListenTimeMs") ?: 0L
-                val updatePayload = mapOf(
+                val existingTopArtists = extractStringList(snapshot, "topArtists", 12)
+                val existingTopGenres = extractStringList(snapshot, "topGenres", 8)
+                val existingSkipped = extractStringList(snapshot, "skippedArtists", 15)
+                val existingSearches = extractStringList(snapshot, "recentSearches", 15)
+                val existingTasteArtists = extractStringList(snapshot, "selectedTasteArtists", 30)
+                val existingOnboarding = snapshot.getBoolean("hasCompletedOnboarding") == true
+                val existingSlot = snapshot.getString("peakListeningSlot").orEmpty()
+                val existingCustomThemes = snapshot.getString("customThemesJson")
+                val existingDeviceVolumes = snapshot.getString("deviceVolumesJson")
+                val existingSession = snapshot.getString("lastPlaybackSessionJson")
+                val existingEvents = snapshot.getString("listeningEventsJson")
+
+                val mergedTopArtists = safeTopArtists.ifEmpty { existingTopArtists }
+                val mergedTopGenres = safeTopGenres.ifEmpty { existingTopGenres }
+                val mergedSkipped = safeSkipped.ifEmpty { existingSkipped }
+                val mergedSearches = (safeSearches + existingSearches).distinctBy { it.lowercase() }.take(15)
+                val mergedTasteArtists = (safeTasteArtists + existingTasteArtists).distinctBy { it.lowercase() }.take(30)
+                val mergedSlot = safeSlot.ifBlank { existingSlot }.take(32)
+
+                val updatePayload = mutableMapOf<String, Any?>(
                     "displayName" to safeName,
                     "totalListenTimeMs" to maxOf(existingListenMs, safeListenMs),
-                    "topArtists" to safeTopArtists,
-                    "topGenres" to safeTopGenres,
-                    "skippedArtists" to safeSkipped,
-                    "peakListeningSlot" to safeSlot,
-                    "recentSearches" to safeSearches,
+                    "topArtists" to mergedTopArtists,
+                    "topGenres" to mergedTopGenres,
+                    "skippedArtists" to mergedSkipped,
+                    "peakListeningSlot" to mergedSlot,
+                    "recentSearches" to mergedSearches,
+                    "selectedTasteArtists" to mergedTasteArtists,
+                    "hasCompletedOnboarding" to (hasCompletedOnboarding || existingOnboarding || mergedTasteArtists.isNotEmpty()),
                     "themeMode" to themeMode.coerceIn(0, 5),
+                    "activeCustomThemeId" to safeActiveCustomThemeId,
+                    "customThemesJson" to (safeCustomThemesJson ?: existingCustomThemes),
                     "playbackSpeed" to safeSpeed,
                     "gaplessPlayback" to gaplessPlayback,
                     "crossfadeSeconds" to crossfadeSeconds.coerceIn(0, 15),
                     "shuffleEnabled" to shuffleEnabled,
                     "repeatMode" to repeatMode.coerceIn(0, 3),
+                    "rememberBluetoothVolume" to rememberBluetoothVolume,
+                    "pauseOnHeadsetDisconnect" to pauseOnHeadsetDisconnect,
+                    "deviceVolumesJson" to (safeDeviceVolumesJson ?: existingDeviceVolumes),
+                    "lastPlaybackSessionJson" to (safeSessionJson ?: existingSession),
+                    "listeningEventsJson" to (safeEventsJson ?: existingEvents),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
+                ).filterValues { it != null }
                 docRef.update(updatePayload).await()
             } else {
-                val createPayload = mapOf(
+                val createPayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "displayName" to safeName,
                     "totalPlays" to 0L,
@@ -243,15 +286,24 @@ class CloudSyncRepository(
                     "skippedArtists" to safeSkipped,
                     "peakListeningSlot" to safeSlot,
                     "recentSearches" to safeSearches,
+                    "selectedTasteArtists" to safeTasteArtists,
+                    "hasCompletedOnboarding" to (hasCompletedOnboarding || safeTasteArtists.isNotEmpty()),
                     "themeMode" to themeMode.coerceIn(0, 5),
+                    "activeCustomThemeId" to safeActiveCustomThemeId,
+                    "customThemesJson" to safeCustomThemesJson,
                     "playbackSpeed" to safeSpeed,
                     "gaplessPlayback" to gaplessPlayback,
                     "crossfadeSeconds" to crossfadeSeconds.coerceIn(0, 15),
                     "shuffleEnabled" to shuffleEnabled,
                     "repeatMode" to repeatMode.coerceIn(0, 3),
+                    "rememberBluetoothVolume" to rememberBluetoothVolume,
+                    "pauseOnHeadsetDisconnect" to pauseOnHeadsetDisconnect,
+                    "deviceVolumesJson" to safeDeviceVolumesJson,
+                    "lastPlaybackSessionJson" to safeSessionJson,
+                    "listeningEventsJson" to safeEventsJson,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
+                ).filterValues { it != null }
                 docRef.set(createPayload).await()
             }
             Result.success(Unit)
@@ -261,6 +313,11 @@ class CloudSyncRepository(
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
+    }
+
+    private fun extractStringList(snapshot: DocumentSnapshot, field: String, limit: Int): List<String> {
+        val raw = snapshot.get(field) as? List<*> ?: return emptyList()
+        return raw.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }.take(limit)
     }
 
     suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
@@ -413,7 +470,8 @@ class CloudSyncRepository(
         playCount: Int = 0,
         skipCount: Int = 0,
         totalListenedMs: Long = 0L,
-        lastPlayedAt: Long? = null
+        lastPlayedAt: Long? = null,
+        lyrics: String? = null
     ): Result<Unit> {
         val safeDocId = buildTrackDocId(title = title, artist = artist, itunesTrackId = itunesTrackId)
         val path = "users/$userId/saved_tracks/$safeDocId"
@@ -432,6 +490,7 @@ class CloudSyncRepository(
             val safeSkips = skipCount.toLong().coerceIn(0L, 1_000_000L)
             val safeListened = totalListenedMs.coerceIn(0L, 1_000_000_000_000L)
             val safeLastPlayed = lastPlayedAt?.takeIf { it > 0L }
+            val safeLyrics = lyrics?.trim()?.takeIf { it.isNotEmpty() }?.take(16384)
 
             val docRef = db.collection("users").document(uid)
                 .collection("saved_tracks").document(safeDocId)
@@ -460,6 +519,7 @@ class CloudSyncRepository(
                     "skipCount" to maxOf(existingSkips, safeSkips),
                     "totalListenedMs" to maxOf(existingListened, safeListened),
                     "lastPlayedAt" to mergedLastPlayed,
+                    "lyrics" to safeLyrics,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updateMap).await()
@@ -479,6 +539,7 @@ class CloudSyncRepository(
                     "skipCount" to safeSkips,
                     "totalListenedMs" to safeListened,
                     "lastPlayedAt" to safeLastPlayed,
+                    "lyrics" to safeLyrics,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }

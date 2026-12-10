@@ -85,6 +85,11 @@ class AppContainer(application: Application) {
         repository = musicRepository,
         preferences = playbackPreferences
     )
+    val audioOutputController: com.example.playback.AudioOutputController =
+        com.example.playback.AudioOutputController(
+            context = context,
+            preferences = playbackPreferences
+        )
     val localSyncService: LocalSyncService = LocalSyncService(context)
     val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
     val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
@@ -92,6 +97,12 @@ class AppContainer(application: Application) {
         com.example.util.ConnectivityObserver(context)
     val homeSnapshotCache: com.example.data.discovery.HomeSnapshotCache =
         com.example.data.discovery.HomeSnapshotCache(context)
+    val localBackupManager: com.example.data.backup.LocalBackupManager =
+        com.example.data.backup.LocalBackupManager(
+            context = context,
+            musicRepository = musicRepository,
+            playbackPreferences = playbackPreferences
+        )
 }
 
 class AfterLifeApplication : Application(), ImageLoaderFactory {

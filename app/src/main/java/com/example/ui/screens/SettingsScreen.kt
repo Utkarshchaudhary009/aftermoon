@@ -10,15 +10,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,15 +31,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -44,12 +58,16 @@ import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,9 +97,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,23 +113,37 @@ import com.example.R
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudUserProfile
+import com.example.data.discovery.ListeningInsightsSnapshot
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
+import com.example.data.local.CustomThemePreset
 import com.example.data.local.TrackEntity
 import com.example.data.update.AppUpdateState
+import com.example.playback.AudioOutputUiState
 import com.example.ui.auth.onGoogleSignInClicked
+import com.example.ui.auth.readApkSigningInfo
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.ArtworkTier
+import com.example.ui.components.AudioOutputBottomSheet
 import com.example.ui.components.CloudStatsSkeleton
+import com.example.ui.components.PlaybackSpeedBottomSheet
+import com.example.ui.components.SleepTimerBottomSheet
+import com.example.ui.components.ThemeStudioBottomSheet
 import com.example.ui.components.TrackListSkeleton
+import com.example.ui.components.audioOutputIcon
 import com.example.ui.components.formatApkSize
 import com.example.ui.components.formatDuration
+import com.example.ui.components.formatPlaybackSpeed
+import com.example.ui.components.formatSleepCountdown
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
 import com.example.ui.theme.AvatarGradientStart
 import com.example.ui.theme.MonoNumericStyle
+import com.example.ui.theme.buildCustomColorScheme
 import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -165,7 +200,11 @@ fun SettingsScreen(
     isSyncing: Boolean,
     syncSummary: String?,
     themeMode: AppThemeMode,
+    playbackSpeed: Float = 1.0f,
     sleepTimerRemainingMs: Long?,
+    sleepTimerTotalMs: Long? = null,
+    sleepTimerEndOfTrack: Boolean = false,
+    currentTrackTitle: String? = null,
     gaplessPlayback: Boolean,
     crossfadeSeconds: Int,
     autoDownloadMode: AutoDownloadMode,
@@ -186,7 +225,10 @@ fun SettingsScreen(
     onEditTasteArtists: () -> Unit,
     onResetTasteHistory: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    onChangeSpeed: (Float) -> Unit = {},
     onSetSleepTimer: (Int?) -> Unit,
+    onAdjustSleepTimer: (Int) -> Unit = {},
+    onSetSleepTimerEndOfTrack: (Boolean) -> Unit = {},
     onGaplessPlaybackChange: (Boolean) -> Unit,
     onCrossfadeSecondsChange: (Int) -> Unit,
     onAutoDownloadModeChange: (AutoDownloadMode) -> Unit,
@@ -201,18 +243,50 @@ fun SettingsScreen(
     onImportFolder: () -> Unit,
     onAutoCheckAppUpdatesChange: (Boolean) -> Unit,
     onCheckForAppUpdate: () -> Unit,
-    onOpenUpdateDownloadUrl: (String) -> Unit
+    onOpenUpdateDownloadUrl: (String) -> Unit,
+    activeCustomThemeId: String? = null,
+    customThemes: List<CustomThemePreset> = emptyList(),
+    listeningInsights: ListeningInsightsSnapshot = ListeningInsightsSnapshot(),
+    audioOutputState: AudioOutputUiState = AudioOutputUiState(),
+    rememberBluetoothVolume: Boolean = false,
+    pauseOnHeadsetDisconnect: Boolean = true,
+    onOpenListeningInsights: () -> Unit = {},
+    onSelectCustomTheme: (String?) -> Unit = {},
+    onSaveCustomTheme: (CustomThemePreset) -> Unit = {},
+    onDeleteCustomTheme: (String) -> Unit = {},
+    onSetAudioVolumePercent: (Int) -> Unit = {},
+    onToggleAudioMute: () -> Unit = {},
+    onRememberBluetoothVolumeChange: (Boolean) -> Unit = {},
+    onPauseOnHeadsetDisconnectChange: (Boolean) -> Unit = {},
+    onBluetoothPermissionResult: () -> Unit = {},
+    isBackupBusy: Boolean = false,
+    lastBackupStatus: String? = null,
+    pendingBackupMissingCount: Int = 0,
+    onExportLocalBackup: () -> Unit = {},
+    onImportLocalBackup: () -> Unit = {},
+    onRestoreMissingBackupTracks: () -> Unit = {},
+    onDismissPendingBackupRestore: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showThemeStudioSheet by remember { mutableStateOf(false) }
+    var editingCustomTheme by remember { mutableStateOf<CustomThemePreset?>(null) }
+    var showAudioOutputSheet by remember { mutableStateOf(false) }
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
-    var showCloudLibrary by remember { mutableStateOf(false) }
-    var showAdvancedLibraryTools by remember { mutableStateOf(false) }
+    var authHint by remember { mutableStateOf<String?>(null) }
+    var showSignInTroubleshoot by rememberSaveable { mutableStateOf(false) }
+    var copiedStampKey by remember { mutableStateOf<String?>(null) }
+    val clipboardManager = LocalClipboardManager.current
+    val apkSigningInfo = remember(context) { readApkSigningInfo(context) }
+    var showCloudLibrary by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedLibraryTools by rememberSaveable { mutableStateOf(false) }
 
     val profile = (profileState as? UiLoadState.Success)?.data
     val cloudPlaylists = (cloudPlaylistsState as? UiLoadState.Success)?.data.orEmpty()
@@ -242,13 +316,14 @@ fun SettingsScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .testTag("settings_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 600.dp)
+                .widthIn(max = 680.dp)
         ) {
             // Minimal Top Bar
             Row(
@@ -340,20 +415,27 @@ fun SettingsScreen(
                                 Button(
                                     onClick = {
                                         authError = null
+                                        authHint = null
                                         isSigningIn = true
                                         onGoogleSignInClicked(
                                             context = context,
                                             credentialManager = credentialManager,
                                             onAuthSuccess = {
                                                 isSigningIn = false
+                                                authHint = null
+                                                showSignInTroubleshoot = false
                                             },
                                             onAuthError = { msg ->
                                                 isSigningIn = false
                                                 authError = msg
                                             },
                                             scope = scope,
-                                            onAuthCancelled = {
+                                            onAuthCancelled = { diagnosticHint ->
                                                 isSigningIn = false
+                                                if (!diagnosticHint.isNullOrBlank()) {
+                                                    authHint = diagnosticHint
+                                                    showSignInTroubleshoot = true
+                                                }
                                             }
                                         )
                                     },
@@ -393,6 +475,123 @@ fun SettingsScreen(
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                }
+
+                                if (!authHint.isNullOrBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = authHint!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_signin_hint")
+                                    )
+                                }
+
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showSignInTroubleshoot = !showSignInTroubleshoot }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("settings_signin_troubleshoot_toggle"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_signin_troubleshoot),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Icon(
+                                        imageVector = if (showSignInTroubleshoot) {
+                                            Icons.Filled.KeyboardArrowUp
+                                        } else {
+                                            Icons.Filled.KeyboardArrowDown
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                if (showSignInTroubleshoot) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_signin_troubleshoot_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.settings_signin_troubleshoot_title),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.settings_signin_troubleshoot_body),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+
+                                            SigningFingerprintRow(
+                                                label = "SHA-1",
+                                                value = apkSigningInfo.sha1,
+                                                isCopied = copiedStampKey == "SHA-1",
+                                                testTag = "settings_copy_sha1_btn",
+                                                onCopy = {
+                                                    clipboardManager.setText(AnnotatedString(apkSigningInfo.sha1))
+                                                    copiedStampKey = "SHA-1"
+                                                }
+                                            )
+
+                                            SigningFingerprintRow(
+                                                label = "SHA-256",
+                                                value = apkSigningInfo.sha256,
+                                                isCopied = copiedStampKey == "SHA-256",
+                                                testTag = "settings_copy_sha256_btn",
+                                                onCopy = {
+                                                    clipboardManager.setText(AnnotatedString(apkSigningInfo.sha256))
+                                                    copiedStampKey = "SHA-256"
+                                                }
+                                            )
+
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    onOpenUpdateDownloadUrl(
+                                                        "https://console.firebase.google.com/project/gen-lang-client-0029498447/settings/general"
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(44.dp)
+                                                    .testTag("settings_open_firebase_console_btn")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.settings_signin_open_firebase),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 val isCloudInitialLoading =
@@ -496,7 +695,36 @@ fun SettingsScreen(
                                         horizontalPadding = 2.dp
                                     )
                                 } else if (cloudTracks.isNotEmpty()) {
-                                    Spacer(Modifier.height(12.dp))
+                                    val missingCloudCount = remember(cloudTracks, localKeySet, localItunesIds) {
+                                        cloudTracks.count { cloud ->
+                                            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
+                                            key !in localKeySet &&
+                                                (cloud.itunesTrackId.isNullOrBlank() ||
+                                                    cloud.itunesTrackId !in localItunesIds)
+                                        }
+                                    }
+                                    if (missingCloudCount > 0) {
+                                        Spacer(Modifier.height(10.dp))
+                                        FilledTonalButton(
+                                            onClick = { onRestoreAllCloudTracks(cloudTracks) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
+                                                .testTag("settings_restore_all_btn")
+                                        ) {
+                                            Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.settings_cloud_restore_missing,
+                                                    missingCloudCount
+                                                ),
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -523,29 +751,6 @@ fun SettingsScreen(
                                     }
 
                                     if (showCloudLibrary) {
-                                        val missingCount = remember(cloudTracks, localKeySet, localItunesIds) {
-                                            cloudTracks.count { cloud ->
-                                                val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-                                                key !in localKeySet &&
-                                                    (cloud.itunesTrackId.isNullOrBlank() ||
-                                                        cloud.itunesTrackId !in localItunesIds)
-                                            }
-                                        }
-                                        if (missingCount > 0) {
-                                            Spacer(Modifier.height(6.dp))
-                                            FilledTonalButton(
-                                                onClick = { onRestoreAllCloudTracks(cloudTracks) },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(42.dp)
-                                                    .testTag("settings_restore_all_btn")
-                                            ) {
-                                                Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Restore All Missing ($missingCount)")
-                                            }
-                                        }
                                         Spacer(Modifier.height(8.dp))
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             cloudTracks.forEach { cloudTrack ->
@@ -561,7 +766,8 @@ fun SettingsScreen(
                                                         localPath = null,
                                                         remoteUrl = cloudTrack.coverUrl,
                                                         size = 38.dp,
-                                                        cornerRadius = 9.dp
+                                                        cornerRadius = 9.dp,
+                                                        fallbackSeed = cloudTrack.title
                                                     )
                                                     Spacer(Modifier.width(10.dp))
                                                     Column(modifier = Modifier.weight(1f)) {
@@ -616,12 +822,177 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. YOUR TASTE PROFILE — Live listening signals powering recommendations & mixes
+                // 1B. OFFLINE BACKUP & RESTORE — Zero-Permission 1-Tap Export & Import
+                item(key = "settings_local_backup") {
+                    SettingsSectionHeader(title = stringResource(R.string.settings_backup_section))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_local_backup_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Backup,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.settings_backup_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_backup_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (!lastBackupStatus.isNullOrBlank()) {
+                                Text(
+                                    text = lastBackupStatus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.testTag("settings_backup_status")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = onExportLocalBackup,
+                                    enabled = !isBackupBusy,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("settings_export_backup_btn")
+                                ) {
+                                    if (isBackupBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(Icons.Filled.Backup, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.settings_backup_export),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onImportLocalBackup,
+                                    enabled = !isBackupBusy,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("settings_import_backup_btn")
+                                ) {
+                                    Icon(Icons.Filled.Restore, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_backup_import),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (pendingBackupMissingCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = onRestoreMissingBackupTracks,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("settings_restore_backup_tracks_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.settings_backup_redownload_missing,
+                                                pendingBackupMissingCount
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onDismissPendingBackupRestore,
+                                        modifier = Modifier.testTag("settings_dismiss_backup_restore_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.cd_dismiss_backup_restore),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. YOUR TASTE PROFILE — Compact Gateway Card -> Full Visual Listening Insights Page
                 item(key = "settings_taste_profile") {
                     SettingsSectionHeader(title = "Your Taste Profile")
                     Spacer(Modifier.height(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        onClick = onOpenListeningInsights,
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -632,153 +1003,142 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Personalization Engine",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (tasteProfile.hasMeaningfulData) {
-                                            "Tailoring your Home feed, time-of-day mixes & Search"
-                                        } else {
-                                            "Listen to songs to build your personalized taste profile"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp, horizontal = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    SettingsStatItem("Listened", tasteProfile.formattedListenTime)
-                                    SettingsStatItem("Sessions", tasteProfile.totalSessions.toString())
-                                    SettingsStatItem("Completed", "${tasteProfile.completionRatePercent}%")
-                                    SettingsStatItem("Peak Vibe", tasteProfile.peakTimeSlot.label)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Listening Insights",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (listeningInsights.hasData) {
+                                                "${listeningInsights.formattedListenTime} · ${listeningInsights.peakTimeSlot.label}"
+                                            } else {
+                                                "Tap to view rhythm, top artists & plays"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open Listening Insights",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
-                            if (tasteProfile.topArtists.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Top Artists",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            if (listeningInsights.hasData) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    // Top 3 Artist Circles
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy((-8).dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        items(tasteProfile.topArtists.take(8), key = { it.name }) { affinity ->
+                                        listeningInsights.topArtists.take(3).forEach { artist ->
                                             Surface(
                                                 shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable { onOpenArtist(affinity.name) }
-                                                    .testTag("taste_artist_pill_${affinity.name}")
+                                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainer),
+                                                modifier = Modifier.size(34.dp)
                                             ) {
-                                                Text(
-                                                    text = affinity.name,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                                AlbumArtwork(
+                                                    localPath = artist.coverArtHint,
+                                                    size = 34.dp,
+                                                    cornerRadius = 17.dp,
+                                                    tier = ArtworkTier.THUMBNAIL,
+                                                    fallbackSeed = artist.name
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            if (tasteProfile.topGenres.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Top Genres",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        items(tasteProfile.topGenres.take(6), key = { it }) { genre ->
+                                        if (listeningInsights.currentStreakDays > 0) {
                                             Surface(
                                                 shape = CircleShape,
                                                 color = MaterialTheme.colorScheme.surface
                                             ) {
-                                                Text(
-                                                    text = genre,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.LocalFireDepartment,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = "${listeningInsights.currentStreakDays}d",
+                                                        style = MonoNumericStyle.copy(fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
                                             }
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "${listeningInsights.completionRatePercent}% finished",
+                                                style = MonoNumericStyle.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
                                         }
                                     }
                                 }
-                            }
 
-                            FilledTonalButton(
-                                onClick = onEditTasteArtists,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .testTag("settings_edit_taste_artists_btn")
-                            ) {
-                                Icon(Icons.Filled.AutoAwesome, null, Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Edit Taste Artists", style = MaterialTheme.typography.labelLarge)
-                            }
-
-                            if (tasteProfile.hasMeaningfulData) {
-                                FilledTonalButton(
-                                    onClick = onResetTasteHistory,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
+                                // Live 24-Hour Mini Sparkline Visual Tease
+                                MiniHourlySparkline(
+                                    hourlyMinutes = listeningInsights.hourlyMinutes,
+                                    peakHour = listeningInsights.peakHour,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(42.dp)
-                                        .testTag("settings_reset_taste_btn")
-                                ) {
-                                    Icon(Icons.Filled.DeleteOutline, null, Modifier.size(17.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Reset Taste History", style = MaterialTheme.typography.labelLarge)
-                                }
+                                        .height(28.dp)
+                                )
                             }
                         }
                     }
                 }
 
-                // 3. APPEARANCE — Theme Switcher (Light / Dark / System)
-                item {
+                // 3. APPEARANCE — Built-In Themes + Custom Theme Studio Gallery
+                item(key = "settings_appearance") {
                     SettingsSectionHeader(title = stringResource(R.string.settings_appearance))
                     Spacer(Modifier.height(8.dp))
                     Surface(
@@ -792,22 +1152,41 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .padding(16.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.Palette,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_theme),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_theme),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                TextButton(
+                                    onClick = {
+                                        editingCustomTheme = null
+                                        showThemeStudioSheet = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("settings_create_theme_btn")
+                                ) {
+                                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Create", fontWeight = FontWeight.SemiBold)
+                                }
                             }
-                            Spacer(Modifier.height(14.dp))
+                            Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -819,7 +1198,7 @@ fun SettingsScreen(
                                     AppThemeMode.SYSTEM to "System"
                                 )
                                 options.forEach { (mode, label) ->
-                                    val selected = themeMode == mode
+                                    val selected = activeCustomThemeId == null && themeMode == mode
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (selected) {
@@ -849,6 +1228,239 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                            if (customThemes.isNotEmpty()) {
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = "CUSTOM THEMES",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(customThemes, key = { it.id }) { preset ->
+                                        val isSelected = activeCustomThemeId == preset.id
+                                        val preview = remember(preset) { buildCustomColorScheme(preset) }
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = preview.background,
+                                            border = BorderStroke(
+                                                width = if (isSelected) 2.dp else 0.75.dp,
+                                                color = if (isSelected) preview.primary else MaterialTheme.colorScheme.outlineVariant
+                                            ),
+                                            modifier = Modifier
+                                                .width(126.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { onSelectCustomTheme(preset.id) }
+                                                .testTag("custom_theme_card_${preset.id}")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clip(CircleShape)
+                                                                .background(preview.primary)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clip(CircleShape)
+                                                                .background(preview.surfaceContainer)
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Edit,
+                                                        contentDescription = "Edit ${preset.name}",
+                                                        tint = preview.onBackground.copy(alpha = 0.75f),
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable {
+                                                                editingCustomTheme = preset
+                                                                showThemeStudioSheet = true
+                                                            }
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = preset.name,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = preview.onBackground,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Check,
+                                                            contentDescription = "Active",
+                                                            tint = preview.primary,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3.5 AUDIO OUTPUT & BLUETOOTH DEVICES
+                item(key = "settings_audio_output") {
+                    SettingsSectionHeader(title = "Audio Output & Devices")
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_audio_output_card")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAudioOutputSheet = true }
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (audioOutputState.activeDevice.isExternal) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = audioOutputIcon(audioOutputState.activeDevice.type),
+                                            contentDescription = null,
+                                            tint = if (audioOutputState.activeDevice.isExternal) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = audioOutputState.activeDevice.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${audioOutputState.activeDevice.routeSubtitle} · Manage devices",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                audioOutputState.activeDevice.batteryPercent?.let { battery ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surface
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.BatteryStd,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "$battery%",
+                                                style = MonoNumericStyle.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Manage Audio Output",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onToggleAudioMute,
+                                    modifier = Modifier.testTag("settings_audio_mute_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (audioOutputState.isMuted) {
+                                            Icons.AutoMirrored.Filled.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Filled.VolumeUp
+                                        },
+                                        contentDescription = if (audioOutputState.isMuted) "Unmute" else "Mute",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Slider(
+                                    value = audioOutputState.volumePercent.toFloat(),
+                                    onValueChange = { onSetAudioVolumePercent(it.roundToInt()) },
+                                    valueRange = 0f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_audio_volume_slider")
+                                )
+                                Text(
+                                    text = "${audioOutputState.volumePercent}%",
+                                    style = MonoNumericStyle.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -864,46 +1476,251 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // Sleep Timer
+                            // Playback Speed
+                            val isCustomSpeed = abs(playbackSpeed - 1.0f) > 0.01f
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable { showSpeedSheet = true }
                                     .padding(16.dp)
+                                    .testTag("settings_playback_speed_row")
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isCustomSpeed) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Speed,
+                                                    contentDescription = null,
+                                                    tint = if (isCustomSpeed) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = "Playback Speed",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Tap for fine control (0.5× – 2.0×)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isCustomSpeed) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            }
+                                        ) {
+                                            Text(
+                                                text = formatPlaybackSpeed(playbackSpeed),
+                                                style = MonoNumericStyle,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isCustomSpeed) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    .testTag("settings_playback_speed_status")
+                                            )
+                                        }
                                         Icon(
-                                            imageVector = Icons.Filled.Timer,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Open playback speed controls",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp)
                                         )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+
+                                val speedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(speedPresets) { preset ->
+                                        val isActive = abs(playbackSpeed - preset) < 0.01f
+                                        Surface(
+                                            onClick = { onChangeSpeed(preset) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier
+                                                .height(40.dp)
+                                                .testTag("settings_speed_${(preset * 100).roundToInt()}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = formatPlaybackSpeed(preset),
+                                                    style = MonoNumericStyle,
+                                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isActive) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            // Sleep Timer
+                            val isTimerRunning = sleepTimerRemainingMs != null || sleepTimerEndOfTrack
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showSleepTimerSheet = true }
+                                    .padding(16.dp)
+                                    .testTag("settings_sleep_timer_row")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isTimerRunning) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Bedtime,
+                                                    contentDescription = null,
+                                                    tint = if (isTimerRunning) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                         Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            text = stringResource(R.string.settings_sleep_timer),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                        Column {
+                                            Text(
+                                                text = stringResource(R.string.settings_sleep_timer),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = when {
+                                                    sleepTimerRemainingMs != null -> "Tap to adjust or view countdown"
+                                                    sleepTimerEndOfTrack -> "Pauses when current song finishes"
+                                                    else -> "Tap for custom timer or track end"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isTimerRunning) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            }
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    sleepTimerRemainingMs != null -> formatSleepCountdown(sleepTimerRemainingMs)
+                                                    sleepTimerEndOfTrack -> "Track end"
+                                                    else -> "Off"
+                                                },
+                                                style = MonoNumericStyle,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isTimerRunning) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    .testTag("settings_sleep_timer_status")
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Open sleep timer controls",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
-                                    Text(
-                                        text = if (sleepTimerRemainingMs != null) {
-                                            formatDuration(sleepTimerRemainingMs)
-                                        } else {
-                                            "Off"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (sleepTimerRemainingMs != null) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.testTag("settings_sleep_timer_status")
+                                }
+
+                                if (sleepTimerRemainingMs != null) {
+                                    val total = (sleepTimerTotalMs ?: sleepTimerRemainingMs).coerceAtLeast(1_000L)
+                                    val progress = (sleepTimerRemainingMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                    Spacer(Modifier.height(10.dp))
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        color = MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(CircleShape)
                                     )
                                 }
 
@@ -921,7 +1738,7 @@ fun SettingsScreen(
                                 ) {
                                     items(timerOptions) { (label, mins) ->
                                         val isActiveOption = when {
-                                            mins == null -> sleepTimerRemainingMs == null
+                                            mins == null -> !isTimerRunning
                                             sleepTimerRemainingMs == null -> false
                                             else -> {
                                                 val remainingMins = ((sleepTimerRemainingMs + 59_999L) / 60_000L).toInt()
@@ -929,6 +1746,7 @@ fun SettingsScreen(
                                             }
                                         }
                                         Surface(
+                                            onClick = { onSetSleepTimer(mins) },
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (isActiveOption) {
                                                 MaterialTheme.colorScheme.primary
@@ -937,8 +1755,6 @@ fun SettingsScreen(
                                             },
                                             modifier = Modifier
                                                 .height(40.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { onSetSleepTimer(mins) }
                                                 .testTag("sleep_timer_${mins ?: "off"}")
                                         ) {
                                             Box(
@@ -948,7 +1764,38 @@ fun SettingsScreen(
                                                 Text(
                                                     text = label,
                                                     style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (isActiveOption) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (isActiveOption) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Surface(
+                                            onClick = { onSetSleepTimerEndOfTrack(!sleepTimerEndOfTrack) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (sleepTimerEndOfTrack) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier
+                                                .height(40.dp)
+                                                .testTag("sleep_timer_track_end")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 14.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Track end",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (sleepTimerEndOfTrack) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (sleepTimerEndOfTrack) {
                                                         MaterialTheme.colorScheme.onPrimary
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1783,6 +2630,53 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showSpeedSheet) {
+        PlaybackSpeedBottomSheet(
+            currentSpeed = playbackSpeed,
+            onChangeSpeed = onChangeSpeed,
+            onDismiss = { showSpeedSheet = false }
+        )
+    }
+
+    if (showSleepTimerSheet) {
+        SleepTimerBottomSheet(
+            remainingMs = sleepTimerRemainingMs,
+            totalMs = sleepTimerTotalMs,
+            endOfTrackActive = sleepTimerEndOfTrack,
+            currentTrackTitle = currentTrackTitle,
+            onSetMinutes = onSetSleepTimer,
+            onAdjustMinutes = onAdjustSleepTimer,
+            onSetEndOfTrack = onSetSleepTimerEndOfTrack,
+            onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+
+    if (showThemeStudioSheet) {
+        ThemeStudioBottomSheet(
+            editingTheme = editingCustomTheme,
+            onSaveTheme = onSaveCustomTheme,
+            onDeleteTheme = onDeleteCustomTheme,
+            onDismiss = {
+                showThemeStudioSheet = false
+                editingCustomTheme = null
+            }
+        )
+    }
+
+    if (showAudioOutputSheet) {
+        AudioOutputBottomSheet(
+            audioState = audioOutputState,
+            rememberBluetoothVolume = rememberBluetoothVolume,
+            pauseOnDisconnect = pauseOnHeadsetDisconnect,
+            onSetVolumePercent = onSetAudioVolumePercent,
+            onToggleMute = onToggleAudioMute,
+            onRememberBluetoothVolumeChange = onRememberBluetoothVolumeChange,
+            onPauseOnDisconnectChange = onPauseOnHeadsetDisconnectChange,
+            onPermissionResult = onBluetoothPermissionResult,
+            onDismiss = { showAudioOutputSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -1851,3 +2745,70 @@ private fun SettingsActionRow(
         }
     }
 }
+
+@Composable
+private fun SigningFingerprintRow(
+    label: String,
+    value: String,
+    isCopied: Boolean,
+    testTag: String,
+    onCopy: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = value,
+                    style = MonoNumericStyle.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onCopy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag(testTag)
+            ) {
+                Icon(
+                    imageVector = if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                    contentDescription = if (isCopied) {
+                        stringResource(R.string.settings_signin_copied)
+                    } else {
+                        stringResource(R.string.settings_signin_copy)
+                    },
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(
+                        if (isCopied) R.string.settings_signin_copied else R.string.settings_signin_copy
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+

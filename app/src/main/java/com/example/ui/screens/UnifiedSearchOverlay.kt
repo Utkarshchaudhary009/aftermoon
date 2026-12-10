@@ -11,14 +11,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
@@ -191,6 +197,7 @@ fun UnifiedSearchOverlay(
     localPlaylistMatches: List<PlaylistSummary>,
     localArtistMatches: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String> = emptySet(),
     allLibraryTracks: List<TrackEntity>,
     onlineState: UiLoadState<SearchCatalogResults>,
     isOnline: Boolean = true,
@@ -215,6 +222,7 @@ fun UnifiedSearchOverlay(
     onMatchSpotifyCover: (TrackEntity) -> Unit,
     onSearchLyrics: (TrackEntity) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onResolveArtistAvatar: (String) -> Unit = {},
     onOpenPlaylist: (Long) -> Unit,
     onOpenOnlineAlbum: (OnlineAlbum) -> Unit,
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
@@ -312,7 +320,7 @@ fun UnifiedSearchOverlay(
                     name = artist.name,
                     subtitle = artist.primaryGenre?.takeIf(String::isNotBlank) ?: "Artist",
                     localCoverPath = null,
-                    remoteCoverUrl = artist.artworkUrl
+                    remoteCoverUrl = artist.artworkUrl ?: artistAvatarUrls[artist.name]
                 )
             }
         }
@@ -386,14 +394,21 @@ fun UnifiedSearchOverlay(
         unifiedAlbums.isNotEmpty() ||
         unifiedPlaylists.isNotEmpty()
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .imePadding()
-            .testTag("unified_search_screen")
+            .testTag("unified_search_screen"),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -723,8 +738,18 @@ fun UnifiedSearchOverlay(
                                             key = { it.stableKey },
                                             contentType = { "search_artist_card" }
                                         ) { artist ->
+                                            val isPendingAvatar = isOnline &&
+                                                artist.remoteCoverUrl.isNullOrBlank() &&
+                                                artist.localCoverPath.isNullOrBlank() &&
+                                                artist.name.trim() !in settledArtistAvatars
+                                            LaunchedEffect(artist.name, isOnline) {
+                                                if (isOnline && artist.remoteCoverUrl.isNullOrBlank() && artist.localCoverPath.isNullOrBlank()) {
+                                                    onResolveArtistAvatar(artist.name)
+                                                }
+                                            }
                                             ArtistSearchCircleCard(
                                                 artist = artist,
+                                                isPendingAvatar = isPendingAvatar,
                                                 onClick = {
                                                     keyboard?.hide()
                                                     onRecordRecentSearch(query)
@@ -913,8 +938,18 @@ fun UnifiedSearchOverlay(
                             key = { it.stableKey },
                             contentType = { "search_artist_row" }
                         ) { artist ->
+                            val isPendingAvatar = isOnline &&
+                                artist.remoteCoverUrl.isNullOrBlank() &&
+                                artist.localCoverPath.isNullOrBlank() &&
+                                artist.name.trim() !in settledArtistAvatars
+                            LaunchedEffect(artist.name, isOnline) {
+                                if (isOnline && artist.remoteCoverUrl.isNullOrBlank() && artist.localCoverPath.isNullOrBlank()) {
+                                    onResolveArtistAvatar(artist.name)
+                                }
+                            }
                             ArtistSearchListRow(
                                 artist = artist,
+                                isPendingAvatar = isPendingAvatar,
                                 onClick = {
                                     keyboard?.hide()
                                     onRecordRecentSearch(query)
@@ -1070,6 +1105,7 @@ fun UnifiedSearchOverlay(
                 }
             }
         }
+        }
     }
 }
 
@@ -1113,6 +1149,7 @@ private fun SearchEmptyText(message: String) {
 @Composable
 private fun ArtistSearchCircleCard(
     artist: UnifiedArtistEntry,
+    isPendingAvatar: Boolean = false,
     onClick: () -> Unit
 ) {
     Column(
@@ -1128,7 +1165,9 @@ private fun ArtistSearchCircleCard(
             localPath = artist.localCoverPath,
             remoteUrl = artist.remoteCoverUrl,
             size = 76.dp,
-            cornerRadius = 38.dp
+            cornerRadius = 38.dp,
+            isPendingSource = isPendingAvatar,
+            fallbackSeed = artist.name
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1153,6 +1192,7 @@ private fun ArtistSearchCircleCard(
 @Composable
 private fun ArtistSearchListRow(
     artist: UnifiedArtistEntry,
+    isPendingAvatar: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -1168,7 +1208,9 @@ private fun ArtistSearchListRow(
             localPath = artist.localCoverPath,
             remoteUrl = artist.remoteCoverUrl,
             size = 50.dp,
-            cornerRadius = 25.dp
+            cornerRadius = 25.dp,
+            isPendingSource = isPendingAvatar,
+            fallbackSeed = artist.name
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1215,14 +1257,16 @@ private fun AlbumSearchSquareCard(
                     localPath = if (!isRemote) entry.coverPath else null,
                     remoteUrl = if (isRemote) entry.coverPath else null,
                     size = 128.dp,
-                    cornerRadius = 14.dp
+                    cornerRadius = 14.dp,
+                    fallbackSeed = entry.title
                 )
             }
             is UnifiedAlbumEntry.CatalogAlbum -> {
                 AlbumArtwork(
                     remoteUrl = entry.album.artworkUrl,
                     size = 128.dp,
-                    cornerRadius = 14.dp
+                    cornerRadius = 14.dp,
+                    fallbackSeed = entry.album.title
                 )
             }
         }
@@ -1265,14 +1309,16 @@ private fun AlbumSearchListRow(
                     localPath = if (!isRemote) entry.coverPath else null,
                     remoteUrl = if (isRemote) entry.coverPath else null,
                     size = 50.dp,
-                    cornerRadius = 11.dp
+                    cornerRadius = 11.dp,
+                    fallbackSeed = entry.title
                 )
             }
             is UnifiedAlbumEntry.CatalogAlbum -> {
                 AlbumArtwork(
                     remoteUrl = entry.album.artworkUrl,
                     size = 50.dp,
-                    cornerRadius = 11.dp
+                    cornerRadius = 11.dp,
+                    fallbackSeed = entry.album.title
                 )
             }
         }
@@ -1319,14 +1365,16 @@ private fun PlaylistSearchSquareCard(
                 PlaylistMosaicArtwork(
                     coverPaths = entry.summary.coverPaths,
                     modifier = Modifier.size(128.dp),
-                    cornerRadius = 14.dp
+                    cornerRadius = 14.dp,
+                    fallbackSeed = entry.title
                 )
             }
             is UnifiedPlaylistEntry.CatalogPlaylist -> {
                 AlbumArtwork(
                     remoteUrl = entry.playlist.artworkUrl,
                     size = 128.dp,
-                    cornerRadius = 14.dp
+                    cornerRadius = 14.dp,
+                    fallbackSeed = entry.playlist.title
                 )
             }
         }
@@ -1367,14 +1415,16 @@ private fun PlaylistSearchListRow(
                 PlaylistMosaicArtwork(
                     coverPaths = entry.summary.coverPaths,
                     modifier = Modifier.size(50.dp),
-                    cornerRadius = 11.dp
+                    cornerRadius = 11.dp,
+                    fallbackSeed = entry.title
                 )
             }
             is UnifiedPlaylistEntry.CatalogPlaylist -> {
                 AlbumArtwork(
                     remoteUrl = entry.playlist.artworkUrl,
                     size = 50.dp,
-                    cornerRadius = 11.dp
+                    cornerRadius = 11.dp,
+                    fallbackSeed = entry.playlist.title
                 )
             }
         }
@@ -1506,7 +1556,8 @@ private fun UnifiedSongSearchRow(
             AlbumArtwork(
                 remoteUrl = song.coverUrl,
                 size = 48.dp,
-                cornerRadius = 11.dp
+                cornerRadius = 11.dp,
+                fallbackSeed = song.title
             )
             if (isCurrentTrack) {
                 Box(

@@ -93,6 +93,7 @@ fun LazyListScope.homeEndlessFeedItems(
     artists: List<ArtistSummary>,
     pickedArtistNames: List<String>,
     artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String> = emptySet(),
     latestTaskByTrack: Map<String, DownloadTaskEntity?>,
     activeTrackStatus: ActiveTrackStatus,
     onRefresh: () -> Unit,
@@ -130,6 +131,8 @@ fun LazyListScope.homeEndlessFeedItems(
             TopArtistsSnappingRail(
                 artists = topArtistsToDisplay,
                 artistAvatarUrls = artistAvatarUrls,
+                settledArtistAvatars = settledArtistAvatars,
+                isOnline = isOnline,
                 onRefresh = onRefresh,
                 onResolveArtistAvatar = onResolveArtistAvatar,
                 onOpenArtist = onOpenArtist
@@ -277,6 +280,8 @@ fun LazyListScope.homeEndlessFeedItems(
 private fun TopArtistsSnappingRail(
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String>,
+    isOnline: Boolean,
     onRefresh: () -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit
@@ -317,11 +322,21 @@ private fun TopArtistsSnappingRail(
             key = { it.name },
             contentType = { "artist_tile" }
         ) { artist ->
-            LaunchedEffect(artist.name) { onResolveArtistAvatar(artist.name) }
+            val avatarUrl = artistAvatarUrls[artist.name]
+            LaunchedEffect(artist.name, isOnline) {
+                if (isOnline) {
+                    onResolveArtistAvatar(artist.name)
+                }
+            }
+            val isPendingAvatar = isOnline &&
+                avatarUrl.isNullOrBlank() &&
+                artist.fallbackCoverPath.isNullOrBlank() &&
+                artist.name.trim() !in settledArtistAvatars
             ArtistPortraitTile(
                 name = artist.name,
                 localFallbackPath = artist.fallbackCoverPath,
-                remoteImageUrl = artistAvatarUrls[artist.name],
+                remoteImageUrl = avatarUrl,
+                isPendingAvatar = isPendingAvatar,
                 onClick = { onOpenArtist(artist.name) }
             )
         }
@@ -366,9 +381,6 @@ private fun UnifiedMixesSnappingRail(
 
     CleanSectionHeader(
         title = "Mixes",
-        subtitle = if (personalMixes.isNotEmpty() && onlineMixes.isNotEmpty()) {
-            "Your library mixes & fresh online sets"
-        } else null,
         topPadding = topPadding,
         trailingAction = if (showRefreshAction) {
             {
@@ -840,7 +852,8 @@ private fun EditorialHeroSpotlightCard(
                 remoteUrl = shelf.artworkUrl,
                 size = 92.dp,
                 cornerRadius = 16.dp,
-                tier = ArtworkTier.PORTRAIT
+                tier = ArtworkTier.PORTRAIT,
+                fallbackSeed = shelf.title
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -912,7 +925,8 @@ private fun EditorialAlbumCard(
                 remoteUrl = album.artworkUrl,
                 size = 146.dp,
                 cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT
+                tier = ArtworkTier.PORTRAIT,
+                fallbackSeed = album.title
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -962,7 +976,8 @@ private fun EditorialOnlinePlaylistCard(
                 remoteUrl = playlist.artworkUrl,
                 size = 146.dp,
                 cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT
+                tier = ArtworkTier.PORTRAIT,
+                fallbackSeed = playlist.title
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -991,6 +1006,7 @@ private fun ArtistPortraitTile(
     name: String,
     localFallbackPath: String?,
     remoteImageUrl: String?,
+    isPendingAvatar: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1017,7 +1033,9 @@ private fun ArtistPortraitTile(
                     remoteUrl = remoteImageUrl,
                     size = 64.dp,
                     cornerRadius = 32.dp,
-                    tier = ArtworkTier.PORTRAIT
+                    tier = ArtworkTier.PORTRAIT,
+                    isPendingSource = isPendingAvatar,
+                    fallbackSeed = name
                 )
             }
         }
@@ -1058,7 +1076,8 @@ private fun FourCoverMixCard(
             PlaylistMosaicArtwork(
                 coverPaths = coverPaths,
                 modifier = Modifier.size(148.dp),
-                cornerRadius = 20.dp
+                cornerRadius = 20.dp,
+                fallbackSeed = playlist.title
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -1094,34 +1113,18 @@ private fun OnlineFourCoverMixCard(
             .clickable(onClick = onClick)
             .testTag("online_mix_${mix.id}")
     ) {
-        Box(modifier = Modifier.size(148.dp)) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.size(148.dp)
-            ) {
-                PlaylistMosaicArtwork(
-                    coverPaths = mix.coverUrls,
-                    modifier = Modifier.size(148.dp),
-                    cornerRadius = 20.dp
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.62f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = "Online",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.size(148.dp)
+        ) {
+            PlaylistMosaicArtwork(
+                coverPaths = mix.coverUrls,
+                modifier = Modifier.size(148.dp),
+                cornerRadius = 20.dp,
+                fallbackSeed = mix.title
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1166,7 +1169,8 @@ private fun CleanPlaylistArtworkCard(
                 remoteUrl = playlist.coverUrl,
                 size = 142.dp,
                 cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT
+                tier = ArtworkTier.PORTRAIT,
+                fallbackSeed = playlist.title
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -1294,9 +1298,6 @@ private fun CleanFeedTrackRow(
     onOpenArtist: (String) -> Unit,
     onDownload: () -> Unit
 ) {
-    val primaryArtist = remember(track.artists) {
-        track.artists.substringBefore(",").substringBefore("&").trim().ifBlank { track.artists }
-    }
     val isDownloading = downloadTask?.status in activeDownloadStatuses
 
     Row(
@@ -1314,7 +1315,8 @@ private fun CleanFeedTrackRow(
             AlbumArtwork(
                 remoteUrl = track.coverUrl,
                 size = 48.dp,
-                cornerRadius = 11.dp
+                cornerRadius = 11.dp,
+                fallbackSeed = track.title
             )
             if (isCurrentTrack) {
                 Box(
@@ -1354,14 +1356,16 @@ private fun CleanFeedTrackRow(
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = primaryArtist,
+                    text = track.artists,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .clickable { onOpenArtist(primaryArtist) }
+                        .clickable(enabled = track.artists.isNotBlank()) {
+                            onOpenArtist(track.artists)
+                        }
                 )
                 if (track.durationMs > 0L) {
                     Text(

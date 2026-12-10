@@ -299,4 +299,81 @@ test("CloudSavedTrack: Kotlin-mirrored create, favorite toggle, metadata update,
         updatedAt: created,
       })
   );
+
+  // Saved lyrics field accepted within bounds and rejected when oversized
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("saved_tracks")
+      .doc("trk_101")
+      .update({
+        lyrics: "[00:12.00] First line\n[00:18.00] Second line",
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("saved_tracks")
+      .doc("trk_101")
+      .update({
+        lyrics: "a".repeat(16500),
+        updatedAt: new Date(Date.now() - 400),
+      })
+  );
 });
+
+test("UserProfile extended backup fields: custom themes, onboarding artists, Bluetooth, session, and listening events", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      totalPlays: 42,
+      totalListenTimeMs: 9000000,
+      topArtists: ["Arijit Singh", "Shreya Ghoshal"],
+      topGenres: ["Bollywood", "Indie"],
+      skippedArtists: [],
+      peakListeningSlot: "Night",
+      recentSearches: ["tum hi ho"],
+      selectedTasteArtists: ["Arijit Singh", "The Weeknd"],
+      hasCompletedOnboarding: true,
+      themeMode: 1,
+      activeCustomThemeId: "custom_sunset",
+      customThemesJson: JSON.stringify([{ id: "custom_sunset", name: "Sunset", base: "dark", accent: 4294927933, tint: 0.25 }]),
+      playbackSpeed: 1.0,
+      gaplessPlayback: true,
+      crossfadeSeconds: 2,
+      shuffleEnabled: false,
+      repeatMode: 0,
+      rememberBluetoothVolume: true,
+      pauseOnHeadsetDisconnect: true,
+      deviceVolumesJson: JSON.stringify({ "AirPods Pro": 70 }),
+      lastPlaybackSessionJson: JSON.stringify({ positionMs: 42000 }),
+      listeningEventsJson: JSON.stringify([{ t: "Kesariya", a: "Arijit Singh", s: 1700000000000 }]),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Oversized customThemesJson (>32768) must be rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      customThemesJson: "x".repeat(33000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized selectedTasteArtists (>30) must be rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      selectedTasteArtists: Array.from({ length: 31 }, (_, i) => `Artist ${i}`),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+

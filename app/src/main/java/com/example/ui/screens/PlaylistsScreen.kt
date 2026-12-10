@@ -6,26 +6,36 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -143,9 +153,11 @@ fun PlaylistsInlineSection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(
                         start = 32.dp,
                         end = 32.dp,
+                        top = 16.dp,
                         bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
                     ),
                 contentAlignment = Alignment.Center
@@ -269,122 +281,166 @@ fun PlaylistDetailScreen(
     val isSmartShuffleActiveHere = activeTrackStatus.isSmartShuffleActive &&
         activeTrackStatus.activeSmartShufflePlaylistId == playlist.id
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .testTag("playlist_detail_screen")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("playlist_back_btn")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            if (isEditable) {
-                Row {
-                    IconButton(
-                        onClick = { showEditDialog = true },
-                        modifier = Modifier.testTag("playlist_edit_btn")
-                    ) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Rename playlist")
-                    }
-                    IconButton(
-                        onClick = { showAddTracksSheet = true },
-                        modifier = Modifier.testTag("playlist_add_tracks_btn")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add songs")
-                    }
-                }
-            }
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
+        val mosaicCovers = remember(tracks) {
+            tracks.mapNotNull { it.coverArtPath }.distinct().take(4)
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            item {
-                Row(
+        if (isLandscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(0.38f)
+                        .widthIn(min = 248.dp, max = 336.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            top = 4.dp,
+                            bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+                        )
                 ) {
-                    PlaylistMosaicArtwork(
-                        coverPaths = tracks.mapNotNull { it.coverArtPath }.distinct().take(4),
-                        modifier = Modifier.size(104.dp),
-                        cornerRadius = 20.dp
-                    )
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "$headerLabel  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("playlist_back_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                        if (isEditable) {
+                            Row {
+                                IconButton(
+                                    onClick = { showEditDialog = true },
+                                    modifier = Modifier.testTag("playlist_edit_btn")
+                                ) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Rename playlist")
+                                }
+                                IconButton(
+                                    onClick = { showAddTracksSheet = true },
+                                    modifier = Modifier.testTag("playlist_add_tracks_btn")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "Add songs")
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PlaylistMosaicArtwork(
+                            coverPaths = mosaicCovers,
+                            modifier = Modifier.size(92.dp),
+                            cornerRadius = 18.dp,
+                            fallbackSeed = playlist.name
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = playlist.name,
-                            style = MaterialTheme.typography.headlineMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (playlist.description.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = playlist.description,
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "$headerLabel  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = playlist.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (playlist.description.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = playlist.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                }
 
-                Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { onPlayTracks(tracks, 0, false) },
-                        enabled = tracks.isNotEmpty(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
+                    Row(
                         modifier = Modifier
-                            .weight(0.95f)
-                            .height(50.dp)
-                            .testTag("playlist_play_all_btn")
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_play_all),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Button(
+                            onClick = { onPlayTracks(tracks, 0, false) },
+                            enabled = tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("playlist_play_all_btn")
+                        ) {
+                            Icon(Icons.Outlined.PlayCircle, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_play_all),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (tracks.isNotEmpty()) {
+                                    onPlayTracks(tracks, tracks.indices.random(), true)
+                                }
+                            },
+                            enabled = tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("playlist_shuffle_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shuffle,
+                                contentDescription = stringResource(R.string.cd_standard_shuffle),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
+
+                    Spacer(Modifier.height(8.dp))
+
                     FilledTonalButton(
                         onClick = {
                             if (tracks.isNotEmpty()) {
@@ -405,206 +461,280 @@ fun PlaylistDetailScreen(
                                 MaterialTheme.colorScheme.onSurface
                             }
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
                         modifier = Modifier
-                            .weight(1.35f)
-                            .height(50.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(48.dp)
                             .testTag("playlist_smart_shuffle_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AutoAwesome,
                             contentDescription = null,
-                            tint = if (isSmartShuffleActiveHere) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.action_smart_shuffle),
+                            text = if (isSmartShuffleActiveHere) {
+                                "Smart Shuffle  •  Re-mix"
+                            } else {
+                                stringResource(R.string.action_smart_shuffle)
+                            },
                             fontWeight = if (isSmartShuffleActiveHere) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (tracks.isNotEmpty()) {
-                                onPlayTracks(tracks, tracks.indices.random(), true)
-                            }
-                        },
-                        enabled = tracks.isNotEmpty(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .size(50.dp)
-                            .testTag("playlist_shuffle_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Shuffle,
-                            contentDescription = stringResource(R.string.cd_standard_shuffle),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
                 }
 
-                if (isSmartShuffleActiveHere && tracks.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        onClick = { onSmartShuffle(playlist.id, tracks) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp)
-                            .testTag("playlist_smart_shuffle_info_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Smart Shuffle active  •  Tap to re-mix",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(0.62f)
+                        .fillMaxHeight(),
+                    contentPadding = PaddingValues(
+                        top = 12.dp,
+                        end = 8.dp,
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    playlistTrackItems(
+                        playlistId = playlist.id,
+                        tracks = tracks,
+                        activeTrackStatus = activeTrackStatus,
+                        isEditable = isEditable,
+                        onPlayTracks = onPlayTracks,
+                        onToggleFavorite = onToggleFavorite,
+                        onMatchSpotifyCover = onMatchSpotifyCover,
+                        onMoveTrack = onMoveTrack,
+                        onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
+                        onOpenAddTracks = { showAddTracksSheet = true }
+                    )
                 }
-                Spacer(Modifier.height(14.dp))
             }
-
-            if (tracks.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("playlist_back_btn")
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = if (isEditable) "This playlist is empty" else "No songs in this mix yet",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = if (isEditable) {
-                                    "Add songs from your library."
-                                } else {
-                                    "Listen to a few more songs and this mix will fill up automatically."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            if (isEditable) {
-                                Spacer(Modifier.height(14.dp))
-                                Button(
-                                    onClick = { showAddTracksSheet = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("playlist_empty_add_btn")
-                                ) {
-                                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Add Songs")
-                                }
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    if (isEditable) {
+                        Row {
+                            IconButton(
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.testTag("playlist_edit_btn")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Rename playlist")
+                            }
+                            IconButton(
+                                onClick = { showAddTracksSheet = true },
+                                modifier = Modifier.testTag("playlist_add_tracks_btn")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "Add songs")
                             }
                         }
                     }
                 }
-            } else {
-                itemsIndexed(
-                    items = tracks,
-                    key = { _, t -> t.id },
-                    contentType = { _, _ -> "playlist_track_row" }
-                ) { index, track ->
-                    var rowMenuOpen by remember(track.id) { mutableStateOf(false) }
-                    TrackRowItem(
-                        track = track,
-                        isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
-                        isPlaying = activeTrackStatus.isPlaying,
-                        onClick = { onPlayTracks(tracks, index, null) },
-                        onToggleFavorite = { onToggleFavorite(track) },
-                        onPlayNext = {},
-                        onAddToQueue = {},
-                        onAddToPlaylist = {},
-                        onMatchSpotifyCover = { onMatchSpotifyCover(track) },
-                        onEditMetadata = {},
-                        onDelete = {},
-                        extraTrailingContent = if (isEditable) {
-                            {
-                                Box {
-                                    IconButton(onClick = { rowMenuOpen = true }) {
-                                        Icon(
-                                            imageVector = Icons.Filled.MoreHoriz,
-                                            contentDescription = stringResource(R.string.cd_more_options),
-                                            tint = SlateMuted
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = rowMenuOpen,
-                                        onDismissRequest = { rowMenuOpen = false },
-                                        containerColor = MaterialTheme.colorScheme.surface
-                                    ) {
-                                        if (index > 0) {
-                                            DropdownMenuItem(
-                                                text = { Text("Move Up") },
-                                                leadingIcon = { Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp)) },
-                                                onClick = {
-                                                    rowMenuOpen = false
-                                                    onMoveTrack(playlist.id, index, index - 1)
-                                                }
-                                            )
-                                        }
-                                        if (index < tracks.lastIndex) {
-                                            DropdownMenuItem(
-                                                text = { Text("Move Down") },
-                                                leadingIcon = { Icon(Icons.Filled.ArrowDownward, null, Modifier.size(18.dp)) },
-                                                onClick = {
-                                                    rowMenuOpen = false
-                                                    onMoveTrack(playlist.id, index, index + 1)
-                                                }
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text("Remove from Playlist", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Filled.RemoveCircleOutline,
-                                                    null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                rowMenuOpen = false
-                                                onRemoveTrackFromPlaylist(playlist.id, track)
-                                            }
-                                        )
-                                    }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PlaylistMosaicArtwork(
+                                coverPaths = mosaicCovers,
+                                modifier = Modifier.size(104.dp),
+                                cornerRadius = 20.dp,
+                                fallbackSeed = playlist.name
+                            )
+                            Spacer(Modifier.width(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$headerLabel  •  ${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = playlist.name,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (playlist.description.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = playlist.description,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                        } else {
-                            null
                         }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { onPlayTracks(tracks, 0, false) },
+                                enabled = tracks.isNotEmpty(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .height(50.dp)
+                                    .testTag("playlist_play_all_btn")
+                            ) {
+                                Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_play_all),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    if (tracks.isNotEmpty()) {
+                                        onSmartShuffle(playlist.id, tracks)
+                                    }
+                                },
+                                enabled = tracks.isNotEmpty(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (isSmartShuffleActiveHere) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    contentColor = if (isSmartShuffleActiveHere) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .height(50.dp)
+                                    .testTag("playlist_smart_shuffle_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.action_smart_shuffle),
+                                    fontWeight = if (isSmartShuffleActiveHere) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    if (tracks.isNotEmpty()) {
+                                        onPlayTracks(tracks, tracks.indices.random(), true)
+                                    }
+                                },
+                                enabled = tracks.isNotEmpty(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag("playlist_shuffle_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shuffle,
+                                    contentDescription = stringResource(R.string.cd_standard_shuffle),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        if (isSmartShuffleActiveHere && tracks.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                onClick = { onSmartShuffle(playlist.id, tracks) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("playlist_smart_shuffle_info_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Smart Shuffle active  •  Tap to re-mix",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+
+                    playlistTrackItems(
+                        playlistId = playlist.id,
+                        tracks = tracks,
+                        activeTrackStatus = activeTrackStatus,
+                        isEditable = isEditable,
+                        onPlayTracks = onPlayTracks,
+                        onToggleFavorite = onToggleFavorite,
+                        onMatchSpotifyCover = onMatchSpotifyCover,
+                        onMoveTrack = onMoveTrack,
+                        onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
+                        onOpenAddTracks = { showAddTracksSheet = true }
                     )
                 }
             }
@@ -640,6 +770,7 @@ fun PlaylistDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 20.dp)
             ) {
                 Text(
@@ -670,7 +801,12 @@ fun PlaylistDetailScreen(
                                     .padding(vertical = 8.dp, horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AlbumArtwork(localPath = track.coverArtPath, size = 44.dp, cornerRadius = 10.dp)
+                                AlbumArtwork(
+                                    localPath = track.coverArtPath,
+                                    size = 44.dp,
+                                    cornerRadius = 10.dp,
+                                    fallbackSeed = track.title
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -697,6 +833,139 @@ fun PlaylistDetailScreen(
     }
 }
 
+private fun LazyListScope.playlistTrackItems(
+    playlistId: Long,
+    tracks: List<TrackEntity>,
+    activeTrackStatus: ActiveTrackStatus,
+    isEditable: Boolean,
+    onPlayTracks: (List<TrackEntity>, Int, Boolean?) -> Unit,
+    onToggleFavorite: (TrackEntity) -> Unit,
+    onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onMoveTrack: (Long, Int, Int) -> Unit,
+    onRemoveTrackFromPlaylist: (Long, TrackEntity) -> Unit,
+    onOpenAddTracks: () -> Unit
+) {
+    if (tracks.isEmpty()) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (isEditable) "This playlist is empty" else "No songs in this mix yet",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (isEditable) {
+                            "Add songs from your library."
+                        } else {
+                            "Listen to a few more songs and this mix will fill up automatically."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    if (isEditable) {
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onOpenAddTracks,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("playlist_empty_add_btn")
+                        ) {
+                            Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Songs")
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        itemsIndexed(
+            items = tracks,
+            key = { _, t -> t.id },
+            contentType = { _, _ -> "playlist_track_row" }
+        ) { index, track ->
+            var rowMenuOpen by remember(track.id) { mutableStateOf(false) }
+            TrackRowItem(
+                track = track,
+                isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                isPlaying = activeTrackStatus.isPlaying,
+                onClick = { onPlayTracks(tracks, index, null) },
+                onToggleFavorite = { onToggleFavorite(track) },
+                onPlayNext = {},
+                onAddToQueue = {},
+                onAddToPlaylist = {},
+                onMatchSpotifyCover = { onMatchSpotifyCover(track) },
+                onEditMetadata = {},
+                onDelete = {},
+                extraTrailingContent = if (isEditable) {
+                    {
+                        Box {
+                            IconButton(onClick = { rowMenuOpen = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreHoriz,
+                                    contentDescription = stringResource(R.string.cd_more_options),
+                                    tint = SlateMuted
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = rowMenuOpen,
+                                onDismissRequest = { rowMenuOpen = false },
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                if (index > 0) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move Up") },
+                                        leadingIcon = { Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            rowMenuOpen = false
+                                            onMoveTrack(playlistId, index, index - 1)
+                                        }
+                                    )
+                                }
+                                if (index < tracks.lastIndex) {
+                                    DropdownMenuItem(
+                                        text = { Text("Move Down") },
+                                        leadingIcon = { Icon(Icons.Filled.ArrowDownward, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            rowMenuOpen = false
+                                            onMoveTrack(playlistId, index, index + 1)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Remove from Playlist", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.RemoveCircleOutline,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        rowMenuOpen = false
+                                        onRemoveTrackFromPlaylist(playlistId, track)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlaylistGridCard(
     summary: PlaylistSummary,
@@ -716,7 +985,8 @@ private fun PlaylistGridCard(
         PlaylistMosaicArtwork(
             coverPaths = summary.coverPaths,
             modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 18.dp
+            cornerRadius = 18.dp,
+            fallbackSeed = summary.playlist.name
         )
         Spacer(Modifier.height(8.dp))
         Row(
@@ -793,7 +1063,10 @@ private fun PlaylistFormDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },

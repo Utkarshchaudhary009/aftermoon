@@ -5,25 +5,32 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +58,7 @@ import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.ArtistAboutCard
 import com.example.ui.components.ArtistAlbumCard
 import com.example.ui.components.ArtistHeroHeader
+import com.example.ui.components.ArtistLandscapeProfilePane
 import com.example.ui.components.ArtistProfileSkeleton
 import com.example.ui.components.ArtistTopSongRow
 import com.example.ui.components.OfflineNoticeCard
@@ -97,8 +106,11 @@ fun ArtistDetailScreen(
     val heroImageUrl = profile?.heroImageUrl
     val dynamicPalette = rememberArtworkDynamicPalette(heroImageUrl ?: fallbackCoverPath)
 
-    var showAllTopSongs by remember(artistName) { mutableStateOf(false) }
-    var discographyFilter by remember(artistName) { mutableStateOf(DiscographyFilter.ALL) }
+    var showAllTopSongs by rememberSaveable(artistName) { mutableStateOf(false) }
+    var discographyFilterName by rememberSaveable(artistName) { mutableStateOf(DiscographyFilter.ALL.name) }
+    val discographyFilter = remember(discographyFilterName) {
+        DiscographyFilter.entries.find { it.name == discographyFilterName } ?: DiscographyFilter.ALL
+    }
 
     val libraryByCatalogId = remember(allLibraryTracks) {
         allLibraryTracks.mapNotNull { t -> t.spotifyTrackId?.let { it to t } }.toMap()
@@ -139,319 +151,485 @@ fun ArtistDetailScreen(
     val canPlay = topSongs.isNotEmpty() || localTracks.isNotEmpty()
     val playButtonLabel = stringResource(R.string.action_play_all)
 
-    LazyColumn(
+    val onPlayPrimary: () -> Unit = {
+        if (topSongs.isNotEmpty()) {
+            onStreamOnlineTrack(topSongs.first(), topSongs)
+        } else if (localTracks.isNotEmpty()) {
+            onPlayLocalTracks(localTracks, 0, false)
+        }
+    }
+    val onShufflePrimary: () -> Unit = {
+        if (topSongs.isNotEmpty()) {
+            val shuffled = topSongs.shuffled()
+            onStreamOnlineTrack(shuffled.first(), shuffled)
+        } else if (localTracks.isNotEmpty()) {
+            onPlayLocalTracks(localTracks, localTracks.indices.random(), true)
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("artist_detail_screen"),
-        contentPadding = PaddingValues(
-            bottom = bottomInsetPadding.calculateBottomPadding() + 28.dp
-        )
+            .testTag("artist_detail_screen")
     ) {
-        // 1. Full-Bleed Editorial Artist Cover Picture & Transport Header
-        item(key = "hero") {
-            ArtistHeroHeader(
-                artistName = displayName,
-                heroImageUrl = heroImageUrl,
-                fallbackCoverPath = fallbackCoverPath,
-                genres = profile?.genres.orEmpty(),
-                statsLine = statsLine,
-                dynamicPalette = dynamicPalette,
-                isLoadingProfile = isLoadingProfile,
-                canPlay = canPlay,
-                playButtonLabel = playButtonLabel,
-                onBack = onBack,
-                onRefresh = onRefreshProfile,
-                onPlayPrimary = {
-                    if (topSongs.isNotEmpty()) {
-                        onStreamOnlineTrack(topSongs.first(), topSongs)
-                    } else if (localTracks.isNotEmpty()) {
-                        onPlayLocalTracks(localTracks, 0, false)
-                    }
-                },
-                onShufflePrimary = {
-                    if (topSongs.isNotEmpty()) {
-                        val shuffled = topSongs.shuffled()
-                        onStreamOnlineTrack(shuffled.first(), shuffled)
-                    } else if (localTracks.isNotEmpty()) {
-                        onPlayLocalTracks(localTracks, localTracks.indices.random(), true)
-                    }
-                }
-            )
-        }
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
 
-        // Offline notice or shimmer skeleton while online artist profile resolves
-        if (!isOnline && profile == null) {
-            item(key = "profile_offline") {
-                OfflineNoticeCard(
-                    title = "You're offline",
-                    message = if (localTracks.isNotEmpty()) {
-                        "Your downloaded songs are ready below. Turn on internet for top songs, albums, and bio."
-                    } else {
-                        "Turn on Wi-Fi or mobile data to load top songs, albums, and artist bio."
-                    },
-                    onOpenInternetSettings = onOpenInternetSettings,
-                    compact = localTracks.isNotEmpty(),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+        if (isLandscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ArtistLandscapeProfilePane(
+                    artistName = displayName,
+                    heroImageUrl = heroImageUrl,
+                    fallbackCoverPath = fallbackCoverPath,
+                    genres = profile?.genres.orEmpty(),
+                    statsLine = statsLine,
+                    dynamicPalette = dynamicPalette,
+                    isLoadingProfile = isLoadingProfile,
+                    canPlay = canPlay,
+                    playButtonLabel = playButtonLabel,
+                    onBack = onBack,
+                    onRefresh = onRefreshProfile,
+                    onPlayPrimary = onPlayPrimary,
+                    onShufflePrimary = onShufflePrimary,
+                    bottomInsetPadding = bottomInsetPadding,
+                    modifier = Modifier
+                        .weight(0.37f)
+                        .widthIn(min = 248.dp, max = 336.dp)
+                        .fillMaxHeight()
                 )
-            }
-        } else if (isLoadingProfile && profile == null) {
-            item(key = "profile_loading") {
-                ArtistProfileSkeleton()
-            }
-        }
 
-        // 2. Best Songs (Ranked Top Songs from Afterlife API — Tap to stream or Download)
-        if (topSongs.isNotEmpty()) {
-            item(key = "best_songs_header") {
-                Row(
+                LazyColumn(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .weight(0.63f)
+                        .fillMaxHeight()
+                        .statusBarsPadding(),
+                    contentPadding = PaddingValues(
+                        top = 4.dp,
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 28.dp
+                    )
                 ) {
-                    Text(
-                        text = stringResource(R.string.artist_top_songs),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (topSongs.size > 5) {
-                        TextButton(
-                            onClick = { showAllTopSongs = !showAllTopSongs },
-                            modifier = Modifier.testTag("artist_toggle_all_songs")
-                        ) {
-                            Text(if (showAllTopSongs) "Show less" else "See all (${topSongs.size})")
-                        }
-                    }
-                }
-            }
-
-            val visibleTopSongs = if (showAllTopSongs) topSongs else topSongs.take(5)
-            itemsIndexed(
-                items = visibleTopSongs,
-                key = { idx, song -> "top_${song.id}_$idx" },
-                contentType = { _, _ -> "artist_top_song" }
-            ) { index, song ->
-                val savedTrack = libraryByCatalogId[song.id]
-                    ?: libraryByKey["${song.title.trim().lowercase()}|${song.artists.trim().lowercase()}"]
-                val isCurrent = (savedTrack != null && activeTrackStatus.matchesLocalTrack(savedTrack.id)) ||
-                    activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
-
-                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                    ArtistTopSongRow(
-                        song = song,
-                        savedTrack = savedTrack,
-                        downloadTask = latestTaskByCatalogId[song.id],
-                        isCurrentTrack = isCurrent,
-                        isPlaying = isCurrent && activeTrackStatus.isPlaying,
-                        isBuffering = isCurrent && activeTrackStatus.isBuffering,
-                        onTapRow = {
-                            if (savedTrack != null) {
-                                val idx = allLibraryTracks.indexOfFirst { it.id == savedTrack.id }
-                                if (idx >= 0) {
-                                    onPlayLocalTracks(allLibraryTracks, idx, null)
-                                } else {
-                                    onPlayLocalTracks(listOf(savedTrack), 0, null)
-                                }
-                            } else {
-                                onStreamOnlineTrack(song, topSongs)
-                            }
-                        },
-                        onDownload = { onDownloadOnlineTrack(song) },
-                        onOpenDownloads = onOpenDownloadsSheet
+                    artistDetailBodySections(
+                        displayName = displayName,
+                        heroImageUrl = heroImageUrl,
+                        fallbackCoverPath = fallbackCoverPath,
+                        profile = profile,
+                        isOnline = isOnline,
+                        isLoadingProfile = isLoadingProfile,
+                        topSongs = topSongs,
+                        showAllTopSongs = showAllTopSongs,
+                        onToggleShowAllTopSongs = { showAllTopSongs = !showAllTopSongs },
+                        albums = albums,
+                        singles = singles,
+                        allReleases = allReleases,
+                        filteredReleases = filteredReleases,
+                        discographyFilter = discographyFilter,
+                        onSelectDiscographyFilter = { discographyFilterName = it.name },
+                        localTracks = localTracks,
+                        allLibraryTracks = allLibraryTracks,
+                        libraryByCatalogId = libraryByCatalogId,
+                        libraryByKey = libraryByKey,
+                        latestTaskByCatalogId = latestTaskByCatalogId,
+                        activeTrackStatus = activeTrackStatus,
+                        onOpenInternetSettings = onOpenInternetSettings,
+                        onPlayLocalTracks = onPlayLocalTracks,
+                        onStreamOnlineTrack = onStreamOnlineTrack,
+                        onDownloadOnlineTrack = onDownloadOnlineTrack,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenSimilarArtist = onOpenSimilarArtist,
+                        onOpenDownloadsSheet = onOpenDownloadsSheet,
+                        onToggleFavorite = onToggleFavorite,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onAddToPlaylist = onAddToPlaylist,
+                        onMatchSpotifyCover = onMatchSpotifyCover,
+                        onSearchLyrics = onSearchLyrics,
+                        onEditMetadata = onEditMetadata,
+                        onDeleteTrack = onDeleteTrack
                     )
                 }
             }
-        }
-
-        // 3. Discography — Albums & Singles Carousel (Tap any album for full tracklist)
-        if (allReleases.isNotEmpty()) {
-            item(key = "discography_section") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 22.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.artist_albums_singles),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-
-                    if (albums.isNotEmpty() && singles.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                DiscographyFilter.ALL to "All (${allReleases.size})",
-                                DiscographyFilter.ALBUMS to "Albums (${albums.size})",
-                                DiscographyFilter.SINGLES to "Singles & EPs (${singles.size})"
-                            ).forEach { (tab, label) ->
-                                val selected = discographyFilter == tab
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { discographyFilter = tab }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    val releasesRowState = rememberLazyListState()
-                    val releasesFling = rememberSnapFlingBehavior(
-                        lazyListState = releasesRowState,
-                        snapPosition = SnapPosition.Start
-                    )
-                    LazyRow(
-                        state = releasesRowState,
-                        flingBehavior = releasesFling,
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.testTag("artist_albums_row")
-                    ) {
-                        items(
-                            items = filteredReleases,
-                            key = { "${it.id}_${it.title}" },
-                            contentType = { "artist_album_card" }
-                        ) { album ->
-                            ArtistAlbumCard(
-                                album = album,
-                                onClick = { onOpenAlbum(album) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. In Your Library (Offline & Downloaded tracks by this artist)
-        if (localTracks.isNotEmpty()) {
-            item(key = "library_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 24.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${stringResource(R.string.artist_in_your_library)} (${localTracks.size})",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    TextButton(onClick = { onPlayLocalTracks(localTracks, 0, false) }) {
-                        Text("Play")
-                    }
-                }
-            }
-
-            itemsIndexed(
-                items = localTracks,
-                key = { _, track -> "lib_${track.id}" },
-                contentType = { _, _ -> "artist_local_track" }
-            ) { index, track ->
-                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
-                    TrackRowItem(
-                        track = track,
-                        isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
-                        isPlaying = activeTrackStatus.isPlaying,
-                        onClick = { onPlayLocalTracks(localTracks, index, null) },
-                        onToggleFavorite = { onToggleFavorite(track) },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onMatchSpotifyCover = { onMatchSpotifyCover(track) },
-                        onSearchLyrics = { onSearchLyrics(track) },
-                        onEditMetadata = { onEditMetadata(track) },
-                        onDelete = { onDeleteTrack(track) }
-                    )
-                }
-            }
-        }
-
-        // 5. About <Artist> Editorial Biography & Career Stats Card
-        if (profile != null) {
-            item(key = "about_section") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 26.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.artist_about),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                    ArtistAboutCard(
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    bottom = bottomInsetPadding.calculateBottomPadding() + 28.dp
+                )
+            ) {
+                item(key = "hero") {
+                    ArtistHeroHeader(
                         artistName = displayName,
                         heroImageUrl = heroImageUrl,
                         fallbackCoverPath = fallbackCoverPath,
-                        bio = profile.bio,
-                        genres = profile.genres,
-                        careerSpan = profile.careerSpan,
-                        albumCount = albums.size,
-                        singleCount = singles.size
+                        genres = profile?.genres.orEmpty(),
+                        statsLine = statsLine,
+                        dynamicPalette = dynamicPalette,
+                        isLoadingProfile = isLoadingProfile,
+                        canPlay = canPlay,
+                        playButtonLabel = playButtonLabel,
+                        onBack = onBack,
+                        onRefresh = onRefreshProfile,
+                        onPlayPrimary = onPlayPrimary,
+                        onShufflePrimary = onShufflePrimary
                     )
+                }
+
+                artistDetailBodySections(
+                    displayName = displayName,
+                    heroImageUrl = heroImageUrl,
+                    fallbackCoverPath = fallbackCoverPath,
+                    profile = profile,
+                    isOnline = isOnline,
+                    isLoadingProfile = isLoadingProfile,
+                    topSongs = topSongs,
+                    showAllTopSongs = showAllTopSongs,
+                    onToggleShowAllTopSongs = { showAllTopSongs = !showAllTopSongs },
+                    albums = albums,
+                    singles = singles,
+                    allReleases = allReleases,
+                    filteredReleases = filteredReleases,
+                    discographyFilter = discographyFilter,
+                    onSelectDiscographyFilter = { discographyFilterName = it.name },
+                    localTracks = localTracks,
+                    allLibraryTracks = allLibraryTracks,
+                    libraryByCatalogId = libraryByCatalogId,
+                    libraryByKey = libraryByKey,
+                    latestTaskByCatalogId = latestTaskByCatalogId,
+                    activeTrackStatus = activeTrackStatus,
+                    onOpenInternetSettings = onOpenInternetSettings,
+                    onPlayLocalTracks = onPlayLocalTracks,
+                    onStreamOnlineTrack = onStreamOnlineTrack,
+                    onDownloadOnlineTrack = onDownloadOnlineTrack,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenSimilarArtist = onOpenSimilarArtist,
+                    onOpenDownloadsSheet = onOpenDownloadsSheet,
+                    onToggleFavorite = onToggleFavorite,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onMatchSpotifyCover = onMatchSpotifyCover,
+                    onSearchLyrics = onSearchLyrics,
+                    onEditMetadata = onEditMetadata,
+                    onDeleteTrack = onDeleteTrack
+                )
+            }
+        }
+    }
+}
+
+private fun LazyListScope.artistDetailBodySections(
+    displayName: String,
+    heroImageUrl: String?,
+    fallbackCoverPath: String?,
+    profile: ArtistProfileData?,
+    isOnline: Boolean,
+    isLoadingProfile: Boolean,
+    topSongs: List<OnlineTrack>,
+    showAllTopSongs: Boolean,
+    onToggleShowAllTopSongs: () -> Unit,
+    albums: List<OnlineAlbum>,
+    singles: List<OnlineAlbum>,
+    allReleases: List<OnlineAlbum>,
+    filteredReleases: List<OnlineAlbum>,
+    discographyFilter: DiscographyFilter,
+    onSelectDiscographyFilter: (DiscographyFilter) -> Unit,
+    localTracks: List<TrackEntity>,
+    allLibraryTracks: List<TrackEntity>,
+    libraryByCatalogId: Map<String, TrackEntity>,
+    libraryByKey: Map<String, TrackEntity>,
+    latestTaskByCatalogId: Map<String, DownloadTaskEntity>,
+    activeTrackStatus: ActiveTrackStatus,
+    onOpenInternetSettings: () -> Unit,
+    onPlayLocalTracks: (List<TrackEntity>, Int, Boolean?) -> Unit,
+    onStreamOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
+    onDownloadOnlineTrack: (OnlineTrack) -> Unit,
+    onOpenAlbum: (OnlineAlbum) -> Unit,
+    onOpenSimilarArtist: (String) -> Unit,
+    onOpenDownloadsSheet: () -> Unit,
+    onToggleFavorite: (TrackEntity) -> Unit,
+    onPlayNext: (TrackEntity) -> Unit,
+    onAddToQueue: (TrackEntity) -> Unit,
+    onAddToPlaylist: (TrackEntity) -> Unit,
+    onMatchSpotifyCover: (TrackEntity) -> Unit,
+    onSearchLyrics: (TrackEntity) -> Unit,
+    onEditMetadata: (TrackEntity) -> Unit,
+    onDeleteTrack: (TrackEntity) -> Unit
+) {
+    // Offline notice or shimmer skeleton while online artist profile resolves
+    if (!isOnline && profile == null) {
+        item(key = "profile_offline") {
+            OfflineNoticeCard(
+                title = "You're offline",
+                message = if (localTracks.isNotEmpty()) {
+                    "Your downloaded songs are ready below. Turn on internet for top songs, albums, and bio."
+                } else {
+                    "Turn on Wi-Fi or mobile data to load top songs, albums, and artist bio."
+                },
+                onOpenInternetSettings = onOpenInternetSettings,
+                compact = localTracks.isNotEmpty(),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            )
+        }
+    } else if (isLoadingProfile && profile == null) {
+        item(key = "profile_loading") {
+            ArtistProfileSkeleton()
+        }
+    }
+
+    // 2. Best Songs (Ranked Top Songs from Afterlife API — Tap to stream or Download)
+    if (topSongs.isNotEmpty()) {
+        item(key = "best_songs_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.artist_top_songs),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (topSongs.size > 5) {
+                    TextButton(
+                        onClick = onToggleShowAllTopSongs,
+                        modifier = Modifier.testTag("artist_toggle_all_songs")
+                    ) {
+                        Text(if (showAllTopSongs) "Show less" else "See all (${topSongs.size})")
+                    }
                 }
             }
         }
 
-        // 6. Similar Artists / Fans Also Like Carousel (Interactive navigation!)
-        val similarArtists = profile?.similarArtists.orEmpty()
-        if (similarArtists.isNotEmpty()) {
-            item(key = "similar_artists_section") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 26.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.artist_related),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
-                    )
+        val visibleTopSongs = if (showAllTopSongs) topSongs else topSongs.take(5)
+        itemsIndexed(
+            items = visibleTopSongs,
+            key = { idx, song -> "top_${song.id}_$idx" },
+            contentType = { _, _ -> "artist_top_song" }
+        ) { _, song ->
+            val savedTrack = libraryByCatalogId[song.id]
+                ?: libraryByKey["${song.title.trim().lowercase()}|${song.artists.trim().lowercase()}"]
+            val isCurrent = (savedTrack != null && activeTrackStatus.matchesLocalTrack(savedTrack.id)) ||
+                activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
 
-                    val similarRowState = rememberLazyListState()
-                    val similarFling = rememberSnapFlingBehavior(
-                        lazyListState = similarRowState,
-                        snapPosition = SnapPosition.Start
-                    )
-                    LazyRow(
-                        state = similarRowState,
-                        flingBehavior = similarFling,
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.testTag("artist_similar_row")
-                    ) {
-                        items(
-                            items = similarArtists,
-                            key = { "${it.id}_${it.name}" },
-                            contentType = { "similar_artist_card" }
-                        ) { similar ->
-                            SimilarArtistCard(
-                                artist = similar,
-                                onClick = { onOpenSimilarArtist(similar.name) }
-                            )
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                ArtistTopSongRow(
+                    song = song,
+                    savedTrack = savedTrack,
+                    downloadTask = latestTaskByCatalogId[song.id],
+                    isCurrentTrack = isCurrent,
+                    isPlaying = isCurrent && activeTrackStatus.isPlaying,
+                    isBuffering = isCurrent && activeTrackStatus.isBuffering,
+                    onTapRow = {
+                        if (savedTrack != null) {
+                            val idx = allLibraryTracks.indexOfFirst { it.id == savedTrack.id }
+                            if (idx >= 0) {
+                                onPlayLocalTracks(allLibraryTracks, idx, null)
+                            } else {
+                                onPlayLocalTracks(listOf(savedTrack), 0, null)
+                            }
+                        } else {
+                            onStreamOnlineTrack(song, topSongs)
                         }
+                    },
+                    onDownload = { onDownloadOnlineTrack(song) },
+                    onOpenDownloads = onOpenDownloadsSheet
+                )
+            }
+        }
+    }
+
+    // 3. Discography — Albums & Singles Carousel (Tap any album for full tracklist)
+    if (allReleases.isNotEmpty()) {
+        item(key = "discography_section") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 22.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.artist_albums_singles),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+
+                if (albums.isNotEmpty() && singles.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            DiscographyFilter.ALL to "All (${allReleases.size})",
+                            DiscographyFilter.ALBUMS to "Albums (${albums.size})",
+                            DiscographyFilter.SINGLES to "Singles & EPs (${singles.size})"
+                        ).forEach { (tab, label) ->
+                            val selected = discographyFilter == tab
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectDiscographyFilter(tab) }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                val releasesRowState = rememberLazyListState()
+                val releasesFling = rememberSnapFlingBehavior(
+                    lazyListState = releasesRowState,
+                    snapPosition = SnapPosition.Start
+                )
+                LazyRow(
+                    state = releasesRowState,
+                    flingBehavior = releasesFling,
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.testTag("artist_albums_row")
+                ) {
+                    items(
+                        items = filteredReleases,
+                        key = { "${it.id}_${it.title}" },
+                        contentType = { "artist_album_card" }
+                    ) { album ->
+                        ArtistAlbumCard(
+                            album = album,
+                            onClick = { onOpenAlbum(album) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. In Your Library (Offline & Downloaded tracks by this artist)
+    if (localTracks.isNotEmpty()) {
+        item(key = "library_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 24.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${stringResource(R.string.artist_in_your_library)} (${localTracks.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = { onPlayLocalTracks(localTracks, 0, false) }) {
+                    Text("Play")
+                }
+            }
+        }
+
+        itemsIndexed(
+            items = localTracks,
+            key = { _, track -> "lib_${track.id}" },
+            contentType = { _, _ -> "artist_local_track" }
+        ) { index, track ->
+            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                TrackRowItem(
+                    track = track,
+                    isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
+                    isPlaying = activeTrackStatus.isPlaying,
+                    onClick = { onPlayLocalTracks(localTracks, index, null) },
+                    onToggleFavorite = { onToggleFavorite(track) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    onMatchSpotifyCover = { onMatchSpotifyCover(track) },
+                    onSearchLyrics = { onSearchLyrics(track) },
+                    onEditMetadata = { onEditMetadata(track) },
+                    onDelete = { onDeleteTrack(track) }
+                )
+            }
+        }
+    }
+
+    // 5. About <Artist> Editorial Biography & Career Stats Card
+    if (profile != null) {
+        item(key = "about_section") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 26.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.artist_about),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                ArtistAboutCard(
+                    artistName = displayName,
+                    heroImageUrl = heroImageUrl,
+                    fallbackCoverPath = fallbackCoverPath,
+                    bio = profile.bio,
+                    genres = profile.genres,
+                    careerSpan = profile.careerSpan,
+                    albumCount = albums.size,
+                    singleCount = singles.size
+                )
+            }
+        }
+    }
+
+    // 6. Similar Artists / Fans Also Like Carousel (Interactive navigation!)
+    val similarArtists = profile?.similarArtists.orEmpty()
+    if (similarArtists.isNotEmpty()) {
+        item(key = "similar_artists_section") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 26.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.artist_related),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
+                )
+
+                val similarRowState = rememberLazyListState()
+                val similarFling = rememberSnapFlingBehavior(
+                    lazyListState = similarRowState,
+                    snapPosition = SnapPosition.Start
+                )
+                LazyRow(
+                    state = similarRowState,
+                    flingBehavior = similarFling,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("artist_similar_row")
+                ) {
+                    items(
+                        items = similarArtists,
+                        key = { "${it.id}_${it.name}" },
+                        contentType = { "similar_artist_card" }
+                    ) { similar ->
+                        SimilarArtistCard(
+                            artist = similar,
+                            onClick = { onOpenSimilarArtist(similar.name) }
+                        )
                     }
                 }
             }

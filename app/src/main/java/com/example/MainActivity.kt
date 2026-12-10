@@ -48,7 +48,8 @@ class MainActivity : ComponentActivity() {
             val appSettings by appContainer.playbackPreferences.settingsFlow
                 .collectAsStateWithLifecycle(initialValue = PlaybackSettings())
             val systemDark = isSystemInDarkTheme()
-            val isDarkTheme = when (appSettings.themeMode) {
+            val activeCustomTheme = appSettings.activeCustomTheme
+            val isDarkTheme = activeCustomTheme?.baseCanvas?.isDark ?: when (appSettings.themeMode) {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK, AppThemeMode.AMOLED -> true
                 AppThemeMode.SYSTEM -> systemDark
@@ -66,7 +67,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            AfterLifeTheme(themeMode = appSettings.themeMode) {
+            AfterLifeTheme(
+                themeMode = appSettings.themeMode,
+                activeCustomTheme = activeCustomTheme
+            ) {
                 val auth = remember { runCatching { Firebase.auth }.getOrNull() }
                 val scope = rememberCoroutineScope()
                 val credentialManager = remember { CredentialManager.create(this@MainActivity) }
@@ -111,10 +115,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val container = (application as? AfterLifeApplication)?.container
+        container?.localMediaWatcher?.ensureWatching(runCatchUpScan = true)
+        container?.audioOutputController?.refreshDevices()
+    }
+
+    override fun onStop() {
+        super.onStop()
         (application as? AfterLifeApplication)
             ?.container
-            ?.localMediaWatcher
-            ?.ensureWatching(runCatchUpScan = true)
+            ?.playbackController
+            ?.persistSessionNow()
     }
 
     override fun onNewIntent(intent: Intent) {
