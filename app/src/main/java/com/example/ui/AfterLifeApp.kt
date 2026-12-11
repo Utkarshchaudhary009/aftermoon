@@ -83,9 +83,12 @@ import com.example.util.ConnectivityObserver
 fun AfterLifeApp(
     viewModel: AfterLifeViewModel,
     isSignedIn: Boolean,
+    currentUserId: String? = null,
     userDisplayName: String,
     userEmail: String?,
-    openNowPlayingOnLaunch: Boolean = false
+    openNowPlayingOnLaunch: Boolean = false,
+    pendingJamCode: String? = null,
+    onConsumePendingJamCode: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -156,10 +159,15 @@ fun AfterLifeApp(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHasInternetAction by viewModel.snackbarHasInternetAction.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val isUnmeteredWifi by viewModel.isUnmeteredWifi.collectAsStateWithLifecycle()
     val recentlyReconnected by viewModel.recentlyReconnected.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
     val pendingRestoreBackupTracks by viewModel.pendingRestoreBackupTracks.collectAsStateWithLifecycle()
+    val activeSignInPrompt by viewModel.activeSignInPrompt.collectAsStateWithLifecycle()
+    val showLibraryProtectionCard by viewModel.showLibraryProtectionCard.collectAsStateWithLifecycle()
+    val jamState by viewModel.jamState.collectAsStateWithLifecycle()
+    val jamOnlineSearchState by viewModel.jamOnlineSearchState.collectAsStateWithLifecycle()
 
     val artistFallbackCover = remember(selectedArtistTracks, selectedArtistName, artistAvatarUrls) {
         selectedArtistName?.let { artistAvatarUrls[it] }
@@ -173,10 +181,18 @@ fun AfterLifeApp(
     var isSearchOpen by rememberSaveable { mutableStateOf(false) }
     var isNotificationsSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var isCloudSyncHubOpen by rememberSaveable { mutableStateOf(false) }
     var isListeningInsightsOpen by rememberSaveable { mutableStateOf(false) }
+    var isJamSheetOpen by rememberSaveable { mutableStateOf(false) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(openNowPlayingOnLaunch) }
     var trackForPlaylistSheet by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForEditDialog by remember { mutableStateOf<TrackEntity?>(null) }
+
+    LaunchedEffect(pendingJamCode) {
+        if (!pendingJamCode.isNullOrBlank()) {
+            isJamSheetOpen = true
+        }
+    }
 
     val openExternalUrl: (String) -> Unit = { rawUrl ->
         val cleaned = rawUrl.trim()
@@ -205,6 +221,7 @@ fun AfterLifeApp(
     val isOnRootSurface = !showArtistOnboarding &&
         !isSearchOpen &&
         !isSettingsOpen &&
+        !isCloudSyncHubOpen &&
         selectedPlaylist == null &&
         selectedSuggestedPlaylist == null &&
         selectedArtistName == null &&
@@ -351,10 +368,10 @@ fun AfterLifeApp(
                         onExpand = { nowPlayingExpanded = true },
                         onTogglePlayPause = {
                             ensureNotificationPermission()
-                            viewModel.playbackController.togglePlayPause()
+                            viewModel.togglePlayPauseOrJam()
                         },
-                        onSkipNext = { viewModel.playbackController.skipToNext() },
-                        onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                        onSkipNext = { viewModel.skipNextOrJam() },
+                        onSkipPrevious = { viewModel.skipPreviousOrJam() },
                         onToggleFavorite = { viewModel.toggleFavorite(it) }
                     )
                 }
@@ -481,6 +498,12 @@ fun AfterLifeApp(
                         onDeletePlaylist = viewModel::deletePlaylist,
                         onOpenArtist = { artistRaw -> viewModel.requestOpenArtist(artistRaw) },
                         onResolveArtistAvatar = viewModel::ensureArtistAvatar,
+                        showLibraryProtectionCard = showLibraryProtectionCard,
+                        onDismissLibraryProtectionCard = viewModel::dismissLibraryProtectionCard,
+                        onLibrarySignInSuccess = viewModel::onInlineSignInSuccess,
+                        isJamActive = jamState.isInJam,
+                        jamListenerCount = jamState.listenerCount,
+                        onOpenJam = { isJamSheetOpen = true },
                         bottomInsetPadding = rootBottomPadding
                     )
                         }
@@ -500,10 +523,10 @@ fun AfterLifeApp(
                                 onExpandNowPlaying = { nowPlayingExpanded = true },
                                 onTogglePlayPause = {
                                     ensureNotificationPermission()
-                                    viewModel.playbackController.togglePlayPause()
+                                    viewModel.togglePlayPauseOrJam()
                                 },
-                                onSkipNext = { viewModel.playbackController.skipToNext() },
-                                onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                                onSkipNext = { viewModel.skipNextOrJam() },
+                                onSkipPrevious = { viewModel.skipPreviousOrJam() },
                                 onToggleFavorite = { viewModel.toggleFavorite(it) }
                             )
                         }
@@ -522,10 +545,10 @@ fun AfterLifeApp(
                                 onExpandNowPlaying = { nowPlayingExpanded = true },
                                 onTogglePlayPause = {
                                     ensureNotificationPermission()
-                                    viewModel.playbackController.togglePlayPause()
+                                    viewModel.togglePlayPauseOrJam()
                                 },
-                                onSkipNext = { viewModel.playbackController.skipToNext() },
-                                onSkipPrevious = { viewModel.playbackController.skipToPrevious() },
+                                onSkipNext = { viewModel.skipNextOrJam() },
+                                onSkipPrevious = { viewModel.skipPreviousOrJam() },
                                 onToggleFavorite = { viewModel.toggleFavorite(it) }
                             )
                         }
@@ -781,6 +804,8 @@ fun AfterLifeApp(
                 localTracks = allTracks,
                 localPlaylistCount = playlists.size,
                 isSyncing = isCloudSyncing,
+                syncStatus = cloudSyncStatus,
+                isOnline = isOnline,
                 syncSummary = cloudSyncStatus.lastSummary,
                 themeMode = appSettings.themeMode,
                 playbackSpeed = playbackState.playbackSpeed,
@@ -800,20 +825,13 @@ fun AfterLifeApp(
                 autoCheckAppUpdates = appSettings.autoCheckAppUpdates,
                 appUpdateState = appUpdateState,
                 onBack = { isSettingsOpen = false },
+                onOpenCloudSyncHub = { isCloudSyncHubOpen = true },
                 onSyncNow = viewModel::syncLibraryToCloud,
                 onRestoreCloudTrack = { cloudTrack ->
                     viewModel.restoreCloudTrack(cloudTrack)
-                    if (isOnline) {
-                        isSettingsOpen = false
-                        isNotificationsSheetOpen = true
-                    }
                 },
                 onRestoreAllCloudTracks = { missingTracks ->
                     viewModel.restoreAllMissingCloudTracks(missingTracks)
-                    if (isOnline) {
-                        isSettingsOpen = false
-                        isNotificationsSheetOpen = true
-                    }
                 },
                 onSignOut = {
                     signOutUser(credentialManager = credentialManager, scope = scope)
@@ -892,6 +910,52 @@ fun AfterLifeApp(
         }
 
         AnimatedVisibility(
+            visible = isCloudSyncHubOpen,
+            enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
+            exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut()
+        ) {
+            com.example.ui.screens.CloudSyncHubScreen(
+                isSignedIn = isSignedIn,
+                userDisplayName = userDisplayName,
+                userEmail = userEmail,
+                isOnline = isOnline,
+                isUnmeteredWifi = isUnmeteredWifi,
+                syncStatus = cloudSyncStatus,
+                profileState = cloudProfileState,
+                cloudPlaylistsState = cloudPlaylistsState,
+                cloudTracksState = cloudTracksState,
+                localTracks = allTracks,
+                localPlaylistCount = playlists.size,
+                customThemes = appSettings.customThemes,
+                downloadTasks = downloadTasks,
+                autoRestoreCloudOnWifi = appSettings.autoRestoreCloudOnWifi,
+                isBackupBusy = isBackupBusy,
+                lastBackupStatus = lastBackupStatus,
+                pendingBackupMissingCount = pendingRestoreBackupTracks.size,
+                onBack = { isCloudSyncHubOpen = false },
+                onSyncNow = viewModel::syncLibraryToCloud,
+                onOpenInternetSettings = openInternetSettings,
+                onAutoRestoreCloudOnWifiChange = viewModel::setAutoRestoreCloudOnWifi,
+                onRestoreCloudTrack = viewModel::restoreCloudTrack,
+                onRestoreAllCloudTracks = viewModel::restoreAllMissingCloudTracks,
+                onRemoveCloudTrack = viewModel::removeTrackFromCloud,
+                onExportLocalBackup = {
+                    backupExportLauncher.launch(viewModel.suggestBackupFilename())
+                },
+                onImportLocalBackup = {
+                    backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onRestoreMissingBackupTracks = {
+                    viewModel.restoreMissingBackupTracks()
+                },
+                onDismissPendingBackupRestore = viewModel::dismissPendingBackupRestore,
+                onSignOut = {
+                    signOutUser(credentialManager = credentialManager, scope = scope)
+                }
+            )
+        }
+
+        AnimatedVisibility(
             visible = isListeningInsightsOpen,
             enter = slideInVertically(initialOffsetY = { it / 6 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 6 }) + fadeOut()
@@ -934,11 +998,11 @@ fun AfterLifeApp(
                 onDismiss = { nowPlayingExpanded = false },
                 onTogglePlayPause = {
                     ensureNotificationPermission()
-                    viewModel.playbackController.togglePlayPause()
+                    viewModel.togglePlayPauseOrJam()
                 },
-                onSkipNext = viewModel.playbackController::skipToNext,
-                onSkipPrevious = viewModel.playbackController::skipToPrevious,
-                onSeekTo = viewModel.playbackController::seekTo,
+                onSkipNext = viewModel::skipNextOrJam,
+                onSkipPrevious = viewModel::skipPreviousOrJam,
+                onSeekTo = viewModel::seekToOrJam,
                 onToggleShuffle = viewModel.playbackController::toggleShuffle,
                 onCycleRepeat = viewModel.playbackController::cycleRepeatMode,
                 onToggleFavorite = viewModel::toggleFavorite,
@@ -976,7 +1040,10 @@ fun AfterLifeApp(
                 onToggleMute = viewModel::toggleAudioMute,
                 onRememberBluetoothVolumeChange = viewModel::setRememberBluetoothVolume,
                 onPauseOnDisconnectChange = viewModel::setPauseOnHeadsetDisconnect,
-                onBluetoothPermissionResult = viewModel::onBluetoothPermissionResult
+                onBluetoothPermissionResult = viewModel::onBluetoothPermissionResult,
+                isJamActive = jamState.isInJam,
+                jamListenerCount = jamState.listenerCount,
+                onOpenJam = { isJamSheetOpen = true }
             )
         }
 
@@ -1009,6 +1076,7 @@ fun AfterLifeApp(
                 artistAvatarUrls = artistAvatarUrls,
                 settledArtistAvatars = settledArtistAvatars,
                 isEditMode = isEditingTasteArtists,
+                isSignedIn = isSignedIn,
                 isOnline = isOnline,
                 onOpenInternetSettings = openInternetSettings,
                 onConfigureGrid = viewModel::configureOnboardingGrid,
@@ -1021,7 +1089,12 @@ fun AfterLifeApp(
                     viewModel.completeArtistOnboarding()
                     triggerDeviceScan()
                 },
-                onCancelEdit = viewModel::closeArtistOnboardingEditor
+                onCancelEdit = viewModel::closeArtistOnboardingEditor,
+                onReturningUserSignedIn = {
+                    viewModel.completeArtistOnboarding()
+                    viewModel.onInlineSignInSuccess()
+                },
+                onOnboardingSignInDismissed = viewModel::onOnboardingSignInDismissed
             )
         }
     }
@@ -1097,6 +1170,57 @@ fun AfterLifeApp(
                 viewModel.selectArtistFromPicker(picked)
             },
             onDismiss = viewModel::dismissArtistPicker
+        )
+    }
+
+    val signInPrompt = activeSignInPrompt
+    if (signInPrompt != null && !isSignedIn && !showArtistOnboarding) {
+        com.example.ui.components.CloudProtectionPromptSheet(
+            prompt = signInPrompt,
+            onDismiss = viewModel::dismissSignInPrompt,
+            onSignedInSuccess = viewModel::onMilestoneSignInSuccess
+        )
+    }
+
+    if (isJamSheetOpen) {
+        com.example.ui.components.JamSessionSheet(
+            jamState = jamState,
+            isSignedIn = isSignedIn,
+            currentUserId = currentUserId,
+            isOnline = isOnline,
+            pendingDeepLinkCode = pendingJamCode,
+            localTracks = allTracks,
+            jamOnlineSearchState = jamOnlineSearchState,
+            onClearPendingDeepLink = onConsumePendingJamCode,
+            onSignedInSuccess = viewModel::onInlineSignInSuccess,
+            onStartNearbyScan = viewModel::startJamNearbyScan,
+            onStopNearbyScan = viewModel::stopJamNearbyScan,
+            onStartJam = {
+                ensureNotificationPermission()
+                viewModel.startJamSession()
+            },
+            onJoinJam = { code ->
+                ensureNotificationPermission()
+                viewModel.joinJamSession(code)
+            },
+            onLeaveOrEndJam = viewModel::leaveOrEndJamSession,
+            onTogglePlayPause = {
+                ensureNotificationPermission()
+                viewModel.togglePlayPauseOrJam()
+            },
+            onSkipNext = viewModel::skipNextOrJam,
+            onPlayQueueItemNow = { item ->
+                ensureNotificationPermission()
+                viewModel.playJamQueueItemNow(item)
+            },
+            onRemoveQueueItem = viewModel::removeJamQueueItem,
+            onToggleGuestControls = viewModel::toggleJamGuestControls,
+            onRemoveParticipant = viewModel::removeJamParticipant,
+            onSearchOnlineForJam = viewModel::searchOnlineTracksForJam,
+            onAddOnlineTrackToJam = viewModel::addOnlineTrackToJam,
+            onAddLocalTrackToJam = viewModel::addLocalTrackToJam,
+            onClearError = viewModel::clearJamError,
+            onDismiss = { isJamSheetOpen = false }
         )
     }
     }

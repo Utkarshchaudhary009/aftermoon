@@ -48,23 +48,6 @@ jobs:
       - name: Restore release keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
 
-      - name: Publish release signing fingerprints
-        run: |
-          CERT_OUT="$(keytool -list -v -keystore "$KEYSTORE_PATH" -alias upload -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" 2>/dev/null || true)"
-          SHA1="$(printf '%s\n' "$CERT_OUT" | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')"
-          SHA256="$(printf '%s\n' "$CERT_OUT" | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')"
-          {
-            echo "### Release APK Signing Fingerprints (for Firebase Google Sign-In)"
-            echo ""
-            echo "| Field | Value |"
-            echo "| :--- | :--- |"
-            echo "| **Package ID** | \`com.afterlife\` |"
-            echo "| **SHA-1** | \`${SHA1:-Unavailable}\` |"
-            echo "| **SHA-256** | \`${SHA256:-Unavailable}\` |"
-            echo ""
-            echo "Add these fingerprints once in **Firebase Console -> Project Settings -> Your apps -> com.afterlife -> Add fingerprint**."
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Configure local.properties
         run: echo "sdk.dir=$ANDROID_HOME" > local.properties
 
@@ -120,3 +103,7 @@ jobs:
             --latest
           gh release upload latest dist/AfterLife.apk dist/version.json \
             --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$KEYSTORE_PATH"

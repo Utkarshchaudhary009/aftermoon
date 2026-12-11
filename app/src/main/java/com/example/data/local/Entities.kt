@@ -37,6 +37,7 @@ data class TrackEntity(
     val durationMs: Long = 0L,
     val audioUri: String,
     val coverArtPath: String? = null,
+    val remoteCoverUrl: String? = null,
     val sourceType: String = TrackSourceType.LOCAL_IMPORT,
     val spotifyTrackId: String? = null,
     val spotifyAlbumId: String? = null,
@@ -47,6 +48,7 @@ data class TrackEntity(
     val totalListenedMs: Long = 0L,
     val addedAt: Long = System.currentTimeMillis(),
     val lastPlayedAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
     val lyrics: String? = null
 )
 
@@ -55,8 +57,24 @@ data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
     val description: String = "",
+    val cloudId: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+object SyncEntityType {
+    const val TRACK = "TRACK"
+    const val PLAYLIST = "PLAYLIST"
+}
+
+@Entity(
+    tableName = "sync_tombstones",
+    primaryKeys = ["entityType", "entityKey"]
+)
+data class SyncTombstoneEntity(
+    val entityType: String,
+    val entityKey: String,
+    val deletedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(

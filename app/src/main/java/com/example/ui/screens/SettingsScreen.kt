@@ -41,14 +41,12 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -68,6 +66,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,7 +84,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,11 +98,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,18 +118,18 @@ import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
 import com.example.data.local.TrackEntity
+import com.example.data.sync.LocalSyncStatus
+import com.example.data.sync.SyncPhase
 import com.example.data.update.AppUpdateState
 import com.example.playback.AudioOutputUiState
 import com.example.ui.auth.onGoogleSignInClicked
-import com.example.ui.auth.readApkSigningInfo
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.AudioOutputBottomSheet
-import com.example.ui.components.CloudStatsSkeleton
 import com.example.ui.components.PlaybackSpeedBottomSheet
 import com.example.ui.components.SleepTimerBottomSheet
 import com.example.ui.components.ThemeStudioBottomSheet
-import com.example.ui.components.TrackListSkeleton
+import kotlinx.coroutines.delay
 import com.example.ui.components.audioOutputIcon
 import com.example.ui.components.formatApkSize
 import com.example.ui.components.formatDuration
@@ -265,7 +264,10 @@ fun SettingsScreen(
     onExportLocalBackup: () -> Unit = {},
     onImportLocalBackup: () -> Unit = {},
     onRestoreMissingBackupTracks: () -> Unit = {},
-    onDismissPendingBackupRestore: () -> Unit = {}
+    onDismissPendingBackupRestore: () -> Unit = {},
+    syncStatus: LocalSyncStatus = LocalSyncStatus(),
+    isOnline: Boolean = true,
+    onOpenCloudSyncHub: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -280,16 +282,17 @@ fun SettingsScreen(
 
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
-    var authHint by remember { mutableStateOf<String?>(null) }
-    var showSignInTroubleshoot by rememberSaveable { mutableStateOf(false) }
-    var copiedStampKey by remember { mutableStateOf<String?>(null) }
-    val clipboardManager = LocalClipboardManager.current
-    val apkSigningInfo = remember(context) { readApkSigningInfo(context) }
-    var showCloudLibrary by rememberSaveable { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
     var showAdvancedLibraryTools by rememberSaveable { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val profile = (profileState as? UiLoadState.Success)?.data
-    val cloudPlaylists = (cloudPlaylistsState as? UiLoadState.Success)?.data.orEmpty()
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
     val cloudTracks = (cloudTracksState as? UiLoadState.Success)?.data.orEmpty()
     val syncError = (cloudTracksState as? UiLoadState.Error)?.message
         ?: (cloudPlaylistsState as? UiLoadState.Error)?.message
@@ -300,6 +303,53 @@ fun SettingsScreen(
     }
     val localItunesIds = remember(localTracks) {
         localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+    }
+    val missingCloudCount = remember(cloudTracks, localKeySet, localItunesIds) {
+        cloudTracks.count { cloud ->
+            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
+            key !in localKeySet &&
+                (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localItunesIds)
+        }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.settings_sign_out_confirm_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.settings_sign_out_confirm_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                    modifier = Modifier.testTag("settings_sign_out_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_sign_out),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 
     val avatarInitial = remember(isSignedIn, userDisplayName) {
@@ -356,628 +406,384 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // 1. TOP ACCOUNT CARD — Sign In button OR Signed-In User Name & Cloud Sync
-                item {
+                // 1. TOP ACCOUNT & CLOUD SYNC GATEWAY CARD — Apple Settings Style
+                item(key = "settings_account_cloud_card") {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_account_card")
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                GradientAvatarCircle(
-                                    size = 52.dp,
-                                    initial = avatarInitial
-                                )
-                                Spacer(Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (isSignedIn) {
-                                            userDisplayName.ifBlank { "afterlife listener" }
-                                        } else {
-                                            "Sign in to afterlife"
-                                        },
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("settings_account_name")
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = if (isSignedIn) {
-                                            userEmail ?: "Cloud Sync Active"
-                                        } else {
-                                            "${localTracks.size} songs • $localPlaylistCount playlists on device"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             if (!isSignedIn) {
-                                Button(
-                                    onClick = {
-                                        authError = null
-                                        authHint = null
-                                        isSigningIn = true
-                                        onGoogleSignInClicked(
-                                            context = context,
-                                            credentialManager = credentialManager,
-                                            onAuthSuccess = {
-                                                isSigningIn = false
-                                                authHint = null
-                                                showSignInTroubleshoot = false
-                                            },
-                                            onAuthError = { msg ->
-                                                isSigningIn = false
-                                                authError = msg
-                                            },
-                                            scope = scope,
-                                            onAuthCancelled = { diagnosticHint ->
-                                                isSigningIn = false
-                                                if (!diagnosticHint.isNullOrBlank()) {
-                                                    authHint = diagnosticHint
-                                                    showSignInTroubleshoot = true
-                                                }
-                                            }
-                                        )
-                                    },
-                                    enabled = !isSigningIn,
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("settings_google_sign_in_btn")
+                                        .padding(18.dp)
                                 ) {
-                                    if (isSigningIn) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else {
-                                        Icon(Icons.Filled.CloudDone, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "Sign in with Google",
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                    }
-                                }
-
-                                if (!authError.isNullOrBlank()) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = authError!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-
-                                if (!authHint.isNullOrBlank()) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = authHint!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("settings_signin_hint")
-                                    )
-                                }
-
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { showSignInTroubleshoot = !showSignInTroubleshoot }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                                        .testTag("settings_signin_troubleshoot_toggle"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_signin_troubleshoot),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Icon(
-                                        imageVector = if (showSignInTroubleshoot) {
-                                            Icons.Filled.KeyboardArrowUp
-                                        } else {
-                                            Icons.Filled.KeyboardArrowDown
-                                        },
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                if (showSignInTroubleshoot) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("settings_signin_troubleshoot_card")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
+                                        GradientAvatarCircle(
+                                            size = 54.dp,
+                                            initial = null
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = stringResource(R.string.settings_signin_troubleshoot_title),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                text = "Sign in to After Life",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.testTag("settings_account_name")
                                             )
+                                            Spacer(Modifier.height(2.dp))
                                             Text(
-                                                text = stringResource(R.string.settings_signin_troubleshoot_body),
+                                                text = "Sync playlists, favorites, themes & insights across devices",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-
-                                            SigningFingerprintRow(
-                                                label = "SHA-1",
-                                                value = apkSigningInfo.sha1,
-                                                isCopied = copiedStampKey == "SHA-1",
-                                                testTag = "settings_copy_sha1_btn",
-                                                onCopy = {
-                                                    clipboardManager.setText(AnnotatedString(apkSigningInfo.sha1))
-                                                    copiedStampKey = "SHA-1"
-                                                }
-                                            )
-
-                                            SigningFingerprintRow(
-                                                label = "SHA-256",
-                                                value = apkSigningInfo.sha256,
-                                                isCopied = copiedStampKey == "SHA-256",
-                                                testTag = "settings_copy_sha256_btn",
-                                                onCopy = {
-                                                    clipboardManager.setText(AnnotatedString(apkSigningInfo.sha256))
-                                                    copiedStampKey = "SHA-256"
-                                                }
-                                            )
-
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    onOpenUpdateDownloadUrl(
-                                                        "https://console.firebase.google.com/project/gen-lang-client-0029498447/settings/general"
-                                                    )
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(44.dp)
-                                                    .testTag("settings_open_firebase_console_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = stringResource(R.string.settings_signin_open_firebase),
-                                                    style = MaterialTheme.typography.labelLarge
-                                                )
-                                            }
                                         }
                                     }
-                                }
-                            } else {
-                                val isCloudInitialLoading =
-                                    profileState is UiLoadState.Loading &&
-                                        cloudPlaylistsState is UiLoadState.Loading &&
-                                        cloudTracksState is UiLoadState.Loading
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (isCloudInitialLoading) {
-                                        CloudStatsSkeleton()
-                                    } else {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 10.dp, horizontal = 12.dp),
-                                            horizontalArrangement = Arrangement.SpaceEvenly
-                                        ) {
-                                            SettingsStatItem("Plays", (profile?.totalPlays ?: 0L).toString())
-                                            SettingsStatItem("Playlists", cloudPlaylists.size.toString())
-                                            SettingsStatItem("Backed Up", cloudTracks.size.toString())
-                                        }
-                                    }
-                                }
 
-                                if (!syncSummary.isNullOrBlank()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = syncSummary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                    Spacer(Modifier.height(16.dp))
 
-                                if (!syncError.isNullOrBlank()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = syncError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
                                     Button(
-                                        onClick = onSyncNow,
-                                        enabled = !isSyncing,
-                                        shape = RoundedCornerShape(12.dp),
+                                        onClick = {
+                                            authError = null
+                                            isSigningIn = true
+                                            onGoogleSignInClicked(
+                                                context = context,
+                                                credentialManager = credentialManager,
+                                                onAuthSuccess = { isSigningIn = false },
+                                                onAuthError = { msg ->
+                                                    isSigningIn = false
+                                                    authError = msg
+                                                },
+                                                scope = scope,
+                                                onAuthCancelled = { isSigningIn = false }
+                                            )
+                                        },
+                                        enabled = !isSigningIn,
+                                        shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = MaterialTheme.colorScheme.primary,
                                             contentColor = MaterialTheme.colorScheme.onPrimary
                                         ),
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .height(44.dp)
-                                            .testTag("settings_sync_now_btn")
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("settings_google_sign_in_btn")
                                     ) {
-                                        if (isSyncing) {
+                                        if (isSigningIn) {
                                             CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
                                                 strokeWidth = 2.dp
                                             )
                                         } else {
-                                            Icon(Icons.Filled.CloudSync, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Sync Now", style = MaterialTheme.typography.labelLarge)
+                                            Icon(Icons.Filled.CloudDone, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "Sign in with Google",
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
                                         }
                                     }
 
+                                    if (!authError.isNullOrBlank()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = authError!!,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onOpenCloudSyncHub)
+                                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                                        .testTag("settings_open_sync_hub_row"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Backup,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_backup_section),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (pendingBackupMissingCount > 0) {
+                                                stringResource(
+                                                    R.string.settings_backup_redownload_missing,
+                                                    pendingBackupMissingCount
+                                                )
+                                            } else if (!lastBackupStatus.isNullOrBlank()) {
+                                                lastBackupStatus
+                                            } else {
+                                                "${localTracks.size} songs • $localPlaylistCount playlists on device"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.cd_open_cloud_sync_hub),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                val isActivelySyncing = isSyncing || syncStatus.isSyncing || syncStatus.phase.isActive
+                                val isOfflinePaused = !isOnline || syncStatus.phase == SyncPhase.WAITING_FOR_NETWORK
+                                val hasAttentionError = (!syncError.isNullOrBlank() ||
+                                    syncStatus.phase == SyncPhase.ERROR) && !isOfflinePaused
+
+                                val statusDotColor = when {
+                                    isActivelySyncing -> MaterialTheme.colorScheme.primary
+                                    hasAttentionError -> MaterialTheme.colorScheme.error
+                                    isOfflinePaused -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                val cloudRowIcon = when {
+                                    isActivelySyncing -> Icons.Filled.CloudSync
+                                    isOfflinePaused -> Icons.Filled.CloudOff
+                                    else -> Icons.Filled.CloudDone
+                                }
+                                val statusLine = when {
+                                    isActivelySyncing -> syncStatus.statusDetail.ifBlank {
+                                        syncStatus.statusHeadline.ifBlank {
+                                            stringResource(R.string.sync_hub_syncing_short)
+                                        }
+                                    }
+                                    isOfflinePaused -> stringResource(R.string.sync_hub_paused_offline)
+                                    hasAttentionError -> stringResource(R.string.sync_hub_attention_needed)
+                                    missingCloudCount > 0 -> stringResource(
+                                        R.string.sync_hub_missing_ready_summary,
+                                        missingCloudCount
+                                    )
+                                    syncStatus.lastSyncEpochMs != null -> stringResource(
+                                        R.string.sync_hub_up_to_date_relative,
+                                        formatRelativeSyncTime(syncStatus.lastSyncEpochMs, nowMs)
+                                    )
+                                    !syncSummary.isNullOrBlank() -> syncSummary
+                                    else -> stringResource(R.string.sync_hub_synced_ready)
+                                }
+
+                                // Row 1: Account Identity + Direct Sign Out
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    GradientAvatarCircle(
+                                        size = 48.dp,
+                                        initial = avatarInitial
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = userDisplayName.ifBlank { "After Life Listener" },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("settings_account_name")
+                                        )
+                                        if (!userEmail.isNullOrBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = userEmail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
                                     FilledTonalButton(
-                                        onClick = onSignOut,
+                                        onClick = { showSignOutConfirm = true },
                                         shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         colors = ButtonDefaults.filledTonalButtonColors(
                                             containerColor = MaterialTheme.colorScheme.surface,
                                             contentColor = MaterialTheme.colorScheme.onSurface
                                         ),
                                         modifier = Modifier
-                                            .height(44.dp)
+                                            .height(40.dp)
                                             .testTag("settings_sign_out_btn")
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.Logout, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Sign Out", style = MaterialTheme.typography.labelLarge)
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = stringResource(R.string.settings_sign_out),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
 
-                                if (cloudTracksState is UiLoadState.Loading && cloudTracks.isEmpty()) {
-                                    Spacer(Modifier.height(12.dp))
-                                    TrackListSkeleton(
-                                        count = 3,
-                                        artworkSize = 42.dp,
-                                        artworkCornerRadius = 9.dp,
-                                        horizontalPadding = 2.dp
-                                    )
-                                } else if (cloudTracks.isNotEmpty()) {
-                                    val missingCloudCount = remember(cloudTracks, localKeySet, localItunesIds) {
-                                        cloudTracks.count { cloud ->
-                                            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-                                            key !in localKeySet &&
-                                                (cloud.itunesTrackId.isNullOrBlank() ||
-                                                    cloud.itunesTrackId !in localItunesIds)
-                                        }
-                                    }
-                                    if (missingCloudCount > 0) {
-                                        Spacer(Modifier.height(10.dp))
-                                        FilledTonalButton(
-                                            onClick = { onRestoreAllCloudTracks(cloudTracks) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(44.dp)
-                                                .testTag("settings_restore_all_btn")
-                                        ) {
-                                            Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = stringResource(
-                                                    R.string.settings_cloud_restore_missing,
-                                                    missingCloudCount
-                                                ),
-                                                style = MaterialTheme.typography.labelLarge
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+
+                                // Row 2: Single Minimal Cloud & Sync Gateway Row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onOpenCloudSyncHub)
+                                        .padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)
+                                        .testTag("settings_open_sync_hub_row"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (hasAttentionError) {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = cloudRowIcon,
+                                                contentDescription = null,
+                                                tint = if (hasAttentionError) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else if (isOfflinePaused) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                } else {
+                                                    MaterialTheme.colorScheme.primary
+                                                },
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { showCloudLibrary = !showCloudLibrary }
-                                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Cloud Library (${cloudTracks.size})",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = stringResource(R.string.sync_hub_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
-                                        Icon(
-                                            imageVector = if (showCloudLibrary) {
-                                                Icons.Filled.KeyboardArrowUp
-                                            } else {
-                                                Icons.Filled.KeyboardArrowDown
-                                            },
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
-                                    if (showCloudLibrary) {
-                                        Spacer(Modifier.height(8.dp))
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            cloudTracks.forEach { cloudTrack ->
-                                                val key = "${cloudTrack.title.trim().lowercase()}|${cloudTrack.artist.trim().lowercase()}"
-                                                val isOnDevice = key in localKeySet ||
-                                                    (!cloudTrack.itunesTrackId.isNullOrBlank() &&
-                                                        cloudTrack.itunesTrackId in localItunesIds)
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    AlbumArtwork(
-                                                        localPath = null,
-                                                        remoteUrl = cloudTrack.coverUrl,
-                                                        size = 38.dp,
-                                                        cornerRadius = 9.dp,
-                                                        fallbackSeed = cloudTrack.title
-                                                    )
-                                                    Spacer(Modifier.width(10.dp))
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = cloudTrack.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Medium,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = cloudTrack.artist,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    if (isOnDevice) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Check,
-                                                            contentDescription = "On this device",
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    } else {
-                                                        Surface(
-                                                            onClick = { onRestoreCloudTrack(cloudTrack) },
-                                                            shape = CircleShape,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier
-                                                                .size(34.dp)
-                                                                .testTag("restore_cloud_track_${cloudTrack.id}")
-                                                        ) {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Icon(
-                                                                    imageVector = Icons.Filled.Download,
-                                                                    contentDescription = "Restore to phone",
-                                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                                    modifier = Modifier.size(16.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        Spacer(Modifier.height(2.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(statusDotColor)
+                                            )
+                                            Text(
+                                                text = statusLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (hasAttentionError) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else if (missingCloudCount > 0 && !isActivelySyncing && !isOfflinePaused) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                fontWeight = if (missingCloudCount > 0 || isActivelySyncing) {
+                                                    FontWeight.SemiBold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 1B. OFFLINE BACKUP & RESTORE — Zero-Permission 1-Tap Export & Import
-                item(key = "settings_local_backup") {
-                    SettingsSectionHeader(title = stringResource(R.string.settings_backup_section))
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_local_backup_card")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Backup,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    if (missingCloudCount > 0 && !isActivelySyncing) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = missingCloudCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
                                     }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.settings_backup_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = stringResource(R.string.settings_backup_subtitle),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = stringResource(R.string.cd_open_cloud_sync_hub),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            }
 
-                            if (!lastBackupStatus.isNullOrBlank()) {
-                                Text(
-                                    text = lastBackupStatus,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.testTag("settings_backup_status")
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Button(
-                                    onClick = onExportLocalBackup,
-                                    enabled = !isBackupBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("settings_export_backup_btn")
-                                ) {
-                                    if (isBackupBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            strokeWidth = 2.dp
+                                if (isActivelySyncing) {
+                                    if (syncStatus.progressTotal > 0) {
+                                        val fraction = (syncStatus.progressCurrent.toFloat() /
+                                            syncStatus.progressTotal.toFloat()).coerceIn(0.08f, 1f)
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.5.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                         )
                                     } else {
-                                        Icon(Icons.Filled.Backup, null, Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.settings_backup_export),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                FilledTonalButton(
-                                    onClick = onImportLocalBackup,
-                                    enabled = !isBackupBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("settings_import_backup_btn")
-                                ) {
-                                    Icon(Icons.Filled.Restore, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.settings_backup_import),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            if (pendingBackupMissingCount > 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = onRestoreMissingBackupTracks,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(44.dp)
-                                            .testTag("settings_restore_backup_tracks_btn")
-                                    ) {
-                                        Icon(Icons.Filled.Download, null, Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = stringResource(
-                                                R.string.settings_backup_redownload_missing,
-                                                pendingBackupMissingCount
-                                            ),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onDismissPendingBackupRestore,
-                                        modifier = Modifier.testTag("settings_dismiss_backup_restore_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Close,
-                                            contentDescription = stringResource(R.string.cd_dismiss_backup_restore),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(2.5.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                         )
                                     }
                                 }
@@ -2745,70 +2551,3 @@ private fun SettingsActionRow(
         }
     }
 }
-
-@Composable
-private fun SigningFingerprintRow(
-    label: String,
-    value: String,
-    isCopied: Boolean,
-    testTag: String,
-    onCopy: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = value,
-                    style = MonoNumericStyle.copy(
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            TextButton(
-                onClick = onCopy,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                modifier = Modifier.testTag(testTag)
-            ) {
-                Icon(
-                    imageVector = if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                    contentDescription = if (isCopied) {
-                        stringResource(R.string.settings_signin_copied)
-                    } else {
-                        stringResource(R.string.settings_signin_copy)
-                    },
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = stringResource(
-                        if (isCopied) R.string.settings_signin_copied else R.string.settings_signin_copy
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-

@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
         DownloadTaskEntity::class,
-        ListeningEventEntity::class
+        ListeningEventEntity::class,
+        SyncTombstoneEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AfterLifeDatabase : RoomDatabase() {
@@ -23,6 +24,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun listeningEventDao(): ListeningEventDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
 
     companion object {
         @Volatile
@@ -72,6 +74,26 @@ abstract class AfterLifeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN remoteCoverUrl TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE tracks SET updatedAt = addedAt WHERE updatedAt = 0")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN cloudId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE playlists SET cloudId = 'pl_' || id || '_' || createdAt WHERE cloudId = ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_tombstones (
+                        entityType TEXT NOT NULL,
+                        entityKey TEXT NOT NULL,
+                        deletedAt INTEGER NOT NULL,
+                        PRIMARY KEY(entityType, entityKey)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AfterLifeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -79,7 +101,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
                     AfterLifeDatabase::class.java,
                     "afterlife_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

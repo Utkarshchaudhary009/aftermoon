@@ -377,3 +377,226 @@ test("UserProfile extended backup fields: custom themes, onboarding artists, Blu
   );
 });
 
+test("Delta sync timestamps: clientUpdatedAt accepted when non-negative and rejected when negative", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("playlists")
+      .doc("pl_delta_1")
+      .set({
+        userId: ALICE_UID,
+        name: "Delta Mix",
+        trackKeys: ["song|artist"],
+        trackCount: 1,
+        clientUpdatedAt: Date.now(),
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("playlists")
+      .doc("pl_delta_1")
+      .update({
+        name: "Delta Mix Renamed",
+        clientUpdatedAt: Date.now(),
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
+
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("saved_tracks")
+      .doc("trk_neg_ts")
+      .set({
+        userId: ALICE_UID,
+        title: "Bad Timestamp",
+        artist: "Artist",
+        durationMs: 120000,
+        favorite: true,
+        clientUpdatedAt: -5,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+});
+
+test("JamSession: host create, guest join/add/playback governance, aux-cord lock, terminal ended lock, and red-team defenses", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const jamId = "AB49K2";
+
+  // 1. Unauthenticated cannot create or read Jams
+  await assertFails(unauthDb.collection("jams").doc(jamId).get());
+
+  // 2. Invalid Jam code format rejected
+  await assertFails(
+    aliceDb.collection("jams").doc("bad-id!").set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      status: "active",
+      guestsCanControl: true,
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      playing: true,
+      positionMs: 0,
+      stateUpdatedAt: created,
+      queueItems: {},
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // 3. Valid Host Jam creation succeeds
+  await assertSucceeds(
+    aliceDb.collection("jams").doc(jamId).set({
+      hostUid: ALICE_UID,
+      hostName: "Alice",
+      status: "active",
+      guestsCanControl: true,
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      playing: true,
+      positionMs: 12000,
+      stateUpdatedAt: created,
+      currentQueueItemId: "seed_1",
+      currentTrackTitle: "Blinding Lights",
+      currentTrackArtist: "The Weeknd",
+      currentTrackAlbum: "After Hours",
+      currentTrackDurationMs: 200000,
+      currentTrackAddedByUid: ALICE_UID,
+      currentTrackAddedByName: "Alice",
+      queueItems: {},
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // 4. Unfiltered list query denied; member-filtered list succeeds
+  await assertFails(bobDb.collection("jams").get());
+  await assertSucceeds(
+    aliceDb.collection("jams").where("memberUids", "array-contains", ALICE_UID).get()
+  );
+
+  // 5. Bob looks up active Jam by 6-char code and joins cleanly
+  await assertSucceeds(bobDb.collection("jams").doc(jamId).get());
+  await assertSucceeds(
+    bobDb.collection("jams").doc(jamId).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      [`memberNames.${BOB_UID}`]: "Bob",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // 6. Bob appends a song to the shared queue
+  await assertSucceeds(
+    bobDb.collection("jams").doc(jamId).update({
+      "queueItems.q_1": {
+        title: "Starboy",
+        artist: "The Weeknd",
+        album: "Starboy",
+        durationMs: 230000,
+        addedByUid: BOB_UID,
+        addedByName: "Bob",
+        addedAtMs: Date.now(),
+      },
+      updatedAt: new Date(Date.now() - 1800),
+    })
+  );
+
+  // 7. While guestsCanControl == true, Bob can pause playback
+  await assertSucceeds(
+    bobDb.collection("jams").doc(jamId).update({
+      playing: false,
+      positionMs: 25000,
+      stateUpdatedAt: new Date(Date.now() - 1500),
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // 8. Bob cannot hijack host governance (cannot toggle guestsCanControl or end Jam)
+  await assertFails(
+    bobDb.collection("jams").doc(jamId).update({
+      guestsCanControl: false,
+      updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("jams").doc(jamId).update({
+      status: "ended",
+      updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+
+  // 9. Alice locks guest playback controls (Host-Only Aux Lock)
+  await assertSucceeds(
+    aliceDb.collection("jams").doc(jamId).update({
+      guestsCanControl: false,
+      updatedAt: new Date(Date.now() - 1200),
+    })
+  );
+
+  // 10. With guestsCanControl == false, Bob can NO LONGER toggle play/pause...
+  await assertFails(
+    bobDb.collection("jams").doc(jamId).update({
+      playing: true,
+      positionMs: 26000,
+      stateUpdatedAt: new Date(Date.now() - 1100),
+      updatedAt: new Date(Date.now() - 1100),
+    })
+  );
+
+  // ...BUT Bob CAN still append another song to the queue!
+  await assertSucceeds(
+    bobDb.collection("jams").doc(jamId).update({
+      "queueItems.q_2": {
+        title: "Midnight City",
+        artist: "M83",
+        album: "Hurry Up, We're Dreaming",
+        durationMs: 243000,
+        addedByUid: BOB_UID,
+        addedByName: "Bob",
+        addedAtMs: Date.now(),
+      },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 11. Shadow field injection rejected
+  await assertFails(
+    aliceDb.collection("jams").doc(jamId).update({
+      isSuperHost: true,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // 12. Alice ends the Jam -> terminal lock blocks any further updates even from Host
+  await assertSucceeds(
+    aliceDb.collection("jams").doc(jamId).update({
+      status: "ended",
+      playing: false,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("jams").doc(jamId).update({
+      playing: true,
+      stateUpdatedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+
+

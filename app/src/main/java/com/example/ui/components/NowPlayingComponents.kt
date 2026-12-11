@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -434,7 +435,10 @@ fun FullScreenNowPlayingSheet(
     onToggleMute: () -> Unit = {},
     onRememberBluetoothVolumeChange: (Boolean) -> Unit = {},
     onPauseOnDisconnectChange: (Boolean) -> Unit = {},
-    onBluetoothPermissionResult: () -> Unit = {}
+    onBluetoothPermissionResult: () -> Unit = {},
+    isJamActive: Boolean = false,
+    jamListenerCount: Int = 0,
+    onOpenJam: () -> Unit = {}
 ) {
     val track = playbackState.currentTrack ?: return
     val isOnlineStream = track.sourceType == TrackSourceType.ONLINE_STREAM
@@ -682,16 +686,39 @@ fun FullScreenNowPlayingSheet(
                                 )
                             }
 
-                            IconButton(
-                                onClick = { showQueueSheet = true },
-                                modifier = Modifier.testTag("now_playing_queue")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                    contentDescription = stringResource(R.string.up_next_queue),
-                                    tint = dynamicPalette.onBackground,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isJamActive) {
+                                    JamLiveBadgePill(
+                                        listenerCount = jamListenerCount.coerceAtLeast(1),
+                                        onClick = onOpenJam,
+                                        containerColor = dynamicPalette.accent.copy(alpha = 0.24f),
+                                        contentColor = dynamicPalette.onBackground,
+                                        dotColor = dynamicPalette.accent
+                                    )
+                                } else {
+                                    IconButton(
+                                        onClick = onOpenJam,
+                                        modifier = Modifier.testTag("now_playing_jam")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Groups,
+                                            contentDescription = stringResource(R.string.cd_open_jam),
+                                            tint = dynamicPalette.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showQueueSheet = true },
+                                    modifier = Modifier.testTag("now_playing_queue")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                        contentDescription = stringResource(R.string.up_next_queue),
+                                        tint = dynamicPalette.onBackground,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1331,16 +1358,39 @@ fun FullScreenNowPlayingSheet(
                                 )
                             }
 
-                            IconButton(
-                                onClick = { showQueueSheet = true },
-                                modifier = Modifier.testTag("now_playing_queue")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                    contentDescription = stringResource(R.string.up_next_queue),
-                                    tint = dynamicPalette.onBackground,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isJamActive) {
+                                    JamLiveBadgePill(
+                                        listenerCount = jamListenerCount.coerceAtLeast(1),
+                                        onClick = onOpenJam,
+                                        containerColor = dynamicPalette.accent.copy(alpha = 0.24f),
+                                        contentColor = dynamicPalette.onBackground,
+                                        dotColor = dynamicPalette.accent
+                                    )
+                                } else {
+                                    IconButton(
+                                        onClick = onOpenJam,
+                                        modifier = Modifier.testTag("now_playing_jam")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Groups,
+                                            contentDescription = stringResource(R.string.cd_open_jam),
+                                            tint = dynamicPalette.onBackground,
+                                            modifier = Modifier.size(23.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showQueueSheet = true },
+                                    modifier = Modifier.testTag("now_playing_queue")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                        contentDescription = stringResource(R.string.up_next_queue),
+                                        tint = dynamicPalette.onBackground,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
 

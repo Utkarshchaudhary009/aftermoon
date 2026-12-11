@@ -93,6 +93,7 @@ service cloud.firestore {
              data.trackCount is int &&
              data.trackCount >= 0 &&
              data.trackCount <= 500 &&
+             (!('clientUpdatedAt' in data) || data.clientUpdatedAt == null || (data.clientUpdatedAt is int && data.clientUpdatedAt >= 0)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -122,6 +123,7 @@ service cloud.firestore {
              (!('totalListenedMs' in data) || data.totalListenedMs == null || (data.totalListenedMs is int && data.totalListenedMs >= 0 && data.totalListenedMs <= 1000000000000)) &&
              (!('lastPlayedAt' in data) || data.lastPlayedAt == null || (data.lastPlayedAt is int && data.lastPlayedAt >= 0)) &&
              isOptionalBoundedString(data, 'lyrics', 16384) &&
+             (!('clientUpdatedAt' in data) || data.clientUpdatedAt == null || (data.clientUpdatedAt is int && data.clientUpdatedAt >= 0)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -176,7 +178,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(playlistId) &&
                          incoming().keys().hasAll(['userId', 'name', 'trackKeys', 'trackCount', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'name', 'description', 'trackKeys', 'trackCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'description', 'trackKeys', 'trackCount', 'clientUpdatedAt', 'createdAt', 'updatedAt']) &&
                          isValidCloudPlaylist(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -184,11 +186,7 @@ service cloud.firestore {
                          isValidCloudPlaylist(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['trackKeys', 'trackCount', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'trackKeys', 'trackCount', 'updatedAt'])
-                         );
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'trackKeys', 'trackCount', 'clientUpdatedAt', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(playlistId);
       }
@@ -205,7 +203,7 @@ service cloud.firestore {
                            'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
                            'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
                            'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt', 'lyrics',
-                           'createdAt', 'updatedAt'
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidCloudSavedTrack(incoming(), userId);
 
@@ -218,11 +216,157 @@ service cloud.firestore {
                            'userId', 'title', 'artist', 'album', 'genre', 'releaseYear',
                            'durationMs', 'coverUrl', 'itunesTrackId', 'favorite',
                            'playCount', 'skipCount', 'totalListenedMs', 'lastPlayedAt', 'lyrics',
-                           'createdAt', 'updatedAt'
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(trackId);
       }
+    }
+
+    function isValidJamCode(jamId) {
+      return jamId is string && jamId.size() == 6 && jamId.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidJamSession(data) {
+      return data.hostUid is string &&
+             isValidId(data.hostUid) &&
+             data.hostName is string &&
+             data.hostName.size() >= 1 &&
+             data.hostName.size() <= 40 &&
+             (data.status == 'active' || data.status == 'ended') &&
+             data.guestsCanControl is bool &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 32 &&
+             data.memberUids[0] is string &&
+             data.hostUid in data.memberUids &&
+             data.memberNames is map &&
+             data.memberNames.size() >= 1 &&
+             data.memberNames.size() <= 32 &&
+             data.playing is bool &&
+             data.positionMs is int &&
+             data.positionMs >= 0 &&
+             data.positionMs <= 86400000 &&
+             data.stateUpdatedAt is timestamp &&
+             data.stateUpdatedAt <= request.time &&
+             isOptionalBoundedString(data, 'currentQueueItemId', 64) &&
+             isOptionalBoundedString(data, 'currentTrackTitle', 160) &&
+             isOptionalBoundedString(data, 'currentTrackArtist', 160) &&
+             isOptionalBoundedString(data, 'currentTrackAlbum', 160) &&
+             isOptionalBoundedString(data, 'currentTrackCoverUrl', 600) &&
+             (!('currentTrackDurationMs' in data) || data.currentTrackDurationMs == null || (data.currentTrackDurationMs is int && data.currentTrackDurationMs >= 0 && data.currentTrackDurationMs <= 86400000)) &&
+             isOptionalBoundedString(data, 'currentTrackSpotifyId', 80) &&
+             isOptionalBoundedString(data, 'currentTrackAddedByUid', 128) &&
+             isOptionalBoundedString(data, 'currentTrackAddedByName', 40) &&
+             data.queueItems is map &&
+             data.queueItems.size() <= 40 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // Real-time collaborative Jam sessions keyed by 6-character code (no PII)
+    match /jams/{jamId} {
+      allow get: if isSignedIn() &&
+                    isValidJamCode(jamId) &&
+                    (existing().status == 'active' || request.auth.uid in existing().memberUids);
+
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidJamCode(jamId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'hostUid', 'hostName', 'status', 'guestsCanControl',
+                         'memberUids', 'memberNames', 'playing', 'positionMs',
+                         'stateUpdatedAt', 'queueItems', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostUid', 'hostName', 'status', 'guestsCanControl',
+                         'memberUids', 'memberNames', 'playing', 'positionMs',
+                         'stateUpdatedAt', 'currentQueueItemId',
+                         'currentTrackTitle', 'currentTrackArtist', 'currentTrackAlbum',
+                         'currentTrackCoverUrl', 'currentTrackDurationMs',
+                         'currentTrackSpotifyId', 'currentTrackAddedByUid',
+                         'currentTrackAddedByName', 'queueItems',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidJamSession(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidJamCode(jamId) &&
+                       isValidJamSession(incoming()) &&
+                       existing().status == 'active' &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().hostName == existing().hostName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly([
+                         'hostUid', 'hostName', 'status', 'guestsCanControl',
+                         'memberUids', 'memberNames', 'playing', 'positionMs',
+                         'stateUpdatedAt', 'currentQueueItemId',
+                         'currentTrackTitle', 'currentTrackArtist', 'currentTrackAlbum',
+                         'currentTrackCoverUrl', 'currentTrackDurationMs',
+                         'currentTrackSpotifyId', 'currentTrackAddedByUid',
+                         'currentTrackAddedByName', 'queueItems',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       (
+                         // Action 1: Guest joins an active Jam room
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt'])
+                         ) ||
+                         // Action 2: Non-host guest leaves an active Jam room
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           request.auth.uid != existing().hostUid &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt'])
+                         ) ||
+                         // Action 3: Any member appends a song to the shared queue (even when guest playback is locked)
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['queueItems', 'updatedAt']) &&
+                           incoming().queueItems.diff(existing().queueItems).removedKeys().size() == 0 &&
+                           incoming().queueItems.diff(existing().queueItems).changedKeys().size() == 0 &&
+                           incoming().queueItems.diff(existing().queueItems).addedKeys().size() == 1
+                         ) ||
+                         // Action 4: Playback state / queue advance / queue removal (Host, or Guest when guestsCanControl is true)
+                         (
+                           (request.auth.uid == existing().hostUid ||
+                             (request.auth.uid in existing().memberUids && existing().guestsCanControl == true)) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'currentQueueItemId', 'currentTrackTitle', 'currentTrackArtist',
+                             'currentTrackAlbum', 'currentTrackCoverUrl', 'currentTrackDurationMs',
+                             'currentTrackSpotifyId', 'currentTrackAddedByUid',
+                             'currentTrackAddedByName', 'playing', 'positionMs',
+                             'stateUpdatedAt', 'queueItems', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 5: Host governance (toggle guest controls, remove participant, or end Jam)
+                         (
+                           request.auth.uid == existing().hostUid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'guestsCanControl', 'memberUids', 'memberNames',
+                             'status', 'playing', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidJamCode(jamId) &&
+                       existing().hostUid == request.auth.uid;
     }
   }
 }

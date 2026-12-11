@@ -13,8 +13,8 @@ interface TrackDao {
     @Query(
         """
         SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
-               coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
-               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, NULL AS lyrics
+               coverArtPath, remoteCoverUrl, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
+               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, updatedAt, NULL AS lyrics
         FROM tracks ORDER BY addedAt DESC
         """
     )
@@ -23,8 +23,8 @@ interface TrackDao {
     @Query(
         """
         SELECT id, title, artist, album, genre, releaseYear, durationMs, audioUri,
-               coverArtPath, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
-               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, NULL AS lyrics
+               coverArtPath, remoteCoverUrl, sourceType, spotifyTrackId, spotifyAlbumId, spotifyArtistId,
+               isFavorite, playCount, skipCount, totalListenedMs, addedAt, lastPlayedAt, updatedAt, NULL AS lyrics
         FROM tracks ORDER BY addedAt DESC
         """
     )
@@ -51,10 +51,14 @@ interface TrackDao {
     @Update
     suspend fun updateTrack(track: TrackEntity)
 
-    @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
-    suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
+    @Query("UPDATE tracks SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :trackId")
+    suspend fun setFavorite(
+        trackId: Long,
+        isFavorite: Boolean,
+        updatedAt: Long = System.currentTimeMillis()
+    )
 
-    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt, updatedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long = System.currentTimeMillis())
 
     @Query(
@@ -100,9 +104,11 @@ interface TrackDao {
             album = :album,
             releaseYear = :releaseYear,
             coverArtPath = COALESCE(:coverArtPath, coverArtPath),
+            remoteCoverUrl = COALESCE(:remoteCoverUrl, remoteCoverUrl),
             spotifyTrackId = COALESCE(:spotifyTrackId, spotifyTrackId),
             spotifyAlbumId = COALESCE(:spotifyAlbumId, spotifyAlbumId),
-            spotifyArtistId = COALESCE(:spotifyArtistId, spotifyArtistId)
+            spotifyArtistId = COALESCE(:spotifyArtistId, spotifyArtistId),
+            updatedAt = :updatedAt
         WHERE id = :trackId
         """
     )
@@ -115,11 +121,16 @@ interface TrackDao {
         coverArtPath: String?,
         spotifyTrackId: String?,
         spotifyAlbumId: String?,
-        spotifyArtistId: String?
+        spotifyArtistId: String?,
+        remoteCoverUrl: String? = null,
+        updatedAt: Long = System.currentTimeMillis()
     )
 
-    @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId")
-    suspend fun updateLyrics(trackId: Long, lyrics: String?)
+    @Query("UPDATE tracks SET remoteCoverUrl = :remoteCoverUrl WHERE id = :trackId")
+    suspend fun updateRemoteCoverUrl(trackId: Long, remoteCoverUrl: String?)
+
+    @Query("UPDATE tracks SET lyrics = :lyrics, updatedAt = :updatedAt WHERE id = :trackId")
+    suspend fun updateLyrics(trackId: Long, lyrics: String?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE tracks SET lyrics = :lyrics WHERE id = :trackId AND (lyrics IS NULL OR TRIM(lyrics) = '')")
     suspend fun updateLyricsIfBlank(trackId: Long, lyrics: String)
@@ -145,8 +156,8 @@ interface PlaylistDao {
     @Query(
         """
         SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
-               t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
-               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+               t.coverArtPath, t.remoteCoverUrl, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
+               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, t.updatedAt, NULL AS lyrics
         FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
@@ -158,8 +169,8 @@ interface PlaylistDao {
     @Query(
         """
         SELECT t.id, t.title, t.artist, t.album, t.genre, t.releaseYear, t.durationMs, t.audioUri,
-               t.coverArtPath, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
-               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, NULL AS lyrics
+               t.coverArtPath, t.remoteCoverUrl, t.sourceType, t.spotifyTrackId, t.spotifyAlbumId, t.spotifyArtistId,
+               t.isFavorite, t.playCount, t.skipCount, t.totalListenedMs, t.addedAt, t.lastPlayedAt, t.updatedAt, NULL AS lyrics
         FROM tracks t
         INNER JOIN playlist_tracks pt ON t.id = pt.trackId
         WHERE pt.playlistId = :playlistId
@@ -205,6 +216,12 @@ interface PlaylistDao {
 
     @Query("UPDATE playlists SET updatedAt = :updatedAt WHERE id = :playlistId")
     suspend fun touchPlaylist(playlistId: Long, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE playlists SET cloudId = :cloudId WHERE id = :playlistId")
+    suspend fun setCloudId(playlistId: Long, cloudId: String)
+
+    @Query("SELECT * FROM playlists WHERE cloudId = :cloudId LIMIT 1")
+    suspend fun getPlaylistByCloudId(cloudId: String): PlaylistEntity?
 
     @Transaction
     suspend fun reorderTrack(playlistId: Long, fromIndex: Int, toIndex: Int) {
@@ -320,5 +337,23 @@ interface ListeningEventDao {
     suspend fun pruneOldEvents(keepCount: Int = 1500)
 
     @Query("DELETE FROM listening_events")
+    suspend fun clearAll()
+}
+
+@Dao
+interface SyncTombstoneDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTombstone(tombstone: SyncTombstoneEntity)
+
+    @Query("SELECT * FROM sync_tombstones WHERE entityType = :entityType")
+    suspend fun getTombstonesByType(entityType: String): List<SyncTombstoneEntity>
+
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getAllTombstones(): List<SyncTombstoneEntity>
+
+    @Query("DELETE FROM sync_tombstones WHERE entityType = :entityType AND entityKey = :entityKey")
+    suspend fun deleteTombstone(entityType: String, entityKey: String)
+
+    @Query("DELETE FROM sync_tombstones")
     suspend fun clearAll()
 }

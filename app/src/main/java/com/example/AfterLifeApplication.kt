@@ -56,6 +56,12 @@ class AppContainer(application: Application) {
     val cloudSyncRepository: com.example.data.cloud.CloudSyncRepository by lazy {
         com.example.data.cloud.CloudSyncRepository(firestore)
     }
+    val jamRepository: com.example.data.jam.JamRepository by lazy {
+        com.example.data.jam.JamRepository(firestore)
+    }
+    val nearbyJamDiscoveryManager: com.example.data.jam.NearbyJamDiscoveryManager by lazy {
+        com.example.data.jam.NearbyJamDiscoveryManager(context)
+    }
     val playbackPreferences: PlaybackPreferences = PlaybackPreferences(context)
     val metadataParser: LocalAudioMetadataParser = LocalAudioMetadataParser(context)
     val musicRepository: MusicRepository = MusicRepository(
@@ -90,11 +96,15 @@ class AppContainer(application: Application) {
             context = context,
             preferences = playbackPreferences
         )
-    val localSyncService: LocalSyncService = LocalSyncService(context)
-    val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
-    val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
     val connectivityObserver: com.example.util.ConnectivityObserver =
         com.example.util.ConnectivityObserver(context)
+    val localSyncService: LocalSyncService = LocalSyncService(
+        context = context,
+        playbackPreferences = playbackPreferences,
+        connectivityObserver = connectivityObserver
+    )
+    val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
+    val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
     val homeSnapshotCache: com.example.data.discovery.HomeSnapshotCache =
         com.example.data.discovery.HomeSnapshotCache(context)
     val localBackupManager: com.example.data.backup.LocalBackupManager =

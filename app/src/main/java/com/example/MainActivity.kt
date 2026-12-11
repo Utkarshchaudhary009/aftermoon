@@ -33,6 +33,21 @@ import kotlinx.coroutines.flow.flowOf
 class MainActivity : ComponentActivity() {
 
     private var openNowPlayingRequested by mutableStateOf(false)
+    private var pendingJamCode by mutableStateOf<String?>(null)
+
+    private fun extractJamCodeFromIntent(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        if (!uri.scheme.equals("afterlife", ignoreCase = true) ||
+            !uri.host.equals("jam", ignoreCase = true)
+        ) {
+            return null
+        }
+        val segment = uri.pathSegments.firstOrNull()
+            ?.filter { it.isLetterOrDigit() }
+            ?.uppercase()
+            ?.take(6)
+        return segment?.takeIf { it.length == 6 }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +56,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         openNowPlayingRequested = intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true
+        pendingJamCode = extractJamCodeFromIntent(intent)
 
         val appContainer = (application as AfterLifeApplication).container
 
@@ -104,9 +120,12 @@ class MainActivity : ComponentActivity() {
                     AfterLifeApp(
                         viewModel = vm,
                         isSignedIn = currentUser != null,
+                        currentUserId = currentUser?.uid,
                         userDisplayName = currentUser?.displayName ?: "Local Mode",
                         userEmail = currentUser?.email,
-                        openNowPlayingOnLaunch = openNowPlayingRequested
+                        openNowPlayingOnLaunch = openNowPlayingRequested,
+                        pendingJamCode = pendingJamCode,
+                        onConsumePendingJamCode = { pendingJamCode = null }
                     )
                 }
             }
@@ -132,6 +151,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(PlaybackService.EXTRA_OPEN_NOW_PLAYING, false)) {
             openNowPlayingRequested = true
+        }
+        extractJamCodeFromIntent(intent)?.let { code ->
+            pendingJamCode = code
         }
     }
 }

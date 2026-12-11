@@ -56,6 +56,9 @@ import com.example.playback.AudioOutputUiState
 import com.example.playback.PlaybackUiState
 import com.example.playback.toActiveTrackStatus
 import com.example.ui.components.ArtworkTier
+import com.example.ui.components.PromptVisualItem
+import com.example.ui.components.SignInMilestone
+import com.example.ui.components.SignInMilestonePrompt
 import com.example.ui.components.formatByteSize
 import com.example.ui.components.prefetchArtworkUrls
 import com.example.ui.theme.ArtworkSwatchCache
@@ -220,6 +223,29 @@ class AfterLifeViewModel(
     val downloadTasks: StateFlow<List<DownloadTaskEntity>> = musicRepository.allDownloadTasks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    // --- Real-Time Collaborative Jam Session Coordinator ---
+    private val jamCoordinator: com.example.data.jam.JamSessionCoordinator =
+        com.example.data.jam.JamSessionCoordinator(
+            scope = viewModelScope,
+            currentUserId = currentUserId,
+            currentUserDisplayName = currentUserDisplayName,
+            jamRepository = container.jamRepository,
+            nearbyDiscovery = container.nearbyJamDiscoveryManager,
+            playbackController = playbackController,
+            apiRepository = apiRepository,
+            getLocalLibrary = { allTracks.value },
+            isCurrentlyOnline = { connectivityObserver.isCurrentlyOnline() },
+            onShowMessage = { msg -> showSnackbar(msg) }
+        )
+
+    val jamState: StateFlow<com.example.data.jam.JamUiState> = jamCoordinator.uiState
+
+    private val _jamOnlineSearchState =
+        MutableStateFlow<UiLoadState<List<OnlineTrack>>>(UiLoadState.Idle)
+    val jamOnlineSearchState: StateFlow<UiLoadState<List<OnlineTrack>>> =
+        _jamOnlineSearchState.asStateFlow()
+    private var jamOnlineSearchJob: Job? = null
+
     // --- Real-Time Firestore Cloud Sync Streams (Strictly Gated: Never queried when signed out) ---
 
     val cloudProfileState: StateFlow<UiLoadState<CloudUserProfile?>> =
@@ -281,6 +307,8 @@ class AfterLifeViewModel(
     val isCloudSyncing: StateFlow<Boolean> = localSyncService.syncStatus
         .map { it.isSyncing }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
+    val isUnmeteredWifi: StateFlow<Boolean> = connectivityObserver.isUnmeteredWifi
 
     private val _libraryFilter = MutableStateFlow(LibraryFilter.ALL)
     val libraryFilter: StateFlow<LibraryFilter> = _libraryFilter.asStateFlow()
@@ -466,6 +494,23 @@ class AfterLifeViewModel(
 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    private val _activeSignInPrompt = MutableStateFlow<SignInMilestonePrompt?>(null)
+    val activeSignInPrompt: StateFlow<SignInMilestonePrompt?> = _activeSignInPrompt.asStateFlow()
+    private var signInPromptJob: Job? = null
+
+    val showLibraryProtectionCard: StateFlow<Boolean> = combine(
+        appSettings,
+        allTracks,
+        playlistSummaries,
+        connectivityObserver.isOnline
+    ) { settings, tracks, pls, online ->
+        if (!currentUserId.isNullOrBlank() || !online) return@combine false
+        val hasInvestedContent = tracks.size >= 2 || pls.isNotEmpty()
+        if (!hasInvestedContent) return@combine false
+        val elapsedSinceDismiss = System.currentTimeMillis() - settings.libraryProtectionCardDismissedAtMs
+        elapsedSinceDismiss >= LIBRARY_PROTECTION_CARD_SNOOZE_MS
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     private val _selectedPlaylistId = MutableStateFlow<Long?>(null)
     val selectedPlaylistId: StateFlow<Long?> = _selectedPlaylistId.asStateFlow()
@@ -714,7 +759,7 @@ class AfterLifeViewModel(
                         album = relinked.album,
                         releaseYear = relinked.releaseYear,
                         durationMs = relinked.durationMs,
-                        coverUrl = null,
+                        coverUrl = relinked.remoteCoverUrl,
                         itunesTrackId = relinked.spotifyTrackId,
                         favorite = relinked.isFavorite,
                         genre = relinked.genre,
@@ -722,10 +767,88 @@ class AfterLifeViewModel(
                         skipCount = relinked.skipCount,
                         totalListenedMs = relinked.totalListenedMs,
                         lastPlayedAt = relinked.lastPlayedAt,
-                        lyrics = relinked.lyrics
+                        lyrics = relinked.lyrics,
+                        clientUpdatedAt = relinked.updatedAt,
+                        preserveExistingFavorite = true
                     )
                     localSyncService.scheduleSyncAfterLocalChange()
                 }
+            }
+        }
+        // Calm background Auto-Restore on Wi-Fi: downloads missing cloud-only songs silently without
+        // ever cluttering the Library tab with unplayable ghost rows.
+        viewModelScope.launch {
+            combine(
+                appSettings.map { it.autoRestoreCloudOnWifi }.distinctUntilChanged(),
+                connectivityObserver.isUnmeteredWifi,
+                cloudTracksState
+            ) { autoRestore, onWifi, cloudState ->
+                Triple(autoRestore, onWifi, cloudState)
+            }.collect { (autoRestore, onWifi, cloudState) ->
+                if (!autoRestore || !onWifi || currentUserId.isNullOrBlank()) return@collect
+                val cloudTracks = (cloudState as? UiLoadState.Success)?.data ?: return@collect
+                if (cloudTracks.isEmpty()) return@collect
+                val localTracks = allTracks.value
+                val localKeys = localTracks
+                    .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
+                    .toSet()
+                val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+                val missing = cloudTracks.filter { cloud ->
+                    val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
+                    key !in localKeys &&
+                        (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localCatalogIds)
+                }
+                missing.forEach { cloud ->
+                    downloadManager.enqueueRestoreByQuery(
+                        title = cloud.title,
+                        artist = cloud.artist,
+                        album = cloud.album.orEmpty(),
+                        releaseYear = cloud.releaseYear.orEmpty(),
+                        trackId = cloud.itunesTrackId ?: cloud.id,
+                        coverUrl = cloud.coverUrl
+                    )
+                }
+            }
+        }
+        // Behavioral growth milestone: once a signed-out user saves/downloads 3+ songs (or 3+ favorites),
+        // gently invite 1-tap Google backup with their actual song covers (fires at most once ever).
+        viewModelScope.launch {
+            combine(
+                allTracks,
+                appSettings,
+                _isImporting,
+                connectivityObserver.isOnline
+            ) { tracks, settings, importing, online ->
+                Triple(tracks, settings, !importing && online)
+            }.collect { (tracks, settings, eligibleEnv) ->
+                if (!currentUserId.isNullOrBlank() || !eligibleEnv) return@collect
+                if (!settings.hasCompletedArtistOnboarding) return@collect
+                val favCount = tracks.count { it.isFavorite }
+                if (tracks.size < 3 && favCount < 3) return@collect
+                if (SignInMilestone.THREE_SONGS_SAVED.name in settings.seenSignInMilestones) return@collect
+
+                val visuals = tracks
+                    .sortedByDescending { it.isFavorite }
+                    .take(3)
+                    .map {
+                        PromptVisualItem(
+                            localPath = it.coverArtPath,
+                            remoteUrl = it.remoteCoverUrl,
+                            seed = it.title
+                        )
+                    }
+                val countLabel = if (tracks.size >= 3) {
+                    "${tracks.size} songs"
+                } else {
+                    "$favCount favorite songs"
+                }
+                evaluateMilestonePrompt(
+                    milestone = SignInMilestone.THREE_SONGS_SAVED,
+                    headline = "Keep your $countLabel safe",
+                    body = "Right now your library lives on this phone only. Back it up free with Google so it restores anytime you switch phones.",
+                    visuals = visuals,
+                    delayMs = 1200L
+                )
             }
         }
         viewModelScope.launch {
@@ -1688,9 +1811,106 @@ class AfterLifeViewModel(
             playbackPreferences.saveCustomTheme(preset, applyImmediately = true)
             if (!currentUserId.isNullOrBlank()) {
                 localSyncService.scheduleSyncAfterLocalChange()
+            } else {
+                evaluateMilestonePrompt(
+                    milestone = SignInMilestone.CUSTOM_THEME_SAVED,
+                    headline = "Save your \"${preset.name}\" theme",
+                    body = "Keep your custom colors and look backed up with Google so every new phone feels like yours instantly.",
+                    visuals = emptyList(),
+                    accentArgb = preset.accentArgb,
+                    delayMs = 900L
+                )
             }
             showSnackbar("Applied theme \"${preset.name}\"")
         }
+    }
+
+    fun evaluateMilestonePrompt(
+        milestone: SignInMilestone,
+        headline: String,
+        body: String,
+        visuals: List<PromptVisualItem>,
+        accentArgb: Long? = null,
+        delayMs: Long = 850L
+    ) {
+        if (!currentUserId.isNullOrBlank()) return
+        if (!connectivityObserver.isCurrentlyOnline()) return
+        if (_activeSignInPrompt.value != null) return
+        val settings = appSettings.value
+        if (milestone.name in settings.seenSignInMilestones) return
+        val now = System.currentTimeMillis()
+        if (settings.lastSignInSheetPromptAtMs > 0L &&
+            (now - settings.lastSignInSheetPromptAtMs) < SIGN_IN_SHEET_COOLDOWN_MS
+        ) {
+            return
+        }
+        signInPromptJob?.cancel()
+        signInPromptJob = viewModelScope.launch {
+            delay(delayMs)
+            if (!currentUserId.isNullOrBlank()) return@launch
+            if (!connectivityObserver.isCurrentlyOnline()) return@launch
+            if (_activeSignInPrompt.value != null) return@launch
+            val fresh = appSettings.value
+            if (milestone.name in fresh.seenSignInMilestones) return@launch
+            val checkNow = System.currentTimeMillis()
+            if (fresh.lastSignInSheetPromptAtMs > 0L &&
+                (checkNow - fresh.lastSignInSheetPromptAtMs) < SIGN_IN_SHEET_COOLDOWN_MS
+            ) {
+                return@launch
+            }
+            _activeSignInPrompt.value = SignInMilestonePrompt(
+                milestone = milestone,
+                badgeText = "On this phone only",
+                headline = headline,
+                body = body,
+                visuals = visuals,
+                accentArgb = accentArgb
+            )
+        }
+    }
+
+    fun dismissSignInPrompt() {
+        val active = _activeSignInPrompt.value ?: return
+        _activeSignInPrompt.value = null
+        viewModelScope.launch {
+            playbackPreferences.markSignInMilestoneSeen(
+                milestoneKey = active.milestone.name,
+                recordSheetTimestamp = true
+            )
+        }
+    }
+
+    fun onMilestoneSignInSuccess() {
+        val active = _activeSignInPrompt.value
+        _activeSignInPrompt.value = null
+        viewModelScope.launch {
+            if (active != null) {
+                playbackPreferences.markSignInMilestoneSeen(
+                    milestoneKey = active.milestone.name,
+                    recordSheetTimestamp = true
+                )
+            }
+        }
+        showSnackbar("Backed up! Syncing your library now.")
+    }
+
+    fun onOnboardingSignInDismissed() {
+        viewModelScope.launch {
+            playbackPreferences.markSignInMilestoneSeen(
+                milestoneKey = SignInMilestone.ONBOARDING_TASTE.name,
+                recordSheetTimestamp = false
+            )
+        }
+    }
+
+    fun dismissLibraryProtectionCard() {
+        viewModelScope.launch {
+            playbackPreferences.dismissLibraryProtectionCard()
+        }
+    }
+
+    fun onInlineSignInSuccess() {
+        showSnackbar("Signed in! Protecting and syncing your music.")
     }
 
     fun deleteCustomTheme(themeId: String) {
@@ -2028,7 +2248,38 @@ class AfterLifeViewModel(
             return
         }
         localSyncService.triggerManualSync()
-        showSnackbar("Background sync started to Firebase Cloud")
+    }
+
+    fun setAutoRestoreCloudOnWifi(enabled: Boolean) {
+        viewModelScope.launch {
+            playbackPreferences.setAutoRestoreCloudOnWifi(enabled)
+        }
+    }
+
+    fun removeTrackFromCloud(cloudTrack: CloudSavedTrack) {
+        val uid = currentUserId ?: return
+        viewModelScope.launch {
+            val docId = cloudTrack.id.ifBlank {
+                CloudSyncRepository.buildTrackDocId(
+                    title = cloudTrack.title,
+                    artist = cloudTrack.artist,
+                    itunesTrackId = cloudTrack.itunesTrackId
+                )
+            }
+            musicRepository.recordSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
+            val result = if (connectivityObserver.isCurrentlyOnline()) {
+                cloudSyncRepository.deleteCloudSavedTrack(uid, docId)
+            } else {
+                Result.failure(IllegalStateException("Offline"))
+            }
+            if (result.isSuccess) {
+                musicRepository.clearSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
+                showSnackbar("Removed \"${cloudTrack.title}\" from cloud backup")
+            } else {
+                localSyncService.scheduleSyncAfterLocalChange()
+                showSnackbar("Will remove \"${cloudTrack.title}\" from cloud when back online")
+            }
+        }
     }
 
     fun restoreCloudTrack(cloudTrack: CloudSavedTrack) {
@@ -2044,7 +2295,7 @@ class AfterLifeViewModel(
             trackId = cloudTrack.itunesTrackId ?: cloudTrack.id,
             coverUrl = cloudTrack.coverUrl
         )
-        showSnackbar("Restoring \"${cloudTrack.title}\" to your phone")
+        showSnackbar("Downloading \"${cloudTrack.title}\" to your Library")
     }
 
     fun restoreAllMissingCloudTracks(cloudTracks: List<CloudSavedTrack>) {
@@ -2077,7 +2328,7 @@ class AfterLifeViewModel(
                 coverUrl = cloud.coverUrl
             )
         }
-        showSnackbar("Restoring ${missing.size} song(s) from Firebase Cloud")
+        showSnackbar("Downloading ${missing.size} song${if (missing.size == 1) "" else "s"} to your Library")
     }
 
     // --- Offline Local Backup & Restore (SAF Zero-Permission) ---
@@ -2393,25 +2644,59 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             musicRepository.toggleFavorite(track)
             val newFavorite = !track.isFavorite
-            playbackController.onTrackUpdated(track.copy(isFavorite = newFavorite))
+            val now = System.currentTimeMillis()
+            playbackController.onTrackUpdated(track.copy(isFavorite = newFavorite, updatedAt = now))
             val uid = currentUserId ?: return@launch
-            cloudSyncRepository.upsertCloudSavedTrack(
-                userId = uid,
+            val docId = CloudSyncRepository.buildTrackDocId(
                 title = track.title,
                 artist = track.artist,
-                album = track.album,
-                releaseYear = track.releaseYear,
-                durationMs = track.durationMs,
-                coverUrl = null,
-                itunesTrackId = track.spotifyTrackId,
-                favorite = newFavorite
+                itunesTrackId = track.spotifyTrackId
             )
+            musicRepository.clearSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
+            val pushRes = if (connectivityObserver.isCurrentlyOnline()) {
+                cloudSyncRepository.upsertCloudSavedTrack(
+                    userId = uid,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    releaseYear = track.releaseYear,
+                    durationMs = track.durationMs,
+                    coverUrl = track.remoteCoverUrl,
+                    itunesTrackId = track.spotifyTrackId,
+                    favorite = newFavorite,
+                    clientUpdatedAt = now
+                )
+            } else {
+                Result.failure(IllegalStateException("Offline"))
+            }
+            if (pushRes.isFailure) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
         }
     }
 
     fun deleteTrack(track: TrackEntity) {
         viewModelScope.launch {
             musicRepository.deleteTrack(track)
+            val uid = currentUserId
+            if (!uid.isNullOrBlank()) {
+                val docId = CloudSyncRepository.buildTrackDocId(
+                    title = track.title,
+                    artist = track.artist,
+                    itunesTrackId = track.spotifyTrackId
+                )
+                musicRepository.recordSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
+                val deletedOnline = if (connectivityObserver.isCurrentlyOnline()) {
+                    cloudSyncRepository.deleteCloudSavedTrack(uid, docId).isSuccess
+                } else {
+                    false
+                }
+                if (deletedOnline) {
+                    musicRepository.clearSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
+                } else {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
+            }
             showSnackbar("Removed \"${track.title}\"")
         }
     }
@@ -2434,6 +2719,9 @@ class AfterLifeViewModel(
             )
             if (updated != null) {
                 playbackController.onTrackUpdated(updated)
+                if (!currentUserId.isNullOrBlank()) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
                 showSnackbar("Updated \"${updated.title}\"")
             }
         }
@@ -2744,18 +3032,40 @@ class AfterLifeViewModel(
     fun createPlaylist(name: String, description: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            musicRepository.createPlaylist(name, description)
+            val playlistId = musicRepository.createPlaylist(name, description)
+            val created = musicRepository.observePlaylist(playlistId).first()
+            val stableDocId = created?.cloudId?.takeIf { it.isNotBlank() }
+                ?: CloudSyncRepository.buildPlaylistDocId(name)
             currentUserId?.let { uid ->
-                cloudSyncRepository.upsertCloudPlaylist(
-                    userId = uid,
-                    playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
-                    name = name,
-                    description = description,
-                    trackKeys = emptyList()
-                )
-                localSyncService.scheduleSyncAfterLocalChange()
+                val res = if (connectivityObserver.isCurrentlyOnline()) {
+                    cloudSyncRepository.upsertCloudPlaylist(
+                        userId = uid,
+                        playlistDocId = stableDocId,
+                        name = name,
+                        description = description,
+                        trackKeys = emptyList(),
+                        clientUpdatedAt = created?.updatedAt ?: System.currentTimeMillis()
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Offline"))
+                }
+                if (res.isFailure) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
             }
             showSnackbar("Created playlist \"${name.trim()}\"")
+            if (currentUserId.isNullOrBlank()) {
+                val visuals = allTracks.value.take(3).map {
+                    PromptVisualItem(it.coverArtPath, it.remoteCoverUrl, it.title)
+                }
+                evaluateMilestonePrompt(
+                    milestone = SignInMilestone.FIRST_PLAYLIST,
+                    headline = "Don't lose \"${name.trim()}\"",
+                    body = "Your new playlist only lives on this phone right now. Back it up free with Google so it stays safe forever.",
+                    visuals = visuals,
+                    delayMs = 950L
+                )
+            }
         }
     }
 
@@ -2764,30 +3074,49 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             val playlistId = musicRepository.createPlaylist(name, "")
             musicRepository.addTrackToPlaylist(playlistId, track.id)
+            val created = musicRepository.observePlaylist(playlistId).first()
+            val stableDocId = created?.cloudId?.takeIf { it.isNotBlank() }
+                ?: CloudSyncRepository.buildPlaylistDocId(name)
             currentUserId?.let { uid ->
-                cloudSyncRepository.upsertCloudPlaylist(
-                    userId = uid,
-                    playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
-                    name = name,
-                    description = null,
-                    trackKeys = listOf("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}")
-                )
-                localSyncService.scheduleSyncAfterLocalChange()
+                val res = if (connectivityObserver.isCurrentlyOnline()) {
+                    cloudSyncRepository.upsertCloudPlaylist(
+                        userId = uid,
+                        playlistDocId = stableDocId,
+                        name = name,
+                        description = null,
+                        trackKeys = listOf("${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}"),
+                        clientUpdatedAt = System.currentTimeMillis()
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Offline"))
+                }
+                if (res.isFailure) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
             }
             showSnackbar("Added \"${track.title}\" to \"${name.trim()}\"")
+            if (currentUserId.isNullOrBlank()) {
+                val visuals = listOf(
+                    PromptVisualItem(track.coverArtPath, track.remoteCoverUrl, track.title)
+                ) + allTracks.value
+                    .filter { it.id != track.id }
+                    .take(2)
+                    .map { PromptVisualItem(it.coverArtPath, it.remoteCoverUrl, it.title) }
+                evaluateMilestonePrompt(
+                    milestone = SignInMilestone.FIRST_PLAYLIST,
+                    headline = "Don't lose \"${name.trim()}\"",
+                    body = "Your new playlist only lives on this phone right now. Back it up free with Google so it stays safe forever.",
+                    visuals = visuals,
+                    delayMs = 950L
+                )
+            }
         }
     }
 
     fun renamePlaylist(playlistId: Long, name: String, description: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            val previousName = musicRepository.observePlaylist(playlistId).first()?.name
             musicRepository.renamePlaylist(playlistId, name, description)
-            currentUserId?.let { uid ->
-                if (!previousName.isNullOrBlank() && !previousName.equals(name.trim(), ignoreCase = true)) {
-                    cloudSyncRepository.deleteCloudPlaylist(uid, CloudSyncRepository.buildPlaylistDocId(previousName))
-                }
-            }
             syncSinglePlaylistToCloudIfSignedIn(playlistId, name, description)
             showSnackbar("Updated playlist \"${name.trim()}\"")
         }
@@ -2800,8 +3129,26 @@ class AfterLifeViewModel(
             }
             musicRepository.deletePlaylist(playlist.id)
             currentUserId?.let { uid ->
-                cloudSyncRepository.deleteCloudPlaylist(uid, CloudSyncRepository.buildPlaylistDocId(playlist.name))
-                cloudSyncRepository.deleteCloudPlaylist(uid, "pl_${playlist.id}")
+                val candidateDocIds = buildSet {
+                    playlist.cloudId.trim().takeIf { it.isNotBlank() }?.let(::add)
+                    add(CloudSyncRepository.buildPlaylistDocId(playlist.name))
+                    add("pl_${playlist.id}")
+                }
+                candidateDocIds.forEach { docId ->
+                    musicRepository.recordSyncTombstone(com.example.data.local.SyncEntityType.PLAYLIST, docId)
+                }
+                val deletedOnline = if (connectivityObserver.isCurrentlyOnline()) {
+                    cloudSyncRepository.batchDeleteDocs(uid, "playlists", candidateDocIds.toList()).isSuccess
+                } else {
+                    false
+                }
+                if (deletedOnline) {
+                    candidateDocIds.forEach { docId ->
+                        musicRepository.clearSyncTombstone(com.example.data.local.SyncEntityType.PLAYLIST, docId)
+                    }
+                } else {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
             }
             showSnackbar("Deleted playlist \"${playlist.name}\"")
         }
@@ -2842,20 +3189,30 @@ class AfterLifeViewModel(
         description: String?
     ) {
         val uid = currentUserId ?: return
+        val playlist = musicRepository.observePlaylist(playlistId).first()
+        val stableDocId = playlist?.cloudId?.takeIf { it.isNotBlank() }
+            ?: CloudSyncRepository.buildPlaylistDocId(name)
         val tracksInPlaylist = runCatching {
             musicRepository.observePlaylistTracks(playlistId).first()
         }.getOrDefault(emptyList())
         val keys = tracksInPlaylist.map {
             "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
         }
-        cloudSyncRepository.upsertCloudPlaylist(
-            userId = uid,
-            playlistDocId = CloudSyncRepository.buildPlaylistDocId(name),
-            name = name,
-            description = description,
-            trackKeys = keys
-        )
-        localSyncService.scheduleSyncAfterLocalChange()
+        val res = if (connectivityObserver.isCurrentlyOnline()) {
+            cloudSyncRepository.upsertCloudPlaylist(
+                userId = uid,
+                playlistDocId = stableDocId,
+                name = name,
+                description = description ?: playlist?.description,
+                trackKeys = keys,
+                clientUpdatedAt = playlist?.updatedAt ?: System.currentTimeMillis()
+            )
+        } else {
+            Result.failure(IllegalStateException("Offline"))
+        }
+        if (res.isFailure) {
+            localSyncService.scheduleSyncAfterLocalChange()
+        }
     }
 
     // --- Unified Search (Local SQLite + Afterlife OpenAPI) ---
@@ -3325,10 +3682,14 @@ class AfterLifeViewModel(
                 coverArtPath = coverPath,
                 spotifyTrackId = onlineTrack.id,
                 spotifyAlbumId = null,
-                spotifyArtistId = null
+                spotifyArtistId = null,
+                remoteCoverUrl = onlineTrack.coverUrl
             )
             if (updated != null) {
                 playbackController.onTrackUpdated(updated)
+                if (!currentUserId.isNullOrBlank()) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
             }
             closeCoverMatcher()
             showSnackbar("Updated cover & tags for \"${onlineTrack.title}\"")
@@ -3348,6 +3709,12 @@ class AfterLifeViewModel(
         downloadManager.enqueueOnlineTrack(track, preloadedLyrics = preloadedLyrics)
         currentUserId?.let { uid ->
             viewModelScope.launch {
+                val docId = CloudSyncRepository.buildTrackDocId(
+                    title = track.title,
+                    artist = track.artists,
+                    itunesTrackId = track.id
+                )
+                musicRepository.clearSyncTombstone(com.example.data.local.SyncEntityType.TRACK, docId)
                 cloudSyncRepository.upsertCloudSavedTrack(
                     userId = uid,
                     title = track.title,
@@ -3357,7 +3724,8 @@ class AfterLifeViewModel(
                     durationMs = track.durationMs,
                     coverUrl = track.coverUrl,
                     itunesTrackId = track.id,
-                    favorite = false
+                    favorite = false,
+                    preserveExistingFavorite = true
                 )
             }
         }
@@ -3530,6 +3898,83 @@ class AfterLifeViewModel(
         }
     }
 
+    // --- Collaborative Jam Actions & Jam-Aware Playback Controls ---
+
+    fun startJamSession() = jamCoordinator.startJam()
+
+    fun joinJamSession(code: String) = jamCoordinator.joinJam(code)
+
+    fun leaveOrEndJamSession() = jamCoordinator.leaveOrEndJam()
+
+    fun toggleJamGuestControls(enabled: Boolean) = jamCoordinator.toggleGuestControls(enabled)
+
+    fun removeJamParticipant(uid: String) = jamCoordinator.removeParticipant(uid)
+
+    fun addOnlineTrackToJam(track: OnlineTrack) = jamCoordinator.addOnlineTrackToJam(track)
+
+    fun addLocalTrackToJam(track: TrackEntity) = jamCoordinator.addLocalTrackToJam(track)
+
+    fun playJamQueueItemNow(item: com.example.data.jam.JamTrackItem) =
+        jamCoordinator.playQueueItemNow(item)
+
+    fun removeJamQueueItem(itemId: String) = jamCoordinator.removeQueueItem(itemId)
+
+    fun startJamNearbyScan() = jamCoordinator.startNearbyScanning()
+
+    fun stopJamNearbyScan() = jamCoordinator.stopNearbyScanning()
+
+    fun clearJamError() = jamCoordinator.clearError()
+
+    fun searchOnlineTracksForJam(query: String) {
+        val cleaned = query.trim()
+        jamOnlineSearchJob?.cancel()
+        if (cleaned.length < 2) {
+            _jamOnlineSearchState.value = UiLoadState.Idle
+            return
+        }
+        jamOnlineSearchJob = viewModelScope.launch {
+            delay(280L)
+            _jamOnlineSearchState.value = UiLoadState.Loading
+            apiRepository.searchSongs(query = cleaned, limit = 20).fold(
+                onSuccess = { songs -> _jamOnlineSearchState.value = UiLoadState.Success(songs) },
+                onFailure = { err ->
+                    _jamOnlineSearchState.value = UiLoadState.Error(
+                        err.localizedMessage ?: "Search failed. Please try again."
+                    )
+                }
+            )
+        }
+    }
+
+    fun togglePlayPauseOrJam() {
+        if (!jamCoordinator.handleTogglePlayPause()) {
+            playbackController.togglePlayPause()
+        }
+    }
+
+    fun skipNextOrJam() {
+        if (!jamCoordinator.handleSkipNext()) {
+            playbackController.skipToNext()
+        }
+    }
+
+    fun skipPreviousOrJam() {
+        if (!jamCoordinator.handleSkipPrevious()) {
+            playbackController.skipToPrevious()
+        }
+    }
+
+    fun seekToOrJam(positionMs: Long) {
+        if (!jamCoordinator.handleSeekTo(positionMs)) {
+            playbackController.seekTo(positionMs)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        jamCoordinator.release()
+    }
+
     companion object {
         private const val TAG = "AfterLifeVM"
         private const val YTM_PLAYLIST_URL_PREFIX = "ytm_playlist:"
@@ -3539,6 +3984,8 @@ class AfterLifeViewModel(
         private const val MAX_QUICK_PICKS_TRACKS = 36
         private const val MAX_RAIL_ITEMS = 24
         private const val MAX_PLAYLIST_RAIL_ITEMS = 20
+        private const val SIGN_IN_SHEET_COOLDOWN_MS = 48L * 60L * 60L * 1000L
+        private const val LIBRARY_PROTECTION_CARD_SNOOZE_MS = 7L * 24L * 60L * 60L * 1000L
         // Hardcoded recommendations backend URL fallback when BuildConfig.RECOMMENDATIONS_API_URL is unset
         private const val HARDCODED_RECOMMENDATIONS_API_URL = ""
 

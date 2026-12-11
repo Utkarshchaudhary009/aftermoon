@@ -447,7 +447,8 @@ class PlaybackController(
         tracks: List<TrackEntity>,
         startIndex: Int = 0,
         shuffle: Boolean? = null,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
     ) {
         if (tracks.isEmpty()) return
         scope.launch {
@@ -470,7 +471,11 @@ class PlaybackController(
             resetAudioTransitionState(controller)
             controller.setMediaItems(mediaItems, safeIndex, safePos)
             controller.prepare()
-            controller.play()
+            if (autoPlay) {
+                controller.play()
+            } else {
+                controller.pause()
+            }
 
             val targetTrack = tracks[safeIndex]
             _uiState.update {
@@ -480,6 +485,7 @@ class PlaybackController(
                     currentTrack = targetTrack,
                     durationMs = targetTrack.durationMs,
                     positionMs = safePos,
+                    isPlaying = autoPlay,
                     isSmartShuffleActive = false,
                     activeSmartShufflePlaylistId = null,
                     isPendingColdResume = false,
@@ -488,6 +494,21 @@ class PlaybackController(
                 )
             }
             persistCurrentPosition(force = true)
+        }
+    }
+
+    fun setPlaying(playing: Boolean) {
+        scope.launch {
+            val controller = connectToService() ?: return@launch
+            if (controller.mediaItemCount == 0) return@launch
+            if (playing) {
+                if (controller.playbackState == Player.STATE_ENDED) {
+                    controller.seekTo(0, 0L)
+                }
+                if (!controller.isPlaying) controller.play()
+            } else {
+                if (controller.isPlaying) controller.pause()
+            }
         }
     }
 

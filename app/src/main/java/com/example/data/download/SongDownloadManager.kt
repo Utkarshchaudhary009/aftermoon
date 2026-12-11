@@ -198,20 +198,38 @@ class SongDownloadManager(
         trackId: String? = null,
         coverUrl: String? = null
     ) {
+        val dedupKey = "restore|${normalizeMatchKey(title)}|${normalizeMatchKey(artist)}"
+        if (!inflightTrackKeys.add(dedupKey)) return
         scope.launch {
-            val taskId = musicRepository.downloadTaskDao.insertTask(
-                DownloadTaskEntity(
-                    sourceUrl = "",
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    releaseYear = releaseYear,
-                    spotifyTrackId = trackId,
-                    spotifyCoverUrl = coverUrl,
-                    status = DownloadStatus.QUEUED
+            var launched = false
+            try {
+                val activeTasks = musicRepository.downloadTaskDao.getAllTasksOnce()
+                val alreadyActive = activeTasks.any { existing ->
+                    existing.status != DownloadStatus.FAILED &&
+                        existing.status != DownloadStatus.COMPLETED &&
+                        normalizeMatchKey(existing.title) == normalizeMatchKey(title) &&
+                        normalizeMatchKey(existing.artist) == normalizeMatchKey(artist)
+                }
+                if (alreadyActive) return@launch
+                val taskId = musicRepository.downloadTaskDao.insertTask(
+                    DownloadTaskEntity(
+                        sourceUrl = "",
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        releaseYear = releaseYear,
+                        spotifyTrackId = trackId,
+                        spotifyCoverUrl = coverUrl,
+                        status = DownloadStatus.QUEUED
+                    )
                 )
-            )
-            launchDownloadJob(taskId = taskId, knownTrack = null)
+                launchDownloadJob(taskId = taskId, knownTrack = null, dedupKey = dedupKey)
+                launched = true
+            } finally {
+                if (!launched) {
+                    inflightTrackKeys.remove(dedupKey)
+                }
+            }
         }
     }
 
@@ -450,7 +468,8 @@ class SongDownloadManager(
             spotifyTrackId = resolvedTrack.id,
             spotifyAlbumId = null,
             spotifyArtistId = null,
-            lyrics = finalLyrics
+            lyrics = finalLyrics,
+            remoteCoverUrl = finalCoverUrl
         )
 
         val pendingFav = pendingFavoriteKeys.remove(buildDedupKey(resolvedTrack))

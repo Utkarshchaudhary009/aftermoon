@@ -113,11 +113,55 @@
     <string name="settings_cloud_restore_missing">Restore %1$d Cloud Song(s)</string>
     <string name="cd_dismiss_backup_restore">Dismiss restore prompt</string>
 
-    <!-- Google Sign-In Troubleshooting -->
-    <string name="settings_signin_troubleshoot">Having trouble signing in?</string>
-    <string name="settings_signin_troubleshoot_title">Release APK Signing Stamp</string>
-    <string name="settings_signin_troubleshoot_body">Google Sign-In checks this APK\'s SHA-1 &amp; SHA-256 stamp against Firebase project gen-lang-client-0029498447. Copy both below, paste them in Firebase Console -&gt; Project Settings -&gt; Your apps -&gt; Add fingerprint, and tap Sign in again.</string>
-    <string name="settings_signin_open_firebase">Open Firebase Console</string>
-    <string name="settings_signin_copy">Copy</string>
-    <string name="settings_signin_copied">Copied</string>
+    <!-- Cloud & Sync Hub -->
+    <string name="sync_hub_title">Cloud &amp; Sync</string>
+    <string name="sync_hub_auto_restore_wifi">Auto-Restore on Wi-Fi</string>
+    <string name="sync_hub_auto_restore_wifi_desc">Quietly download cloud-only songs to your Library when connected to Wi-Fi</string>
+    <string name="sync_hub_whats_synced">What\'s Synced</string>
+    <string name="sync_hub_cloud_library_section">Cloud Song Restore</string>
+    <string name="sync_hub_pure_library_note">Your Library tab stays strictly offline-ready. Restored songs appear in Library and relink into your playlists the moment they finish downloading.</string>
+    <string name="cd_open_cloud_sync_hub">Open Cloud &amp; Sync</string>
+    <string name="sync_hub_syncing_short">Syncing…</string>
+    <string name="sync_hub_paused_offline">Paused • Offline</string>
+    <string name="sync_hub_attention_needed">Sync attention needed</string>
+    <string name="sync_hub_missing_ready_summary">%1$d cloud song(s) ready to restore</string>
+    <string name="sync_hub_up_to_date_relative">Up to date • %1$s</string>
+    <string name="sync_hub_synced_ready">Cloud Sync active</string>
+    <string name="settings_sign_out">Sign Out</string>
+    <string name="settings_sign_out_confirm_title">Sign out of After Life?</string>
+    <string name="settings_sign_out_confirm_body">Your downloaded music stays safely on this device. You can sign back in anytime to sync again.</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Behavioral Sign-In Conversion -->
+    <string name="signin_continue_google">Continue with Google</string>
+    <string name="signin_maybe_later">Maybe later</string>
+    <string name="signin_not_now">Not now</string>
+    <string name="signin_returning_cta">Sign in</string>
+    <string name="signin_badge_phone_only">On this phone only</string>
+    <string name="signin_chip_one_tap">1-tap Google</string>
+    <string name="signin_chip_free">Free forever</string>
+    <string name="signin_chip_restore">Instant restore</string>
+    <string name="signin_onboarding_title">Keep your taste &amp; music forever</string>
+    <string name="signin_onboarding_subtitle">Your %1$d favorite artists are ready. Save them with Google so your playlists, downloads, and vibe follow you to any phone.</string>
+    <string name="signin_library_card_subtitle">Free 1-tap backup so your music follows you to any phone.</string>
+    <string name="signin_backup_cta">Back Up</string>
+    <string name="cd_dismiss_protection_card">Dismiss backup reminder</string>
+
+    <!-- After Life Jam -->
+    <string name="jam_title">Jam</string>
+    <string name="jam_start_cta">Start a Jam</string>
+    <string name="jam_join_cta">Join Jam</string>
+    <string name="jam_leave_cta">Leave</string>
+    <string name="jam_end_cta">End Jam</string>
+    <string name="jam_add_songs">Add Songs</string>
+    <string name="jam_share_link">Share Link</string>
+    <string name="jam_show_qr">QR Code</string>
+    <string name="jam_copy_code">Copy Code</string>
+    <string name="jam_nearby_title">Nearby on Wi-Fi</string>
+    <string name="jam_nearby_scanning">Listening for nearby Jams on Wi-Fi…</string>
+    <string name="jam_guest_controls_title">Let guests control playback</string>
+    <string name="jam_guest_controls_subtitle">Off keeps play, pause &amp; skip with you while friends can still add songs</string>
+    <string name="cd_open_jam">Open Jam session</string>
+    <string name="cd_remove_queue_item">Remove from Jam queue</string>
+    <string name="cd_remove_participant">Remove participant</string>
 </resources>

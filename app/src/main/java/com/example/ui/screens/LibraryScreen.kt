@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
@@ -93,6 +94,7 @@ import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.ConnectivityStatusBanner
+import com.example.ui.components.LibraryProtectionCard
 import com.example.ui.components.ShimmerSurface
 import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
@@ -172,6 +174,12 @@ fun LibraryScreen(
     onDeletePlaylist: (PlaylistEntity) -> Unit,
     onOpenArtist: (String) -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
+    showLibraryProtectionCard: Boolean = false,
+    onDismissLibraryProtectionCard: () -> Unit = {},
+    onLibrarySignInSuccess: () -> Unit = {},
+    isJamActive: Boolean = false,
+    jamListenerCount: Int = 0,
+    onOpenJam: () -> Unit = {},
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     val context = LocalContext.current
@@ -253,6 +261,26 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    if (isJamActive) {
+                        com.example.ui.components.JamLiveBadgePill(
+                            listenerCount = jamListenerCount.coerceAtLeast(1),
+                            onClick = onOpenJam
+                        )
+                        Spacer(Modifier.width(2.dp))
+                    } else {
+                        IconButton(
+                            onClick = onOpenJam,
+                            modifier = Modifier.testTag("topbar_jam_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Groups,
+                                contentDescription = stringResource(R.string.cd_open_jam),
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = onOpenNotificationsSheet,
                         modifier = Modifier.testTag("topbar_notifications_btn")
@@ -460,6 +488,19 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                    }
+
+                    AnimatedVisibility(visible = showLibraryProtectionCard) {
+                        LibraryProtectionCard(
+                            songCount = allTracksCount,
+                            playlistCount = playlists.size,
+                            onDismiss = onDismissLibraryProtectionCard,
+                            onSignedInSuccess = onLibrarySignInSuccess,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .widthIn(max = 560.dp)
+                                .padding(horizontal = 18.dp, vertical = 6.dp)
+                        )
                     }
 
                     when (activeLibraryTab) {

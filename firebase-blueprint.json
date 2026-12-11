@@ -139,6 +139,10 @@
           "type": "integer",
           "description": "Number of tracks in this playlist."
         },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch milliseconds when playlist was last modified for last-write-wins conflict resolution."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -217,6 +221,10 @@
           "type": "string",
           "description": "Optional saved or synced LRC/plain lyrics text."
         },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch milliseconds when track metadata or favorite state was last modified."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -229,6 +237,115 @@
         }
       },
       "required": ["userId", "title", "artist", "durationMs", "favorite", "createdAt", "updatedAt"]
+    },
+    "JamSession": {
+      "title": "JamSession",
+      "description": "Real-time collaborative listening room keyed by a 6-character Jam code with timestamp-anchored playback sync, Spotify-style host/guest governance, and a bounded keyed shared queue map.",
+      "type": "object",
+      "properties": {
+        "hostUid": {
+          "type": "string",
+          "description": "Immutable Firebase Auth UID of the Jam host."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the Jam host shown to participants (no PII)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "ended"],
+          "description": "Room lifecycle state; terminal lock prevents updates once ended."
+        },
+        "guestsCanControl": {
+          "type": "boolean",
+          "description": "Whether guests can play, pause, seek, skip, and moderate the queue (default true, host-togglable)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1-32) of Firebase Auth UIDs currently in the Jam."
+        },
+        "memberNames": {
+          "type": "object",
+          "description": "Bounded map (1-32 entries) of participant UID to display name."
+        },
+        "playing": {
+          "type": "boolean",
+          "description": "Authoritative play/pause state of the Jam."
+        },
+        "positionMs": {
+          "type": "integer",
+          "description": "Playback position anchor in milliseconds as of stateUpdatedAt."
+        },
+        "stateUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest playback anchor transition (written via FieldValue.serverTimestamp())."
+        },
+        "currentQueueItemId": {
+          "type": "string",
+          "description": "Optional identifier of the currently playing Jam track."
+        },
+        "currentTrackTitle": {
+          "type": "string",
+          "description": "Optional title of the currently playing track."
+        },
+        "currentTrackArtist": {
+          "type": "string",
+          "description": "Optional artist name of the currently playing track."
+        },
+        "currentTrackAlbum": {
+          "type": "string",
+          "description": "Optional album name of the currently playing track."
+        },
+        "currentTrackCoverUrl": {
+          "type": "string",
+          "description": "Optional remote cover artwork URL of the currently playing track."
+        },
+        "currentTrackDurationMs": {
+          "type": "integer",
+          "description": "Optional duration in milliseconds of the currently playing track."
+        },
+        "currentTrackSpotifyId": {
+          "type": "string",
+          "description": "Optional catalog track ID for fast stream resolution."
+        },
+        "currentTrackAddedByUid": {
+          "type": "string",
+          "description": "Optional UID of the member who queued the currently playing track."
+        },
+        "currentTrackAddedByName": {
+          "type": "string",
+          "description": "Optional display name of the member who queued the currently playing track."
+        },
+        "queueItems": {
+          "type": "object",
+          "description": "Bounded map (0-40 entries) keyed by unique queue item ID containing track metadata and contributor attribution."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the Jam started (written via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest Jam mutation (written via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "hostUid",
+        "hostName",
+        "status",
+        "guestsCanControl",
+        "memberUids",
+        "memberNames",
+        "playing",
+        "positionMs",
+        "stateUpdatedAt",
+        "queueItems",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -243,6 +360,10 @@
     "/users/{userId}/saved_tracks/{trackId}": {
       "schema": { "$ref": "#/entities/CloudSavedTrack" },
       "description": "Per-user cloud-backed favorites, stats, lyrics, and catalog track metadata for cross-device restore."
+    },
+    "/jams/{jamId}": {
+      "schema": { "$ref": "#/entities/JamSession" },
+      "description": "Collaborative real-time Jam listening sessions keyed by 6-character room code."
     }
   }
 }

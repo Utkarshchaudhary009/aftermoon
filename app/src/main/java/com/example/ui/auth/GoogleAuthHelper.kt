@@ -3,8 +3,6 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.pm.PackageManager
-import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -14,7 +12,6 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -33,56 +30,6 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
-
-data class ApkSigningInfo(
-    val packageName: String,
-    val sha1: String,
-    val sha256: String,
-    val isReleaseBuild: Boolean
-)
-
-/**
- * Reads the currently installed APK's public signing certificate fingerprints (SHA-1 & SHA-256)
- * on-device with zero permissions so users can easily verify or register their Release APK stamp
- * in Firebase Console.
- */
-fun readApkSigningInfo(context: Context): ApkSigningInfo {
-    val pkg = context.packageName
-    val certBytes: ByteArray? = runCatching {
-        val pm = context.packageManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
-            val signingInfo = info.signingInfo
-            val signatures = if (signingInfo?.hasMultipleSigners() == true) {
-                signingInfo.apkContentsSigners
-            } else {
-                signingInfo?.signingCertificateHistory
-            }
-            signatures?.firstOrNull()?.toByteArray()
-        } else {
-            @Suppress("DEPRECATION")
-            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
-            @Suppress("DEPRECATION")
-            info.signatures?.firstOrNull()?.toByteArray()
-        }
-    }.getOrNull()
-
-    fun digestHex(algorithm: String): String {
-        val bytes = certBytes ?: return "Unavailable"
-        return runCatching {
-            val digest = MessageDigest.getInstance(algorithm).digest(bytes)
-            digest.joinToString(":") { "%02X".format(it) }
-        }.getOrDefault("Unavailable")
-    }
-
-    return ApkSigningInfo(
-        packageName = pkg,
-        sha1 = digestHex("SHA-1"),
-        sha256 = digestHex("SHA-256"),
-        isReleaseBuild = !BuildConfig.DEBUG
-    )
-}
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -168,15 +115,15 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: (diagnosticHint: String?) -> Unit = {}
+    onAuthCancelled: () -> Unit = {}
 ) {
     val firebaseAuth = runCatching { Firebase.auth }.getOrNull()
     if (firebaseAuth == null) {
-        onAuthError("Cloud sign-in is not configured in this build.")
+        onAuthError("Couldn't sign in right now. Please try again.")
         return
     }
     val clientId = resolveGoogleWebClientId(context) ?: run {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+        onAuthError("Couldn't sign in right now. Please check your connection and try again.")
         return
     }
     val activity = context.findActivity()
@@ -198,37 +145,23 @@ fun onGoogleSignInClicked(
                 firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type returned.")
+                onAuthError("Couldn't sign in right now. Please try again.")
             }
         } catch (e: GetCredentialCancellationException) {
-            val rawMsg = e.message.orEmpty()
-            Log.w(
-                "Auth",
-                "Google Sign-In flow cancelled or rejected (release=${!BuildConfig.DEBUG}): $rawMsg",
-                e
-            )
-            val likelyCertRejection = !BuildConfig.DEBUG ||
-                rawMsg.contains("reauth", ignoreCase = true) ||
-                rawMsg.contains("[16]", ignoreCase = true) ||
-                rawMsg.contains("developer", ignoreCase = true)
-            val hint = if (likelyCertRejection) {
-                "Sign-in closed after picking an account. This release APK's SHA-1 fingerprint likely needs to be added in Firebase Console — open Sign-In Troubleshooting below to copy it."
-            } else {
-                null
-            }
-            onAuthCancelled(hint)
+            Log.d("Auth", "Google Sign-In cancelled by user")
+            onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google account available for Credential Manager: ${e.message}", e)
-            onAuthError("No Google account found on this device. Add one in Android Settings and try again.")
+            onAuthError("No Google account found on this phone. Add one in Android Settings and try again.")
         } catch (e: GetCredentialProviderConfigurationException) {
             Log.e("Auth", "Credential Manager provider unavailable", e)
-            onAuthError("Google Play Services is required for Sign-In on this device.")
+            onAuthError("Google Play Services is required to sign in on this device.")
         } catch (e: GetCredentialUnsupportedException) {
             Log.e("Auth", "Credential Manager unsupported on device", e)
-            onAuthError("Google Sign-In isn't supported on this device configuration.")
+            onAuthError("Google Sign-In isn't supported on this device.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError("Couldn't sign in right now. Check your connection and try again.")
         }
     }
 }

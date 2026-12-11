@@ -47,6 +47,7 @@ class MusicRepository(
     private val trackDao: TrackDao = database.trackDao()
     private val playlistDao: PlaylistDao = database.playlistDao()
     private val listeningEventDao = database.listeningEventDao()
+    private val syncTombstoneDao = database.syncTombstoneDao()
     val downloadTaskDao: DownloadTaskDao = database.downloadTaskDao()
 
     val allTracks: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
@@ -676,7 +677,8 @@ class MusicRepository(
         spotifyTrackId: String?,
         spotifyAlbumId: String?,
         spotifyArtistId: String?,
-        lyrics: String? = null
+        lyrics: String? = null,
+        remoteCoverUrl: String? = null
     ): TrackEntity = withContext(Dispatchers.IO) {
         val parsed = metadataParser.parseFile(
             file = audioFile,
@@ -685,6 +687,12 @@ class MusicRepository(
         val uriString = Uri.fromFile(audioFile).toString()
         val existing = trackDao.getTrackByUri(uriString)
         val finalLyrics = lyrics?.takeIf { it.isNotBlank() } ?: parsed.lyrics ?: existing?.lyrics
+        val resolvedRemoteCover = remoteCoverUrl?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        } ?: coverArtPath?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        } ?: existing?.remoteCoverUrl
+        val now = System.currentTimeMillis()
         val entity = TrackEntity(
             id = existing?.id ?: 0L,
             title = title.ifBlank { parsed.title },
@@ -695,6 +703,7 @@ class MusicRepository(
             durationMs = if (parsed.durationMs > 0L) parsed.durationMs else (existing?.durationMs ?: 0L),
             audioUri = uriString,
             coverArtPath = coverArtPath ?: parsed.coverArtPath ?: existing?.coverArtPath,
+            remoteCoverUrl = resolvedRemoteCover,
             sourceType = TrackSourceType.YT_DOWNLOAD,
             spotifyTrackId = spotifyTrackId ?: existing?.spotifyTrackId,
             spotifyAlbumId = spotifyAlbumId ?: existing?.spotifyAlbumId,
@@ -703,8 +712,9 @@ class MusicRepository(
             playCount = existing?.playCount ?: 0,
             skipCount = existing?.skipCount ?: 0,
             totalListenedMs = existing?.totalListenedMs ?: 0L,
-            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            addedAt = existing?.addedAt ?: now,
             lastPlayedAt = existing?.lastPlayedAt,
+            updatedAt = now,
             lyrics = finalLyrics
         )
         val insertedId = trackDao.insertTrack(entity)
@@ -932,7 +942,8 @@ class MusicRepository(
         coverArtPath: String?,
         spotifyTrackId: String? = null,
         spotifyAlbumId: String? = null,
-        spotifyArtistId: String? = null
+        spotifyArtistId: String? = null,
+        remoteCoverUrl: String? = null
     ): TrackEntity? = withContext(Dispatchers.IO) {
         trackDao.updateMetadata(
             trackId = trackId,
@@ -943,7 +954,10 @@ class MusicRepository(
             coverArtPath = coverArtPath,
             spotifyTrackId = spotifyTrackId,
             spotifyAlbumId = spotifyAlbumId,
-            spotifyArtistId = spotifyArtistId
+            spotifyArtistId = spotifyArtistId,
+            remoteCoverUrl = remoteCoverUrl?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
         )
         val updated = trackDao.getTrackById(trackId)
         if (updated != null && updated.audioUri.startsWith("file://")) {
@@ -964,6 +978,13 @@ class MusicRepository(
         updated
     }
 
+    suspend fun updateTrackRemoteCoverUrl(trackId: Long, remoteCoverUrl: String?) {
+        val cleaned = remoteCoverUrl?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        } ?: return
+        trackDao.updateRemoteCoverUrl(trackId, cleaned)
+    }
+
     suspend fun deleteTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
         trackDao.deleteTrackById(track.id)
         if (track.sourceType == TrackSourceType.YT_DOWNLOAD && track.audioUri.startsWith("file://")) {
@@ -973,11 +994,30 @@ class MusicRepository(
         }
     }
 
-    suspend fun createPlaylist(name: String, description: String = ""): Long {
+    suspend fun createPlaylist(
+        name: String,
+        description: String = "",
+        cloudId: String = ""
+    ): Long {
+        val stableCloudId = cloudId.trim().ifBlank {
+            "pl_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+        }
         return playlistDao.insertPlaylist(
-            PlaylistEntity(name = name.trim(), description = description.trim())
+            PlaylistEntity(
+                name = name.trim(),
+                description = description.trim(),
+                cloudId = stableCloudId
+            )
         )
     }
+
+    suspend fun setPlaylistCloudId(playlistId: Long, cloudId: String) {
+        if (cloudId.isBlank()) return
+        playlistDao.setCloudId(playlistId, cloudId.trim())
+    }
+
+    suspend fun getPlaylistByCloudId(cloudId: String): PlaylistEntity? =
+        playlistDao.getPlaylistByCloudId(cloudId)
 
     suspend fun renamePlaylist(playlistId: Long, name: String, description: String = "") {
         playlistDao.renamePlaylist(playlistId, name.trim(), description.trim())
@@ -985,6 +1025,28 @@ class MusicRepository(
 
     suspend fun deletePlaylist(playlistId: Long) {
         playlistDao.deletePlaylistById(playlistId)
+    }
+
+    suspend fun recordSyncTombstone(entityType: String, entityKey: String) {
+        if (entityKey.isBlank()) return
+        syncTombstoneDao.upsertTombstone(
+            com.example.data.local.SyncTombstoneEntity(
+                entityType = entityType,
+                entityKey = entityKey.trim(),
+                deletedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun getAllSyncTombstones(): List<com.example.data.local.SyncTombstoneEntity> =
+        syncTombstoneDao.getAllTombstones()
+
+    suspend fun clearSyncTombstone(entityType: String, entityKey: String) {
+        syncTombstoneDao.deleteTombstone(entityType, entityKey)
+    }
+
+    suspend fun clearAllSyncTombstones() {
+        syncTombstoneDao.clearAll()
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, trackId: Long) {

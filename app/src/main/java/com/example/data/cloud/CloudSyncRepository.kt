@@ -205,13 +205,15 @@ class CloudSyncRepository(
         pauseOnHeadsetDisconnect: Boolean = true,
         deviceVolumesJson: String? = null,
         lastPlaybackSessionJson: String? = null,
-        listeningEventsJson: String? = null
+        listeningEventsJson: String? = null,
+        totalPlays: Long = 0L
     ): Result<Unit> {
         val path = "users/$userId"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch." }
             val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
+            val safePlays = totalPlays.coerceIn(0L, 10_000_000L)
             val safeListenMs = totalListenTimeMs.coerceIn(0L, 1_000_000_000_000L)
             val safeTopArtists = topArtists.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(12)
             val safeTopGenres = topGenres.map { it.trim().take(48) }.filter { it.isNotEmpty() }.take(8)
@@ -229,6 +231,7 @@ class CloudSyncRepository(
             val docRef = db.collection("users").document(uid)
             val snapshot = docRef.get().await()
             if (snapshot.exists()) {
+                val existingPlays = snapshot.getLong("totalPlays") ?: 0L
                 val existingListenMs = snapshot.getLong("totalListenTimeMs") ?: 0L
                 val existingTopArtists = extractStringList(snapshot, "topArtists", 12)
                 val existingTopGenres = extractStringList(snapshot, "topGenres", 8)
@@ -251,6 +254,7 @@ class CloudSyncRepository(
 
                 val updatePayload = mutableMapOf<String, Any?>(
                     "displayName" to safeName,
+                    "totalPlays" to maxOf(existingPlays, safePlays),
                     "totalListenTimeMs" to maxOf(existingListenMs, safeListenMs),
                     "topArtists" to mergedTopArtists,
                     "topGenres" to mergedTopGenres,
@@ -279,7 +283,7 @@ class CloudSyncRepository(
                 val createPayload = mutableMapOf<String, Any?>(
                     "userId" to uid,
                     "displayName" to safeName,
-                    "totalPlays" to 0L,
+                    "totalPlays" to safePlays,
                     "totalListenTimeMs" to safeListenMs,
                     "topArtists" to safeTopArtists,
                     "topGenres" to safeTopGenres,
@@ -394,7 +398,8 @@ class CloudSyncRepository(
         playlistDocId: String,
         name: String,
         description: String?,
-        trackKeys: List<String>
+        trackKeys: List<String>,
+        clientUpdatedAt: Long = System.currentTimeMillis()
     ): Result<Unit> {
         val safeDocId = sanitizeDocId(playlistDocId, prefix = "pl")
         val path = "users/$userId/playlists/$safeDocId"
@@ -404,6 +409,7 @@ class CloudSyncRepository(
             val safeName = name.trim().ifBlank { "Playlist" }.take(80)
             val safeDesc = description?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
             val boundedKeys = trackKeys.map { it.take(200) }.take(100)
+            val safeClientTs = clientUpdatedAt.coerceAtLeast(0L)
             val docRef = db.collection("users").document(uid)
                 .collection("playlists").document(safeDocId)
             val snapshot = docRef.get().await()
@@ -413,6 +419,7 @@ class CloudSyncRepository(
                     "description" to safeDesc,
                     "trackKeys" to boundedKeys,
                     "trackCount" to boundedKeys.size.toLong(),
+                    "clientUpdatedAt" to safeClientTs,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updateMap).await()
@@ -423,6 +430,7 @@ class CloudSyncRepository(
                     "description" to safeDesc,
                     "trackKeys" to boundedKeys,
                     "trackCount" to boundedKeys.size.toLong(),
+                    "clientUpdatedAt" to safeClientTs,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
@@ -471,7 +479,9 @@ class CloudSyncRepository(
         skipCount: Int = 0,
         totalListenedMs: Long = 0L,
         lastPlayedAt: Long? = null,
-        lyrics: String? = null
+        lyrics: String? = null,
+        clientUpdatedAt: Long = System.currentTimeMillis(),
+        preserveExistingFavorite: Boolean = false
     ): Result<Unit> {
         val safeDocId = buildTrackDocId(title = title, artist = artist, itunesTrackId = itunesTrackId)
         val path = "users/$userId/saved_tracks/$safeDocId"
@@ -491,6 +501,7 @@ class CloudSyncRepository(
             val safeListened = totalListenedMs.coerceIn(0L, 1_000_000_000_000L)
             val safeLastPlayed = lastPlayedAt?.takeIf { it > 0L }
             val safeLyrics = lyrics?.trim()?.takeIf { it.isNotEmpty() }?.take(16384)
+            val safeClientTs = clientUpdatedAt.coerceAtLeast(0L)
 
             val docRef = db.collection("users").document(uid)
                 .collection("saved_tracks").document(safeDocId)
@@ -500,6 +511,8 @@ class CloudSyncRepository(
                 val existingSkips = snapshot.getLong("skipCount") ?: 0L
                 val existingListened = snapshot.getLong("totalListenedMs") ?: 0L
                 val existingLastPlayed = snapshot.getLong("lastPlayedAt")
+                val existingFavorite = snapshot.getBoolean("favorite") == true
+                val resolvedFavorite = if (preserveExistingFavorite) existingFavorite || favorite else favorite
                 val mergedLastPlayed = when {
                     safeLastPlayed == null -> existingLastPlayed
                     existingLastPlayed == null -> safeLastPlayed
@@ -514,12 +527,13 @@ class CloudSyncRepository(
                     "durationMs" to safeDuration,
                     "coverUrl" to safeCover,
                     "itunesTrackId" to safeItunesId,
-                    "favorite" to favorite,
+                    "favorite" to resolvedFavorite,
                     "playCount" to maxOf(existingPlays, safePlays),
                     "skipCount" to maxOf(existingSkips, safeSkips),
                     "totalListenedMs" to maxOf(existingListened, safeListened),
                     "lastPlayedAt" to mergedLastPlayed,
                     "lyrics" to safeLyrics,
+                    "clientUpdatedAt" to safeClientTs,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.update(updateMap).await()
@@ -540,6 +554,7 @@ class CloudSyncRepository(
                     "totalListenedMs" to safeListened,
                     "lastPlayedAt" to safeLastPlayed,
                     "lyrics" to safeLyrics,
+                    "clientUpdatedAt" to safeClientTs,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
@@ -573,7 +588,214 @@ class CloudSyncRepository(
         }
     }
 
+    // --- High-Speed Batched Sync Operations (Zero N+1 Read Round-Trips) ---
+
+    data class BatchTrackWrite(
+        val docId: String,
+        val existsInCloud: Boolean,
+        val title: String,
+        val artist: String,
+        val album: String?,
+        val genre: String?,
+        val releaseYear: String?,
+        val durationMs: Long,
+        val coverUrl: String?,
+        val itunesTrackId: String?,
+        val favorite: Boolean,
+        val playCount: Long,
+        val skipCount: Long,
+        val totalListenedMs: Long,
+        val lastPlayedAt: Long?,
+        val lyrics: String?,
+        val clientUpdatedAt: Long
+    )
+
+    data class BatchPlaylistWrite(
+        val docId: String,
+        val existsInCloud: Boolean,
+        val name: String,
+        val description: String?,
+        val trackKeys: List<String>,
+        val clientUpdatedAt: Long
+    )
+
+    suspend fun batchUpsertSavedTracks(
+        userId: String,
+        writes: List<BatchTrackWrite>
+    ): Result<Int> {
+        if (writes.isEmpty()) return Result.success(0)
+        val path = "users/$userId/saved_tracks"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val col = db.collection("users").document(uid).collection("saved_tracks")
+            var committed = 0
+            for (chunk in writes.chunked(MAX_BATCH_OPS)) {
+                val batch = db.batch()
+                for (item in chunk) {
+                    val safeDocId = sanitizeDocId(item.docId, prefix = "trk")
+                    val docRef = col.document(safeDocId)
+                    val safeTitle = item.title.trim().ifBlank { "Untitled Track" }.take(160)
+                    val safeArtist = item.artist.trim().ifBlank { "Unknown Artist" }.take(160)
+                    val safeAlbum = item.album?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+                    val safeGenre = item.genre?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+                    val safeYear = item.releaseYear?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
+                    val safeCover = item.coverUrl?.trim()?.take(600)?.takeIf { it.startsWith("http") }
+                    val safeItunesId = item.itunesTrackId?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
+                    val safeDuration = item.durationMs.coerceIn(0L, 86_400_000L)
+                    val safePlays = item.playCount.coerceIn(0L, 1_000_000L)
+                    val safeSkips = item.skipCount.coerceIn(0L, 1_000_000L)
+                    val safeListened = item.totalListenedMs.coerceIn(0L, 1_000_000_000_000L)
+                    val safeLastPlayed = item.lastPlayedAt?.takeIf { it > 0L }
+                    val safeLyrics = item.lyrics?.trim()?.takeIf { it.isNotEmpty() }?.take(16384)
+                    val safeClientTs = item.clientUpdatedAt.coerceAtLeast(0L)
+
+                    if (item.existsInCloud) {
+                        val updateMap = mutableMapOf<String, Any?>(
+                            "title" to safeTitle,
+                            "artist" to safeArtist,
+                            "album" to safeAlbum,
+                            "genre" to safeGenre,
+                            "releaseYear" to safeYear,
+                            "durationMs" to safeDuration,
+                            "coverUrl" to safeCover,
+                            "itunesTrackId" to safeItunesId,
+                            "favorite" to item.favorite,
+                            "playCount" to safePlays,
+                            "skipCount" to safeSkips,
+                            "totalListenedMs" to safeListened,
+                            "lastPlayedAt" to safeLastPlayed,
+                            "lyrics" to safeLyrics,
+                            "clientUpdatedAt" to safeClientTs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.update(docRef, updateMap)
+                    } else {
+                        val createMap = mutableMapOf<String, Any?>(
+                            "userId" to uid,
+                            "title" to safeTitle,
+                            "artist" to safeArtist,
+                            "album" to safeAlbum,
+                            "genre" to safeGenre,
+                            "releaseYear" to safeYear,
+                            "durationMs" to safeDuration,
+                            "coverUrl" to safeCover,
+                            "itunesTrackId" to safeItunesId,
+                            "favorite" to item.favorite,
+                            "playCount" to safePlays,
+                            "skipCount" to safeSkips,
+                            "totalListenedMs" to safeListened,
+                            "lastPlayedAt" to safeLastPlayed,
+                            "lyrics" to safeLyrics,
+                            "clientUpdatedAt" to safeClientTs,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.set(docRef, createMap)
+                    }
+                }
+                batch.commit().await()
+                committed += chunk.size
+            }
+            Result.success(committed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun batchUpsertPlaylists(
+        userId: String,
+        writes: List<BatchPlaylistWrite>
+    ): Result<Int> {
+        if (writes.isEmpty()) return Result.success(0)
+        val path = "users/$userId/playlists"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val col = db.collection("users").document(uid).collection("playlists")
+            var committed = 0
+            for (chunk in writes.chunked(MAX_BATCH_OPS)) {
+                val batch = db.batch()
+                for (item in chunk) {
+                    val safeDocId = sanitizeDocId(item.docId, prefix = "pl")
+                    val docRef = col.document(safeDocId)
+                    val safeName = item.name.trim().ifBlank { "Playlist" }.take(80)
+                    val safeDesc = item.description?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
+                    val boundedKeys = item.trackKeys.map { it.take(200) }.take(100)
+                    val safeClientTs = item.clientUpdatedAt.coerceAtLeast(0L)
+
+                    if (item.existsInCloud) {
+                        val updateMap = mutableMapOf<String, Any?>(
+                            "name" to safeName,
+                            "description" to safeDesc,
+                            "trackKeys" to boundedKeys,
+                            "trackCount" to boundedKeys.size.toLong(),
+                            "clientUpdatedAt" to safeClientTs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.update(docRef, updateMap)
+                    } else {
+                        val createMap = mutableMapOf<String, Any?>(
+                            "userId" to uid,
+                            "name" to safeName,
+                            "description" to safeDesc,
+                            "trackKeys" to boundedKeys,
+                            "trackCount" to boundedKeys.size.toLong(),
+                            "clientUpdatedAt" to safeClientTs,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null }
+                        batch.set(docRef, createMap)
+                    }
+                }
+                batch.commit().await()
+                committed += chunk.size
+            }
+            Result.success(committed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun batchDeleteDocs(
+        userId: String,
+        collectionName: String,
+        docIds: List<String>
+    ): Result<Int> {
+        if (docIds.isEmpty()) return Result.success(0)
+        val path = "users/$userId/$collectionName"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val col = db.collection("users").document(uid).collection(collectionName)
+            var deleted = 0
+            for (chunk in docIds.distinct().chunked(MAX_BATCH_OPS)) {
+                val batch = db.batch()
+                for (docId in chunk) {
+                    val safeDocId = sanitizeDocId(docId, prefix = if (collectionName == "playlists") "pl" else "trk")
+                    batch.delete(col.document(safeDocId))
+                }
+                batch.commit().await()
+                deleted += chunk.size
+            }
+            Result.success(deleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
+        private const val MAX_BATCH_OPS = 380
+
         fun buildTrackDocId(title: String, artist: String, itunesTrackId: String?): String {
             val cleanedItunes = itunesTrackId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "")?.take(40)
             if (!cleanedItunes.isNullOrBlank()) {

@@ -24,13 +24,18 @@ class ConnectivityObserver(context: Context) {
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _isUnmeteredWifi = MutableStateFlow(checkCurrentUnmeteredWifi())
+    val isUnmeteredWifi: StateFlow<Boolean> = _isUnmeteredWifi.asStateFlow()
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _isOnline.value = checkCurrentConnectivity()
+            _isUnmeteredWifi.value = checkCurrentUnmeteredWifi()
         }
 
         override fun onLost(network: Network) {
             _isOnline.value = checkCurrentConnectivity()
+            _isUnmeteredWifi.value = checkCurrentUnmeteredWifi()
         }
 
         override fun onCapabilitiesChanged(
@@ -38,10 +43,12 @@ class ConnectivityObserver(context: Context) {
             networkCapabilities: NetworkCapabilities
         ) {
             _isOnline.value = hasValidatedInternet(networkCapabilities)
+            _isUnmeteredWifi.value = hasUnmeteredWifi(networkCapabilities)
         }
 
         override fun onUnavailable() {
             _isOnline.value = false
+            _isUnmeteredWifi.value = false
         }
     }
 
@@ -59,11 +66,26 @@ class ConnectivityObserver(context: Context) {
         return current
     }
 
+    fun isCurrentlyOnUnmeteredWifi(): Boolean {
+        val current = checkCurrentUnmeteredWifi()
+        if (_isUnmeteredWifi.value != current) {
+            _isUnmeteredWifi.value = current
+        }
+        return current
+    }
+
     private fun checkCurrentConnectivity(): Boolean {
         val cm = connectivityManager ?: return false
         val activeNetwork = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
         return hasValidatedInternet(caps)
+    }
+
+    private fun checkCurrentUnmeteredWifi(): Boolean {
+        val cm = connectivityManager ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        return hasUnmeteredWifi(caps)
     }
 
     private fun hasValidatedInternet(caps: NetworkCapabilities): Boolean {
@@ -75,6 +97,12 @@ class ConnectivityObserver(context: Context) {
         if (!hasInternet || !hasTransport) return false
         // Check VALIDATED on real networks so captive/no-route Wi-Fi is detected accurately
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun hasUnmeteredWifi(caps: NetworkCapabilities): Boolean {
+        if (!hasValidatedInternet(caps)) return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     companion object {

@@ -11,6 +11,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -40,13 +43,19 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,7 +63,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,9 +86,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.discovery.OnboardingArtistCatalog
 import com.example.data.discovery.OnboardingRegionFilter
+import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.OfflineNoticeCard
@@ -100,6 +115,7 @@ fun ArtistOnboardingScreen(
     artistAvatarUrls: Map<String, String>,
     settledArtistAvatars: Set<String> = emptySet(),
     isEditMode: Boolean,
+    isSignedIn: Boolean = false,
     isOnline: Boolean = true,
     onOpenInternetSettings: () -> Unit = {},
     onConfigureGrid: (columns: Int, initialRows: Int, countryCode: String) -> Unit,
@@ -109,16 +125,60 @@ fun ArtistOnboardingScreen(
     onDone: () -> Unit,
     onSkip: () -> Unit,
     onScanPhone: () -> Unit,
-    onCancelEdit: () -> Unit
+    onCancelEdit: () -> Unit,
+    onReturningUserSignedIn: () -> Unit = {},
+    onOnboardingSignInDismissed: () -> Unit = {}
 ) {
-    if (isEditMode) {
+    var showTasteSignInStep by rememberSaveable { mutableStateOf(false) }
+
+    if (showTasteSignInStep) {
+        BackHandler(onBack = { showTasteSignInStep = false })
+    } else if (isEditMode) {
         BackHandler(onBack = onCancelEdit)
     }
 
     val context = LocalContext.current
-    val selectedCount = remember(slots) { slots.count { it.isSelected } }
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isReturningSigningIn by remember { mutableStateOf(false) }
+    val selectedSlots = remember(slots) { slots.filter { it.isSelected } }
+    val selectedCount = selectedSlots.size
     val countryCode = remember(context) { OnboardingArtistCatalog.resolveDeviceCountryCode(context) }
     val backgroundColor = MaterialTheme.colorScheme.background
+
+    AnimatedContent(
+        targetState = showTasteSignInStep && !isSignedIn && !isEditMode,
+        transitionSpec = {
+            if (targetState) {
+                (slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(targetOffsetX = { -it / 4 }) + fadeOut(tween(180)))
+            } else {
+                (slideInHorizontally(initialOffsetX = { -it / 3 }) + fadeIn(tween(240))) togetherWith
+                    (slideOutHorizontally(targetOffsetX = { it / 4 }) + fadeOut(tween(180)))
+            }
+        },
+        label = "onboarding_step_transition",
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundColor)
+    ) { inLockInStep ->
+        if (inLockInStep) {
+            OnboardingTasteLockInStep(
+                selectedArtistNames = selectedSlots.map { it.name },
+                artistAvatarUrls = artistAvatarUrls,
+                onBackToPicker = { showTasteSignInStep = false },
+                onSignedInAndContinue = {
+                    showTasteSignInStep = false
+                    onDone()
+                },
+                onMaybeLater = {
+                    showTasteSignInStep = false
+                    onOnboardingSignInDismissed()
+                    onDone()
+                }
+            )
+            return@AnimatedContent
+        }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -209,6 +269,44 @@ fun ArtistOnboardingScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             if (!isEditMode) {
+                                if (!isSignedIn && isOnline) {
+                                    TextButton(
+                                        onClick = {
+                                            isReturningSigningIn = true
+                                            onGoogleSignInClicked(
+                                                context = context,
+                                                credentialManager = credentialManager,
+                                                onAuthSuccess = {
+                                                    isReturningSigningIn = false
+                                                    onReturningUserSignedIn()
+                                                },
+                                                onAuthError = {
+                                                    isReturningSigningIn = false
+                                                },
+                                                scope = scope,
+                                                onAuthCancelled = {
+                                                    isReturningSigningIn = false
+                                                }
+                                            )
+                                        },
+                                        enabled = !isReturningSigningIn,
+                                        modifier = Modifier.testTag("onboarding_returning_signin_btn")
+                                    ) {
+                                        if (isReturningSigningIn) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Text(
+                                                text = stringResource(R.string.signin_returning_cta),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                                 TextButton(
                                     onClick = onScanPhone,
                                     modifier = Modifier.testTag("onboarding_scan_phone_btn")
@@ -388,7 +486,13 @@ fun ArtistOnboardingScreen(
             contentAlignment = Alignment.Center
         ) {
             Button(
-                onClick = onDone,
+                onClick = {
+                    if (!isEditMode && !isSignedIn && isOnline && selectedCount > 0) {
+                        showTasteSignInStep = true
+                    } else {
+                        onDone()
+                    }
+                },
                 enabled = canFinish,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
@@ -424,6 +528,281 @@ fun ArtistOnboardingScreen(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+    }
+    }
+}
+
+/**
+ * Step 2 of initial onboarding: leverages the IKEA & Endowment Effect right after the user
+ * picks their favorite artists, displaying their own chosen artist portraits and offering
+ * 1-tap inline Google Sign-In with a calm, respectful "Maybe later" skip.
+ */
+@Composable
+private fun OnboardingTasteLockInStep(
+    selectedArtistNames: List<String>,
+    artistAvatarUrls: Map<String, String>,
+    onBackToPicker: () -> Unit,
+    onSignedInAndContinue: () -> Unit,
+    onMaybeLater: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    val spotlightArtists = remember(selectedArtistNames) { selectedArtistNames.take(4) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .testTag("onboarding_taste_signin_step"),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 520.dp)
+                .padding(horizontal = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBackToPicker,
+                    enabled = !isSigningIn,
+                    modifier = Modifier.testTag("onboarding_signin_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Overlapping portraits of the user's hand-picked artists
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val offsets = when (spotlightArtists.size) {
+                        1 -> listOf(0.dp)
+                        2 -> listOf((-28).dp, 28.dp)
+                        3 -> listOf((-52).dp, 0.dp, 52.dp)
+                        else -> listOf((-72).dp, (-24).dp, 24.dp, 72.dp)
+                    }
+                    spotlightArtists.forEachIndexed { idx, artistName ->
+                        val isCenter = idx == spotlightArtists.size / 2
+                        val size = if (isCenter) 84.dp else 72.dp
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(3.dp, MaterialTheme.colorScheme.background),
+                            shadowElevation = if (isCenter) 8.dp else 3.dp,
+                            modifier = Modifier
+                                .offset(x = offsets.getOrElse(idx) { 0.dp })
+                                .size(size)
+                        ) {
+                            AlbumArtwork(
+                                localPath = null,
+                                remoteUrl = artistAvatarUrls[artistName],
+                                size = size,
+                                cornerRadius = size / 2,
+                                tier = ArtworkTier.PORTRAIT,
+                                fallbackSeed = artistName
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                        Text(
+                            text = "${selectedArtistNames.size} artist${if (selectedArtistNames.size == 1) "" else "s"} picked",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = stringResource(R.string.signin_onboarding_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Text(
+                    text = stringResource(
+                        R.string.signin_onboarding_subtitle,
+                        selectedArtistNames.size
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                Spacer(Modifier.height(20.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        stringResource(R.string.signin_chip_one_tap),
+                        stringResource(R.string.signin_chip_free),
+                        stringResource(R.string.signin_chip_restore)
+                    ).forEach { chipLabel ->
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = chipLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!authError.isNullOrBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = authError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Button(
+                    onClick = {
+                        authError = null
+                        isSigningIn = true
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = {
+                                isSigningIn = false
+                                onSignedInAndContinue()
+                            },
+                            onAuthError = { msg ->
+                                isSigningIn = false
+                                authError = msg
+                            },
+                            scope = scope,
+                            onAuthCancelled = {
+                                isSigningIn = false
+                            }
+                        )
+                    },
+                    enabled = !isSigningIn,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("onboarding_signin_google_btn")
+                ) {
+                    if (isSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Filled.CloudDone, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.signin_continue_google),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                TextButton(
+                    onClick = onMaybeLater,
+                    enabled = !isSigningIn,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("onboarding_signin_maybe_later_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.signin_maybe_later),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

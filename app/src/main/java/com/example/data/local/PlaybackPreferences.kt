@@ -160,7 +160,13 @@ data class PlaybackSettings(
     val githubUpdateRepo: String = "",
     val autoCheckAppUpdates: Boolean = true,
     val selectedOnboardingArtists: List<String> = emptyList(),
-    val hasCompletedArtistOnboarding: Boolean = false
+    val hasCompletedArtistOnboarding: Boolean = false,
+    val autoRestoreCloudOnWifi: Boolean = false,
+    val lastSuccessfulSyncAtMs: Long = 0L,
+    val hasPendingLocalChanges: Boolean = false,
+    val seenSignInMilestones: Set<String> = emptySet(),
+    val lastSignInSheetPromptAtMs: Long = 0L,
+    val libraryProtectionCardDismissedAtMs: Long = 0L
 ) {
     val activeCustomTheme: CustomThemePreset?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -192,6 +198,13 @@ class PlaybackPreferences(private val context: Context) {
         val AUTO_CHECK_APP_UPDATES = booleanPreferencesKey("auto_check_app_updates")
         val SELECTED_ONBOARDING_ARTISTS = stringPreferencesKey("selected_onboarding_artists")
         val HAS_COMPLETED_ARTIST_ONBOARDING = booleanPreferencesKey("has_completed_artist_onboarding")
+        val AUTO_RESTORE_CLOUD_ON_WIFI = booleanPreferencesKey("auto_restore_cloud_on_wifi")
+        val LAST_SUCCESSFUL_SYNC_AT_MS = longPreferencesKey("last_successful_sync_at_ms")
+        val LAST_SYNCED_PROFILE_HASH = stringPreferencesKey("last_synced_profile_hash")
+        val HAS_PENDING_LOCAL_CHANGES = booleanPreferencesKey("has_pending_local_changes")
+        val SEEN_SIGN_IN_MILESTONES = stringPreferencesKey("seen_sign_in_milestones")
+        val LAST_SIGN_IN_SHEET_PROMPT_AT_MS = longPreferencesKey("last_sign_in_sheet_prompt_at_ms")
+        val LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS = longPreferencesKey("library_protection_card_dismissed_at_ms")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -206,6 +219,12 @@ class PlaybackPreferences(private val context: Context) {
             emptyList()
         } else {
             rawOnboarding.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        }
+        val rawMilestones = prefs[Keys.SEEN_SIGN_IN_MILESTONES].orEmpty()
+        val parsedMilestones = if (rawMilestones.isBlank()) {
+            emptySet()
+        } else {
+            rawMilestones.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         }
         val customThemes = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
         val rawActiveCustom = prefs[Keys.ACTIVE_CUSTOM_THEME_ID]?.takeIf { id ->
@@ -235,8 +254,82 @@ class PlaybackPreferences(private val context: Context) {
             githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO].orEmpty().trim(),
             autoCheckAppUpdates = prefs[Keys.AUTO_CHECK_APP_UPDATES] ?: true,
             selectedOnboardingArtists = parsedOnboarding,
-            hasCompletedArtistOnboarding = prefs[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] ?: false
+            hasCompletedArtistOnboarding = prefs[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] ?: false,
+            autoRestoreCloudOnWifi = prefs[Keys.AUTO_RESTORE_CLOUD_ON_WIFI] ?: false,
+            lastSuccessfulSyncAtMs = prefs[Keys.LAST_SUCCESSFUL_SYNC_AT_MS] ?: 0L,
+            hasPendingLocalChanges = prefs[Keys.HAS_PENDING_LOCAL_CHANGES] ?: false,
+            seenSignInMilestones = parsedMilestones,
+            lastSignInSheetPromptAtMs = prefs[Keys.LAST_SIGN_IN_SHEET_PROMPT_AT_MS] ?: 0L,
+            libraryProtectionCardDismissedAtMs = prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] ?: 0L
         )
+    }
+
+    suspend fun markSignInMilestoneSeen(
+        milestoneKey: String,
+        recordSheetTimestamp: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (milestoneKey.isBlank()) return
+        context.playbackDataStore.edit { prefs ->
+            val current = prefs[Keys.SEEN_SIGN_IN_MILESTONES]
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            current.add(milestoneKey.trim())
+            prefs[Keys.SEEN_SIGN_IN_MILESTONES] = current.joinToString("\n")
+            if (recordSheetTimestamp) {
+                prefs[Keys.LAST_SIGN_IN_SHEET_PROMPT_AT_MS] = nowMs
+            }
+        }
+    }
+
+    suspend fun dismissLibraryProtectionCard(dismissedAtMs: Long = System.currentTimeMillis()) {
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] = dismissedAtMs
+        }
+    }
+
+    suspend fun setAutoRestoreCloudOnWifi(enabled: Boolean) {
+        context.playbackDataStore.edit { it[Keys.AUTO_RESTORE_CLOUD_ON_WIFI] = enabled }
+    }
+
+    suspend fun markLocalChangesPending(pending: Boolean = true) {
+        context.playbackDataStore.edit { it[Keys.HAS_PENDING_LOCAL_CHANGES] = pending }
+    }
+
+    suspend fun hasPendingLocalChangesOnce(): Boolean =
+        context.playbackDataStore.data.first()[Keys.HAS_PENDING_LOCAL_CHANGES] ?: false
+
+    suspend fun getLastSuccessfulSyncAtMsOnce(): Long =
+        context.playbackDataStore.data.first()[Keys.LAST_SUCCESSFUL_SYNC_AT_MS] ?: 0L
+
+    suspend fun getLastSyncedProfileHashOnce(): String =
+        context.playbackDataStore.data.first()[Keys.LAST_SYNCED_PROFILE_HASH].orEmpty()
+
+    suspend fun recordSuccessfulSync(
+        syncedAtMs: Long = System.currentTimeMillis(),
+        profileHash: String? = null,
+        clearPending: Boolean = true
+    ) {
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.LAST_SUCCESSFUL_SYNC_AT_MS] = syncedAtMs
+            if (profileHash != null) {
+                prefs[Keys.LAST_SYNCED_PROFILE_HASH] = profileHash
+            }
+            if (clearPending) {
+                prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = false
+            }
+        }
+    }
+
+    suspend fun resetSyncCheckpoints() {
+        context.playbackDataStore.edit { prefs ->
+            prefs.remove(Keys.LAST_SUCCESSFUL_SYNC_AT_MS)
+            prefs.remove(Keys.LAST_SYNCED_PROFILE_HASH)
+            prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = false
+        }
     }
 
     suspend fun setShuffleEnabled(enabled: Boolean) {

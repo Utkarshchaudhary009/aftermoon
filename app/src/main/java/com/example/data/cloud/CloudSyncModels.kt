@@ -47,6 +47,7 @@ data class CloudPlaylist(
     val description: String? = null,
     val trackKeys: List<String> = emptyList(),
     val trackCount: Long = 0L,
+    val clientUpdatedAt: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -70,6 +71,7 @@ data class CloudSavedTrack(
     val totalListenedMs: Long = 0L,
     val lastPlayedAt: Long? = null,
     val lyrics: String? = null,
+    val clientUpdatedAt: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
