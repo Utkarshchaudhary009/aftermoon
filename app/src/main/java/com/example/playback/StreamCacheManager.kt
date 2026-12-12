@@ -119,4 +119,42 @@ object StreamCacheManager {
             Log.d(TAG, "Stream pre-warm skipped: ${e.message}")
         }
     }
+
+    fun cacheSizeBytes(context: Context): Long {
+        val activeCache = simpleCache
+        if (activeCache != null) {
+            return runCatching { activeCache.cacheSpace }.getOrDefault(0L)
+        }
+        return runCatching {
+            val cacheDir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+            if (cacheDir.exists()) {
+                cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            } else {
+                0L
+            }
+        }.getOrDefault(0L)
+    }
+
+    fun clearCache(context: Context) {
+        val activeCache = simpleCache
+        if (activeCache != null) {
+            runCatching {
+                val keys = activeCache.keys.toList()
+                for (key in keys) {
+                    activeCache.removeResource(key)
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed clearing active stream cache: ${e.message}")
+            }
+        } else {
+            runCatching {
+                val cacheDir = File(context.applicationContext.cacheDir, CACHE_DIR_NAME)
+                if (cacheDir.exists()) {
+                    cacheDir.deleteRecursively()
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed clearing stream cache directory: ${e.message}")
+            }
+        }
+    }
 }

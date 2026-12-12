@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.PlaylistSummary
+import com.example.data.local.RecentStreamedTrack
 import com.example.data.local.TrackEntity
 import com.example.playback.ActiveTrackStatus
 
@@ -64,20 +65,38 @@ sealed interface QuickResumeItem {
         override val stableKey: String = "qr_track_${track.id}"
         override val title: String = track.title
     }
+
+    data class StreamedTrackShortcut(
+        val track: RecentStreamedTrack
+    ) : QuickResumeItem {
+        override val stableKey: String = "qr_stream_${track.id}"
+        override val title: String = track.title
+    }
 }
 
 /**
  * Personal-only Quick Resume curator (Zero Mix Duplication):
- * Strictly surfaces Liked Songs, user Playlists, and Recently Played local tracks
- * so the 2x3 grid complements — never repeats — the dedicated Mixes rail below it.
+ * Surfaces Liked Songs, user Playlists, and Recently Played songs (both local & streamed)
+ * sorted chronologically so streamed tracks appear immediately in the 2x3 grid.
  */
 fun buildQuickResumeItems(
     allTracks: List<TrackEntity>,
-    playlists: List<PlaylistSummary>
+    playlists: List<PlaylistSummary>,
+    recentStreamedTracks: List<RecentStreamedTrack> = emptyList()
 ): List<QuickResumeItem> {
     val result = mutableListOf<QuickResumeItem>()
     val seenTrackIds = HashSet<Long>()
     val seenTitles = HashSet<String>()
+
+    fun normalizeSongKey(title: String, artist: String): String =
+        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
+
+    val localByCatalogId = HashMap<String, TrackEntity>(allTracks.size)
+    val localBySongKey = HashMap<String, TrackEntity>(allTracks.size)
+    for (local in allTracks) {
+        local.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { localByCatalogId[it] = local }
+        localBySongKey[normalizeSongKey(local.title, local.artist)] = local
+    }
 
     fun addIfUnique(item: QuickResumeItem) {
         if (result.size >= 6) return
@@ -94,21 +113,52 @@ fun buildQuickResumeItems(
         addIfUnique(QuickResumeItem.LikedSongsShortcut(likedCount))
     }
 
-    // 2. Up to 3 user playlists that have songs
+    // 2. Up to 2 user playlists that have songs (leaving room for recent local & streamed songs)
     playlists
         .filter { it.trackCount > 0 }
-        .take(3)
+        .take(2)
         .forEach { addIfUnique(QuickResumeItem.PlaylistShortcut(it)) }
 
-    // 3. Fill remaining slots with most recently played tracks
+    // 3. Fill remaining slots with merged chronological recents (local played + recently streamed)
     if (result.size < 6) {
+        data class RecentEntry(
+            val timestampMs: Long,
+            val playCount: Int,
+            val item: QuickResumeItem
+        )
+        val mergedRecents = mutableListOf<RecentEntry>()
         allTracks
             .filter { it.lastPlayedAt != null || it.playCount > 0 }
+            .forEach { local ->
+                mergedRecents += RecentEntry(
+                    timestampMs = local.lastPlayedAt ?: 0L,
+                    playCount = local.playCount,
+                    item = QuickResumeItem.TrackShortcut(local)
+                )
+            }
+        recentStreamedTracks.forEach { streamed ->
+            val matchingLocal = localByCatalogId[streamed.id]
+                ?: localBySongKey[normalizeSongKey(streamed.title, streamed.artists)]
+            if (matchingLocal != null) {
+                mergedRecents += RecentEntry(
+                    timestampMs = maxOf(streamed.playedAtMs, matchingLocal.lastPlayedAt ?: 0L),
+                    playCount = matchingLocal.playCount,
+                    item = QuickResumeItem.TrackShortcut(matchingLocal)
+                )
+            } else {
+                mergedRecents += RecentEntry(
+                    timestampMs = streamed.playedAtMs,
+                    playCount = 1,
+                    item = QuickResumeItem.StreamedTrackShortcut(streamed)
+                )
+            }
+        }
+        mergedRecents
             .sortedWith(
-                compareByDescending<TrackEntity> { it.lastPlayedAt ?: 0L }
+                compareByDescending<RecentEntry> { it.timestampMs }
                     .thenByDescending { it.playCount }
             )
-            .forEach { addIfUnique(QuickResumeItem.TrackShortcut(it)) }
+            .forEach { addIfUnique(it.item) }
     }
 
     // 4. Fallback to remaining playlists if user has many playlists and few recent plays
@@ -138,6 +188,7 @@ fun QuickResumeGrid(
     activeTrackStatus: ActiveTrackStatus,
     onOpenLikedSongs: () -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
+    onPlayStreamedTrack: (RecentStreamedTrack) -> Unit = {},
     onOpenPlaylist: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -156,8 +207,17 @@ fun QuickResumeGrid(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 pair.forEach { item ->
-                    val isCurrentlyPlaying = item is QuickResumeItem.TrackShortcut &&
-                        activeTrackStatus.matchesLocalTrack(item.track.id)
+                    val isCurrentlyPlaying = when (item) {
+                        is QuickResumeItem.TrackShortcut ->
+                            activeTrackStatus.matchesLocalTrack(item.track.id)
+                        is QuickResumeItem.StreamedTrackShortcut ->
+                            activeTrackStatus.matchesOnlineTrack(
+                                item.track.id,
+                                item.track.title,
+                                item.track.artists
+                            )
+                        else -> false
+                    }
                     QuickResumeTile(
                         item = item,
                         isCurrentlyPlaying = isCurrentlyPlaying,
@@ -167,6 +227,7 @@ fun QuickResumeGrid(
                                 is QuickResumeItem.LikedSongsShortcut -> onOpenLikedSongs()
                                 is QuickResumeItem.PlaylistShortcut -> onOpenPlaylist(item.summary.playlist.id)
                                 is QuickResumeItem.TrackShortcut -> onPlayTrack(item.track)
+                                is QuickResumeItem.StreamedTrackShortcut -> onPlayStreamedTrack(item.track)
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -244,6 +305,14 @@ private fun QuickResumeTile(
                     is QuickResumeItem.TrackShortcut -> {
                         AlbumArtwork(
                             localPath = item.track.coverArtPath,
+                            size = 56.dp,
+                            cornerRadius = 0.dp,
+                            fallbackSeed = item.track.title
+                        )
+                    }
+                    is QuickResumeItem.StreamedTrackShortcut -> {
+                        AlbumArtwork(
+                            remoteUrl = item.track.coverUrl,
                             size = 56.dp,
                             cornerRadius = 0.dp,
                             fallbackSeed = item.track.title

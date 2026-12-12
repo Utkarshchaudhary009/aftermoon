@@ -94,6 +94,7 @@ import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
+import com.example.data.local.RecentStreamedTrack
 import com.example.data.local.TrackEntity
 import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
@@ -125,6 +126,7 @@ fun LibraryScreen(
     allTracksCount: Int,
     tracks: List<TrackEntity>,
     playlists: List<PlaylistSummary>,
+    recentStreamedTracks: List<RecentStreamedTrack> = emptyList(),
     artists: List<ArtistSummary>,
     artistAvatarUrls: Map<String, String>,
     settledArtistAvatars: Set<String> = emptySet(),
@@ -374,10 +376,11 @@ fun LibraryScreen(
             )
 
             val homeListState = rememberLazyListState()
-            val quickResumeItems = remember(allTracks, playlists) {
+            val quickResumeItems = remember(allTracks, playlists, recentStreamedTracks) {
                 com.example.ui.components.buildQuickResumeItems(
                     allTracks = allTracks,
-                    playlists = playlists
+                    playlists = playlists,
+                    recentStreamedTracks = recentStreamedTracks
                 )
             }
 
@@ -480,6 +483,10 @@ fun LibraryScreen(
                                         val idx = allTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                                         val queue = if (allTracks.isNotEmpty()) allTracks else listOf(track)
                                         onPlayTrackAt(queue, idx, false)
+                                    },
+                                    onPlayQuickResumeStreamedTrack = { recent ->
+                                        val online = recent.toOnlineTrack()
+                                        onStreamOnlineTrack(online, listOf(online))
                                     },
                                     onOpenLocalPlaylist = onOpenPlaylist,
                                     onResolveArtistAvatar = onResolveArtistAvatar,

@@ -6,6 +6,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +32,9 @@ class ConnectivityObserver(context: Context) {
 
     @Volatile
     private var lastStreamSlowdownAtMs: Long = 0L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val slowdownExpireRunnable = Runnable { refreshAllStates() }
 
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -90,6 +95,8 @@ class ConnectivityObserver(context: Context) {
      */
     fun reportStreamSlowdown() {
         lastStreamSlowdownAtMs = System.currentTimeMillis()
+        mainHandler.removeCallbacks(slowdownExpireRunnable)
+        mainHandler.postDelayed(slowdownExpireRunnable, SLOWDOWN_COOLDOWN_MS + 250L)
         refreshAllStates()
     }
 

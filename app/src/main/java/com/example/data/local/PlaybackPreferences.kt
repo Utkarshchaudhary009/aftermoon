@@ -127,6 +127,30 @@ data class SavedPlaybackSession(
     val savedAtMs: Long = System.currentTimeMillis()
 )
 
+data class RecentStreamedTrack(
+    val id: String,
+    val title: String,
+    val artists: String,
+    val albumName: String = "",
+    val releaseYear: String = "",
+    val durationMs: Long = 0L,
+    val coverUrl: String? = null,
+    val trackUrl: String = "",
+    val playedAtMs: Long = System.currentTimeMillis()
+) {
+    fun toOnlineTrack(): com.example.data.api.OnlineTrack = com.example.data.api.OnlineTrack(
+        id = id,
+        title = title,
+        artists = artists,
+        albumName = albumName,
+        releaseYear = releaseYear,
+        durationMs = durationMs,
+        explicit = false,
+        coverUrl = coverUrl,
+        trackUrl = trackUrl
+    )
+}
+
 enum class AutoDownloadMode(val value: Int, val label: String) {
     ALWAYS(0, "Always"),
     WIFI_ONLY(1, "Wi-Fi Only"),
@@ -244,7 +268,8 @@ data class PlaybackSettings(
     val libraryProtectionCardDismissedAtMs: Long = 0L,
     val dismissedUpdateBuildNumber: Int = 0,
     val hasPromptedAutoAudioPermission: Boolean = false,
-    val themeUpdatedAtMs: Long = 0L
+    val themeUpdatedAtMs: Long = 0L,
+    val recentStreamedTracks: List<RecentStreamedTrack> = emptyList()
 ) {
     val activeCustomTheme: CustomThemePreset?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -288,6 +313,7 @@ class PlaybackPreferences(private val context: Context) {
         val DISMISSED_UPDATE_BUILD_NUMBER = intPreferencesKey("dismissed_update_build_number")
         val HAS_PROMPTED_AUTO_AUDIO_PERMISSION = booleanPreferencesKey("has_prompted_auto_audio_permission")
         val THEME_UPDATED_AT_MS = longPreferencesKey("theme_updated_at_ms")
+        val RECENT_STREAMED_TRACKS_JSON = stringPreferencesKey("recent_streamed_tracks_json_v1")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -352,8 +378,23 @@ class PlaybackPreferences(private val context: Context) {
             libraryProtectionCardDismissedAtMs = prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] ?: 0L,
             dismissedUpdateBuildNumber = prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] ?: 0,
             hasPromptedAutoAudioPermission = prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] ?: false,
-            themeUpdatedAtMs = prefs[Keys.THEME_UPDATED_AT_MS] ?: 0L
+            themeUpdatedAtMs = prefs[Keys.THEME_UPDATED_AT_MS] ?: 0L,
+            recentStreamedTracks = decodeRecentStreamedTracks(prefs[Keys.RECENT_STREAMED_TRACKS_JSON].orEmpty())
         )
+    }
+
+    suspend fun recordRecentStreamedTrack(track: RecentStreamedTrack) {
+        if (track.title.isBlank()) return
+        val normalizedKey = "${track.title.trim().lowercase()}|${track.artists.trim().lowercase()}"
+        context.playbackDataStore.edit { prefs ->
+            val current = decodeRecentStreamedTracks(prefs[Keys.RECENT_STREAMED_TRACKS_JSON].orEmpty())
+            val filtered = current.filterNot { existing ->
+                (track.id.isNotBlank() && existing.id == track.id) ||
+                    "${existing.title.trim().lowercase()}|${existing.artists.trim().lowercase()}" == normalizedKey
+            }
+            val updated = (listOf(track) + filtered).take(MAX_RECENT_STREAMED_TRACKS)
+            prefs[Keys.RECENT_STREAMED_TRACKS_JSON] = encodeRecentStreamedTracks(updated)
+        }
     }
 
     suspend fun setDismissedUpdateBuildNumber(buildNumber: Int) {
@@ -986,6 +1027,55 @@ class PlaybackPreferences(private val context: Context) {
                     savedAtMs = obj.optLong("savedAtMs", 0L)
                 )
             }.getOrNull()
+        }
+
+        private const val MAX_RECENT_STREAMED_TRACKS = 12
+
+        fun encodeRecentStreamedTracks(tracks: List<RecentStreamedTrack>): String {
+            val arr = JSONArray()
+            tracks.take(MAX_RECENT_STREAMED_TRACKS).forEach { track ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", track.id)
+                        put("title", track.title)
+                        put("artists", track.artists)
+                        put("albumName", track.albumName)
+                        put("releaseYear", track.releaseYear)
+                        put("durationMs", track.durationMs)
+                        if (!track.coverUrl.isNullOrBlank()) put("coverUrl", track.coverUrl)
+                        put("trackUrl", track.trackUrl)
+                        put("playedAtMs", track.playedAtMs)
+                    }
+                )
+            }
+            return arr.toString()
+        }
+
+        fun decodeRecentStreamedTracks(raw: String): List<RecentStreamedTrack> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val title = obj.optString("title").trim()
+                        if (title.isBlank()) continue
+                        add(
+                            RecentStreamedTrack(
+                                id = obj.optString("id", "").ifBlank { "${title.lowercase()}|$i" },
+                                title = title,
+                                artists = obj.optString("artists", "Unknown Artist"),
+                                albumName = obj.optString("albumName", ""),
+                                releaseYear = obj.optString("releaseYear", ""),
+                                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                                coverUrl = obj.optString("coverUrl").takeIf { it.isNotBlank() },
+                                trackUrl = obj.optString("trackUrl", ""),
+                                playedAtMs = obj.optLong("playedAtMs", 0L)
+                            )
+                        )
+                    }
+                }.take(MAX_RECENT_STREAMED_TRACKS)
+            }.getOrDefault(emptyList())
         }
     }
 }

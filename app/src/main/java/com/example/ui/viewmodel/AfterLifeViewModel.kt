@@ -26,6 +26,7 @@ import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
+import com.example.data.local.RecentStreamedTrack
 import com.example.data.local.SavedPlaybackSession
 import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
@@ -752,7 +753,8 @@ class AfterLifeViewModel(
                 }
         }
         // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
-        // local & streamed songs) AND save streamed songs in full in the background.
+        // local & streamed songs), record streamed tracks for Home 2x3 Quick Resume, AND
+        // save streamed songs in full in the background.
         viewModelScope.launch {
             playbackState
                 .map { it.currentTrack }
@@ -761,12 +763,13 @@ class AfterLifeViewModel(
                     if (activeTrack == null) return@collect
                     ensureSyncedLyricsForTrack(activeTrack, force = false)
                     if (activeTrack.sourceType == TrackSourceType.ONLINE_STREAM) {
+                        recordRecentStreamedTrackForHome(activeTrack)
                         scheduleBackgroundFullDownloadForStream(activeTrack)
                     }
                 }
         }
-        // Predictive next-track pre-warming: once the active song is playing smoothly, cache
-        // the first ~1 MB of the upcoming online track into SimpleCache for instant transitions.
+        // Predictive next-track pre-warming (Wi-Fi only): once the active song is playing smoothly
+        // on unmetered Wi-Fi, cache the first ~1 MB of the upcoming online track into SimpleCache.
         viewModelScope.launch {
             playbackState
                 .map { state ->
@@ -785,11 +788,11 @@ class AfterLifeViewModel(
                 .collect { (_, nextStreamUrl, isPlayingSteady) ->
                     nextTrackPrewarmJob?.cancel()
                     if (!isPlayingSteady || nextStreamUrl.isNullOrBlank()) return@collect
-                    if (!connectivityObserver.isCurrentlyOnline()) return@collect
+                    if (!connectivityObserver.isCurrentlyOnUnmeteredWifi()) return@collect
                     if (connectivityObserver.currentNetworkTier() == NetworkQualityTier.SLOW) return@collect
                     nextTrackPrewarmJob = viewModelScope.launch {
                         delay(3_000L)
-                        if (connectivityObserver.isCurrentlyOnline() &&
+                        if (connectivityObserver.isCurrentlyOnUnmeteredWifi() &&
                             connectivityObserver.currentNetworkTier() != NetworkQualityTier.SLOW
                         ) {
                             StreamCacheManager.prewarmTrackHead(appContext, nextStreamUrl)
@@ -797,20 +800,22 @@ class AfterLifeViewModel(
                     }
                 }
         }
-        // Runtime slow-stream step-down: if an online stream stalls buffering for >10s,
-        // flag a temporary 5-minute slowdown so subsequent tracks automatically pick lighter audio.
+        // Runtime slow-stream step-down: distinguishes ~15s cold server fetches from genuine
+        // network stalls (8s threshold for mid-playback rebuffers, 22s threshold for cold startup).
         viewModelScope.launch {
             playbackState
                 .map { state ->
                     val isOnlineStream = state.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM
-                    isOnlineStream to state.isBuffering
+                    Triple(state.currentTrack?.id, isOnlineStream, state.isBuffering)
                 }
                 .distinctUntilChanged()
-                .collect { (isOnlineStream, isBuffering) ->
+                .collect { (_, isOnlineStream, isBuffering) ->
                     streamSlowdownMonitorJob?.cancel()
                     if (isOnlineStream && isBuffering) {
+                        val isMidPlaybackRebuffer = playbackState.value.positionMs >= 2_000L
+                        val stallThresholdMs = if (isMidPlaybackRebuffer) 8_000L else 22_000L
                         streamSlowdownMonitorJob = viewModelScope.launch {
-                            delay(10_000L)
+                            delay(stallThresholdMs)
                             val latest = playbackState.value
                             if (latest.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM &&
                                 latest.isBuffering
@@ -2396,11 +2401,12 @@ class AfterLifeViewModel(
                 runCatching { appContext.imageLoader.memoryCache?.clear() }
                 runCatching { appContext.imageLoader.diskCache?.clear() }
                 ArtworkSwatchCache.clear()
+                StreamCacheManager.clearCache(appContext)
             }
             val remainingBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
             _imageCacheSizeLabel.value = if (remainingBytes <= 0L) "0 KB" else formatByteSize(remainingBytes)
             _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
-            showSnackbar("Image cache cleared")
+            showSnackbar("Artwork & stream cache cleared")
         }
     }
 
@@ -2416,7 +2422,8 @@ class AfterLifeViewModel(
         val memBytes = runCatching {
             appContext.imageLoader.memoryCache?.size?.toLong() ?: 0L
         }.getOrDefault(0L)
-        return (diskBytes + memBytes).coerceAtLeast(0L)
+        val streamBytes = StreamCacheManager.cacheSizeBytes(appContext)
+        return (diskBytes + memBytes + streamBytes).coerceAtLeast(0L)
     }
 
     // --- Cloud Sync Actions (Managed by LocalSyncService + WorkManager) ---
@@ -2923,10 +2930,10 @@ class AfterLifeViewModel(
 
     // --- Playlist & Mix Actions (Local SQLite First + Auto-Sync When Signed In) ---
 
-    fun openPlaylist(playlistId: Long?, playRandomTrack: Boolean = true) {
+    fun openPlaylist(playlistId: Long?, playRandomTrack: Boolean = false) {
         _selectedSuggestedPlaylistId.value = null
         _selectedPlaylistId.value = playlistId
-        // Never interrupt a song that is already playing — only auto-play when nothing is playing.
+        // Only play when explicitly requested; browsing a playlist while paused must never auto-start audio.
         if (playlistId != null && playRandomTrack && !playbackState.value.isPlaying) {
             viewModelScope.launch {
                 val tracks = runCatching {
@@ -2945,13 +2952,6 @@ class AfterLifeViewModel(
     fun openSuggestedMix(mix: SuggestedPlaylist) {
         _selectedPlaylistId.value = null
         _selectedSuggestedPlaylistId.value = mix.id
-        // Never interrupt a song that is already playing — only auto-play when nothing is playing.
-        if (mix.tracks.isNotEmpty() && !playbackState.value.isPlaying) {
-            val randomIndex = mix.tracks.indices.random()
-            playbackController.setPlaybackSourceContext("mix")
-            playbackController.playTracks(mix.tracks, randomIndex, shuffle = false)
-            recordTrackPlay()
-        }
     }
 
     fun closeSuggestedMix() {
@@ -3504,6 +3504,24 @@ class AfterLifeViewModel(
     }
 
     // --- Direct Online Streaming (Adaptive quality + instant start + SimpleCache + deferred auto-save) ---
+
+    private fun recordRecentStreamedTrackForHome(activeTrack: TrackEntity) {
+        val online = streamingTracksById[activeTrack.id]
+        val entry = RecentStreamedTrack(
+            id = online?.id ?: activeTrack.spotifyTrackId ?: activeTrack.id.toString(),
+            title = online?.title?.takeIf { it.isNotBlank() } ?: activeTrack.title,
+            artists = online?.artists?.takeIf { it.isNotBlank() } ?: activeTrack.artist,
+            albumName = online?.albumName?.ifBlank { activeTrack.album } ?: activeTrack.album,
+            releaseYear = online?.releaseYear?.ifBlank { activeTrack.releaseYear } ?: activeTrack.releaseYear,
+            durationMs = online?.durationMs?.takeIf { it > 0L } ?: activeTrack.durationMs,
+            coverUrl = online?.coverUrl ?: activeTrack.coverArtPath,
+            trackUrl = online?.trackUrl.orEmpty(),
+            playedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            runCatching { playbackPreferences.recordRecentStreamedTrack(entry) }
+        }
+    }
 
     private fun resolveAdaptiveStreamFormat(): String =
         StreamingQualityMode.resolveApiFormat(

@@ -35,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -69,6 +71,7 @@ import com.example.data.api.ArtistBio
 import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlineTrack
 import com.example.data.api.SimilarArtistItem
+import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
 import com.example.playback.ActiveTrackStatus
@@ -607,6 +610,74 @@ fun ArtistTopSongRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+
+        Spacer(Modifier.width(4.dp))
+
+        val isDownloading = downloadTask != null && downloadTask.status in setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RESOLVING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.TAGGING
+        )
+
+        when {
+            savedTrack != null -> {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("song_saved_${song.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = "Saved offline",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            isDownloading -> {
+                IconButton(
+                    onClick = onOpenDownloads,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("song_downloading_${song.id}")
+                ) {
+                    val progress = downloadTask!!.progressPercent
+                    if (progress in 1..99) {
+                        CircularProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                IconButton(
+                    onClick = onDownload,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("song_download_${song.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = "Download ${song.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
         }
     }
 }

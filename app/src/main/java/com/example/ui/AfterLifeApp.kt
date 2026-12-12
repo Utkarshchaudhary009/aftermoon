@@ -471,6 +471,7 @@ fun AfterLifeApp(
                         allTracksCount = allTracks.size,
                         tracks = filteredTracks,
                         playlists = playlists,
+                        recentStreamedTracks = appSettings.recentStreamedTracks,
                         artists = libraryArtists,
                         artistAvatarUrls = artistAvatarUrls,
                         settledArtistAvatars = settledArtistAvatars,
@@ -528,8 +529,7 @@ fun AfterLifeApp(
                         onExportTrackToPublicMusic = viewModel::exportTrackToPublicMusic,
                         onDeleteTrack = viewModel::deleteTrack,
                         onOpenPlaylist = { id ->
-                            ensureNotificationPermission()
-                            viewModel.openPlaylist(id, playRandomTrack = true)
+                            viewModel.openPlaylist(id, playRandomTrack = false)
                         },
                         onOpenSuggestedMix = { mix ->
                             ensureNotificationPermission()
@@ -779,8 +779,7 @@ fun AfterLifeApp(
                         onOpenPlaylist = { playlistId ->
                             isSearchOpen = false
                             viewModel.clearUnifiedSearch()
-                            ensureNotificationPermission()
-                            viewModel.openPlaylist(playlistId, playRandomTrack = true)
+                            viewModel.openPlaylist(playlistId, playRandomTrack = false)
                         },
                         onOpenOnlineAlbum = { album ->
                             viewModel.openAlbum(album)

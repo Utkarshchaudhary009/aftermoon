@@ -123,6 +123,7 @@ class PlaybackController(
     private var crossfadeFadeInJob: Job? = null
     private var interTrackGapJob: Job? = null
     private var codecRecoveryJob: Job? = null
+    private var playTracksJob: Job? = null
     private var codecRecoveryAttempts: Int = 0
     private var crossfadeTriggeredIndex: Int = -1
 
@@ -267,6 +268,15 @@ class PlaybackController(
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) {
+                codecRecoveryJob?.cancel()
+                codecRecoveryJob = null
+                interTrackGapJob?.cancel()
+                interTrackGapJob = null
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _uiState.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
@@ -368,15 +378,31 @@ class PlaybackController(
             }
 
             val controller = mediaController
+            val shouldResumePlayback = controller != null &&
+                controller.playWhenReady &&
+                controller.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             if (isRecoverableCodecError && controller != null && codecRecoveryAttempts < 2 && controller.mediaItemCount > 0) {
+                if (!shouldResumePlayback) {
+                    // Android frequently reclaims idle hardware codecs while paused in the background;
+                    // never auto-resume a paused track.
+                    codecRecoveryJob?.cancel()
+                    codecRecoveryJob = null
+                    Log.d(TAG, "Ignoring background MediaCodec reclaim while paused")
+                    return
+                }
                 codecRecoveryAttempts++
                 val resumeIndex = controller.currentMediaItemIndex.coerceIn(0, controller.mediaItemCount - 1)
                 val resumePos = controller.currentPosition.coerceAtLeast(0L)
-                Log.w(TAG, "MediaCodec released by resource manager; recovering playback (attempt $codecRecoveryAttempts)")
+                Log.w(TAG, "MediaCodec released by resource manager; recovering active playback (attempt $codecRecoveryAttempts)")
                 codecRecoveryJob?.cancel()
                 codecRecoveryJob = scope.launch {
                     delay(300L)
-                    if (isActive && mediaController === controller && controller.mediaItemCount > 0) {
+                    if (isActive &&
+                        mediaController === controller &&
+                        controller.mediaItemCount > 0 &&
+                        controller.playWhenReady &&
+                        controller.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                    ) {
                         controller.seekTo(resumeIndex, resumePos)
                         controller.prepare()
                         controller.play()
@@ -452,7 +478,8 @@ class PlaybackController(
         autoPlay: Boolean = true
     ) {
         if (tracks.isEmpty()) return
-        scope.launch {
+        playTracksJob?.cancel()
+        playTracksJob = scope.launch {
             val controller = connectToService() ?: return@launch
             val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
             val safePos = startPositionMs.coerceAtLeast(0L)
@@ -506,9 +533,12 @@ class PlaybackController(
                 if (controller.playbackState == Player.STATE_ENDED) {
                     controller.seekTo(0, 0L)
                 }
-                if (!controller.isPlaying) controller.play()
+                if (!controller.playWhenReady) controller.play()
             } else {
-                if (controller.isPlaying) controller.pause()
+                resetAudioTransitionState(controller)
+                if (controller.playWhenReady || controller.isPlaying) {
+                    controller.pause()
+                }
             }
         }
     }
@@ -523,7 +553,8 @@ class PlaybackController(
         playlistId: Long? = null
     ) {
         if (tracks.isEmpty()) return
-        scope.launch {
+        playTracksJob?.cancel()
+        playTracksJob = scope.launch {
             val controller = connectToService() ?: return@launch
             val smartOrdered = SmartShuffler.shufflePrioritizingLeastPlayed(tracks)
 
@@ -582,11 +613,17 @@ class PlaybackController(
                 }
                 return@launch
             }
-            if (controller.isPlaying) {
+            // Check playWhenReady (not just isPlaying) so tapping Pause while buffering or
+            // audio-focus suppressed genuinely pauses instead of re-arming playback.
+            if (controller.playWhenReady || controller.isPlaying) {
+                resetAudioTransitionState(controller)
                 controller.pause()
             } else {
                 if (controller.playbackState == Player.STATE_ENDED) {
                     controller.seekTo(0, 0L)
+                }
+                if (controller.playbackState == Player.STATE_IDLE) {
+                    controller.prepare()
                 }
                 controller.play()
             }
@@ -878,7 +915,8 @@ class PlaybackController(
     fun appendTracksToActiveQueue(expectedLeadTrackId: Long, tracks: List<TrackEntity>) {
         if (tracks.isEmpty()) return
         scope.launch {
-            val controller = mediaController ?: return@launch
+            playTracksJob?.join()
+            val controller = connectToService() ?: return@launch
             if (queueTracks.isEmpty() || queueTracks.firstOrNull()?.id != expectedLeadTrackId) {
                 return@launch
             }
@@ -1087,6 +1125,8 @@ class PlaybackController(
         crossfadeFadeInJob = null
         interTrackGapJob?.cancel()
         interTrackGapJob = null
+        codecRecoveryJob?.cancel()
+        codecRecoveryJob = null
         crossfadeTriggeredIndex = -1
         controller?.volume = 1f
     }
@@ -1190,7 +1230,8 @@ class PlaybackController(
     private fun inferStreamMimeType(uri: Uri): String? {
         val formatParam = runCatching { uri.getQueryParameter("format")?.lowercase() }.getOrNull()
         return when (formatParam) {
-            "m4a", "aac", "alac", "alac-16", "alac-24" -> MimeTypes.AUDIO_MP4
+            // Do NOT force AUDIO_MP4 for "aac" in case the server emits raw ADTS AAC instead of MP4.
+            "m4a", "alac", "alac-16", "alac-24" -> MimeTypes.AUDIO_MP4
             "flac", "lossless-16", "lossless-24" -> MimeTypes.AUDIO_FLAC
             "mp3" -> MimeTypes.AUDIO_MPEG
             else -> null

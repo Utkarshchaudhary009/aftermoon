@@ -79,8 +79,8 @@
     <string name="settings_min_duration_subtitle">Skip short clips, alerts, and quick voice memos</string>
     <string name="settings_cleanup_recordings">Clean Up Recordings Now</string>
     <string name="settings_cleanup_recordings_subtitle">Remove detected recordings from library (keeps files on phone)</string>
-    <string name="settings_clear_image_cache">Clear Image Cache</string>
-    <string name="settings_clear_image_cache_subtitle">Free cached cover art &amp; portraits • %1$s used</string>
+    <string name="settings_clear_image_cache">Clear Cache</string>
+    <string name="settings_clear_image_cache_subtitle">Free cached artwork &amp; audio streams • %1$s used</string>
     <string name="settings_supported_formats">Supports FLAC, WAV, AIFF, OPUS, M4A, MP3, OGG, AAC</string>
 
     <!-- Lyrics -->

@@ -102,6 +102,7 @@ fun LazyListScope.homeEndlessFeedItems(
     onGoToLibrary: () -> Unit,
     onOpenLikedSongs: () -> Unit,
     onPlayQuickResumeTrack: (com.example.data.local.TrackEntity) -> Unit,
+    onPlayQuickResumeStreamedTrack: (com.example.data.local.RecentStreamedTrack) -> Unit = {},
     onOpenLocalPlaylist: (Long) -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
@@ -114,7 +115,7 @@ fun LazyListScope.homeEndlessFeedItems(
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
-    // 0. Personal 2x3 Quick Resume Grid (Liked Songs, Playlists, Recent Tracks — zero overlap with Mixes)
+    // 0. Personal 2x3 Quick Resume Grid (Liked Songs, Playlists, Recent Local + Streamed Tracks)
     if (quickResumeItems.isNotEmpty()) {
         item(key = "home_quick_resume", contentType = "quick_resume_grid") {
             Spacer(Modifier.height(6.dp))
@@ -123,6 +124,7 @@ fun LazyListScope.homeEndlessFeedItems(
                 activeTrackStatus = activeTrackStatus,
                 onOpenLikedSongs = onOpenLikedSongs,
                 onPlayTrack = onPlayQuickResumeTrack,
+                onPlayStreamedTrack = onPlayQuickResumeStreamedTrack,
                 onOpenPlaylist = onOpenLocalPlaylist
             )
             Spacer(Modifier.height(14.dp))
