@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.update.AppUpdateChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -258,6 +259,7 @@ data class PlaybackSettings(
     val recommendationApiBaseUrl: String = "",
     val githubUpdateRepo: String = "",
     val autoCheckAppUpdates: Boolean = true,
+    val appUpdateChannel: AppUpdateChannel = AppUpdateChannel.installedBuildChannel(),
     val selectedOnboardingArtists: List<String> = emptyList(),
     val hasCompletedArtistOnboarding: Boolean = false,
     val autoRestoreCloudOnWifi: Boolean = false,
@@ -301,6 +303,7 @@ class PlaybackPreferences(private val context: Context) {
         val RECOMMENDATION_API_BASE_URL = stringPreferencesKey("recommendation_api_base_url")
         val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
         val AUTO_CHECK_APP_UPDATES = booleanPreferencesKey("auto_check_app_updates")
+        val APP_UPDATE_CHANNEL = stringPreferencesKey("app_update_channel")
         val SELECTED_ONBOARDING_ARTISTS = stringPreferencesKey("selected_onboarding_artists")
         val HAS_COMPLETED_ARTIST_ONBOARDING = booleanPreferencesKey("has_completed_artist_onboarding")
         val AUTO_RESTORE_CLOUD_ON_WIFI = booleanPreferencesKey("auto_restore_cloud_on_wifi")
@@ -368,6 +371,9 @@ class PlaybackPreferences(private val context: Context) {
             recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim(),
             githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO].orEmpty().trim(),
             autoCheckAppUpdates = prefs[Keys.AUTO_CHECK_APP_UPDATES] ?: true,
+            appUpdateChannel = prefs[Keys.APP_UPDATE_CHANNEL]
+                ?.let { AppUpdateChannel.fromKey(it) }
+                ?: AppUpdateChannel.installedBuildChannel(),
             selectedOnboardingArtists = parsedOnboarding,
             hasCompletedArtistOnboarding = prefs[Keys.HAS_COMPLETED_ARTIST_ONBOARDING] ?: false,
             autoRestoreCloudOnWifi = prefs[Keys.AUTO_RESTORE_CLOUD_ON_WIFI] ?: false,
@@ -662,6 +668,15 @@ class PlaybackPreferences(private val context: Context) {
 
     suspend fun setAutoCheckAppUpdates(enabled: Boolean) {
         context.playbackDataStore.edit { it[Keys.AUTO_CHECK_APP_UPDATES] = enabled }
+    }
+
+    suspend fun setAppUpdateChannel(channel: AppUpdateChannel) {
+        context.playbackDataStore.edit { it[Keys.APP_UPDATE_CHANNEL] = channel.key }
+    }
+
+    suspend fun getAppUpdateChannelOnce(): AppUpdateChannel {
+        val stored = context.playbackDataStore.data.first()[Keys.APP_UPDATE_CHANNEL]
+        return stored?.let { AppUpdateChannel.fromKey(it) } ?: AppUpdateChannel.installedBuildChannel()
     }
 
     suspend fun setSelectedOnboardingArtists(artists: List<String>) {

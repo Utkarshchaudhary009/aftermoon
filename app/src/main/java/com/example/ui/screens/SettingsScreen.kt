@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -118,6 +119,7 @@ import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
 import com.example.data.local.DownloadFormatOption
+import com.example.data.update.AppUpdateChannel
 import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.sync.LocalSyncStatus
@@ -225,6 +227,7 @@ fun SettingsScreen(
     memorySnapshot: AppMemorySnapshot,
     tasteProfile: UserTasteProfile,
     autoCheckAppUpdates: Boolean,
+    appUpdateChannel: AppUpdateChannel = AppUpdateChannel.installedBuildChannel(),
     appUpdateState: AppUpdateState,
     onBack: () -> Unit,
     onSyncNow: () -> Unit,
@@ -252,6 +255,7 @@ fun SettingsScreen(
     onImportFiles: () -> Unit,
     onImportFolder: () -> Unit,
     onAutoCheckAppUpdatesChange: (Boolean) -> Unit,
+    onAppUpdateChannelChange: (AppUpdateChannel) -> Unit = {},
     onCheckForAppUpdate: () -> Unit,
     onOpenUpdateDownloadUrl: (String) -> Unit,
     appUpdateInstallState: com.example.data.update.AppUpdateInstallState = com.example.data.update.AppUpdateInstallState.Idle,
@@ -875,12 +879,25 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Update ready: ${readyUpdate.displayVersion}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Update ready: ${readyUpdate.displayVersion}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (readyUpdate.isBeta) {
+                                                com.example.ui.components.BetaChannelPill(
+                                                    modifier = Modifier.testTag("settings_overview_update_beta_pill")
+                                                )
+                                            }
+                                        }
                                         val meta = buildString {
                                             if (readyUpdate.apkSizeBytes > 0L) append(formatApkSize(readyUpdate.apkSizeBytes))
                                             if (readyUpdate.publishedAt.isNotBlank()) {
@@ -1198,7 +1215,12 @@ fun SettingsScreen(
                         AutoDownloadMode.ALWAYS -> "Auto-save all"
                     }
                     val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel · ${downloadFormat.label}"
-                    val systemSummary = "Cache $imageCacheSizeLabel · v${BuildConfig.VERSION_NAME}"
+                    val isBetaTrackActive = appUpdateChannel == AppUpdateChannel.BETA ||
+                        AppUpdateChannel.installedBuildChannel() == AppUpdateChannel.BETA
+                    val systemSummary = buildString {
+                        append("Cache $imageCacheSizeLabel · v${BuildConfig.VERSION_NAME}")
+                        if (isBetaTrackActive) append(" · Beta")
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsSectionHeader(title = stringResource(R.string.settings_utilities_section))
@@ -2620,6 +2642,9 @@ fun SettingsScreen(
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            val installedChannel = remember { AppUpdateChannel.installedBuildChannel() }
+                            val showSettingsBetaPill = installedChannel == AppUpdateChannel.BETA ||
+                                appUpdateChannel == AppUpdateChannel.BETA
                             val currentBuildSummary = remember {
                                 buildString {
                                     append("v${BuildConfig.VERSION_NAME}")
@@ -2628,6 +2653,9 @@ fun SettingsScreen(
                                     }
                                     if (BuildConfig.BUILD_COMMIT_SHA.isNotBlank()) {
                                         append(" (${BuildConfig.BUILD_COMMIT_SHA.take(7)})")
+                                    }
+                                    if (installedChannel == AppUpdateChannel.BETA) {
+                                        append(" • Beta")
                                     }
                                 }
                             }
@@ -2643,12 +2671,22 @@ fun SettingsScreen(
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "GitHub Release Builds",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "GitHub Release Builds",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (showSettingsBetaPill) {
+                                            com.example.ui.components.BetaChannelPill(
+                                                modifier = Modifier.testTag("settings_system_beta_pill")
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "Installed: $currentBuildSummary",
                                         style = MaterialTheme.typography.bodySmall,
@@ -2657,13 +2695,88 @@ fun SettingsScreen(
                                 }
                             }
 
+                            // Visible Stable / Beta Release Channel Switcher
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_update_channel),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_update_channel_switcher")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        AppUpdateChannel.entries.forEach { option ->
+                                            val selected = appUpdateChannel == option
+                                            val activeContainer = if (option == AppUpdateChannel.BETA) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
+                                            val activeContent = if (option == AppUpdateChannel.BETA) {
+                                                MaterialTheme.colorScheme.onTertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            }
+                                            Surface(
+                                                onClick = {
+                                                    if (!selected) onAppUpdateChannelChange(option)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (selected) activeContainer else Color.Transparent,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("settings_update_channel_${option.key}")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = if (option == AppUpdateChannel.BETA) {
+                                                            stringResource(R.string.settings_channel_beta)
+                                                        } else {
+                                                            stringResource(R.string.settings_channel_stable)
+                                                        },
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (selected) activeContent else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = if (appUpdateChannel == AppUpdateChannel.BETA) {
+                                        stringResource(R.string.settings_channel_beta_desc)
+                                    } else {
+                                        stringResource(R.string.settings_channel_stable_desc)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
                             Button(
                                 onClick = onCheckForAppUpdate,
                                 enabled = appUpdateState !is AppUpdateState.Checking,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp)
+                                    .height(48.dp)
                                     .testTag("settings_check_updates_btn")
                             ) {
                                 if (appUpdateState is AppUpdateState.Checking) {
@@ -2725,12 +2838,25 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(12.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text(
-                                                text = "Update ready: ${rel.displayVersion}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Update ready: ${rel.displayVersion}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (rel.isBeta) {
+                                                    com.example.ui.components.BetaChannelPill(
+                                                        modifier = Modifier.testTag("settings_system_update_beta_pill")
+                                                    )
+                                                }
+                                            }
                                             val meta = buildString {
                                                 if (rel.apkSizeBytes > 0L) append(formatApkSize(rel.apkSizeBytes))
                                                 if (rel.publishedAt.isNotBlank()) {
@@ -2767,11 +2893,19 @@ fun SettingsScreen(
                                 }
 
                                 is AppUpdateState.UpToDate -> {
-                                    Text(
-                                        text = "Up to date${appUpdateState.checkedRelease?.displayVersion?.let { " ($it)" } ?: ""}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    if (appUpdateState.awaitingNextStable) {
+                                        Text(
+                                            text = stringResource(R.string.update_awaiting_next_stable),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Up to date (${appUpdateState.channel.label})${appUpdateState.checkedRelease?.displayVersion?.let { " • $it" } ?: ""}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
 
                                 is AppUpdateState.Error -> {

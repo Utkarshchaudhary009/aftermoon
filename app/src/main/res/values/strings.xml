@@ -193,4 +193,11 @@
     <string name="update_whats_new">What’s New</string>
     <string name="update_later">Not Now</string>
     <string name="update_now_cta">Update Now</string>
+    <string name="badge_beta">BETA</string>
+    <string name="settings_update_channel">Release Channel</string>
+    <string name="settings_channel_stable">Stable</string>
+    <string name="settings_channel_beta">Beta</string>
+    <string name="settings_channel_stable_desc">Verified releases for everyday listening. Switching back from a newer Beta moves you to Stable on the next Stable build.</string>
+    <string name="settings_channel_beta_desc">Early pre-releases before Stable. Installs in-place with your library &amp; login untouched.</string>
+    <string name="update_awaiting_next_stable">Ahead on Beta • You’ll automatically move to Stable on the next Stable release.</string>
 </resources>

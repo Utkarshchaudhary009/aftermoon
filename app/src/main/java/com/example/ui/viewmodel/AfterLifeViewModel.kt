@@ -52,6 +52,7 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.download.PublicMusicExporter
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
+import com.example.data.update.AppUpdateChannel
 import com.example.data.update.AppUpdateState
 import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.ActiveTrackStatus
@@ -1006,7 +1007,10 @@ class AfterLifeViewModel(
             .ifBlank { GitHubAppUpdateChecker.DEFAULT_GITHUB_REPO }
     }
 
-    fun checkForAppUpdate(silent: Boolean = false) {
+    fun checkForAppUpdate(
+        silent: Boolean = false,
+        channelOverride: AppUpdateChannel? = null
+    ) {
         if (!connectivityObserver.isCurrentlyOnline()) {
             _appUpdateState.value = AppUpdateState.Idle
             if (!silent) {
@@ -1017,15 +1021,24 @@ class AfterLifeViewModel(
         val repo = effectiveGithubUpdateRepo()
         appUpdateCheckJob?.cancel()
         appUpdateCheckJob = viewModelScope.launch {
+            val targetChannel = channelOverride ?: playbackPreferences.getAppUpdateChannelOnce()
             _appUpdateState.value = AppUpdateState.Checking
-            val state = appUpdateChecker.checkLatestRelease(repo)
+            val state = appUpdateChecker.checkLatestRelease(repo, targetChannel)
             _appUpdateState.value = state
             if (!silent) {
                 when (state) {
-                    is AppUpdateState.UpdateAvailable ->
-                        showSnackbar("Update available: ${state.release.displayVersion}")
-                    is AppUpdateState.UpToDate ->
-                        showSnackbar("You're on the latest build")
+                    is AppUpdateState.UpdateAvailable -> {
+                        val prefix = if (state.release.isBeta) "Beta update" else "Update"
+                        showSnackbar("$prefix available: ${state.release.displayVersion}")
+                    }
+                    is AppUpdateState.UpToDate -> {
+                        val message = if (state.awaitingNextStable) {
+                            "Ahead on Beta — you'll get the next Stable build automatically"
+                        } else {
+                            "You're on the latest ${state.channel.label} build"
+                        }
+                        showSnackbar(message)
+                    }
                     is AppUpdateState.Error ->
                         showSnackbar(state.message)
                     else -> Unit
@@ -1037,6 +1050,13 @@ class AfterLifeViewModel(
     fun setAutoCheckAppUpdates(enabled: Boolean) {
         viewModelScope.launch {
             playbackPreferences.setAutoCheckAppUpdates(enabled)
+        }
+    }
+
+    fun setAppUpdateChannel(channel: AppUpdateChannel) {
+        viewModelScope.launch {
+            playbackPreferences.setAppUpdateChannel(channel)
+            checkForAppUpdate(silent = false, channelOverride = channel)
         }
     }
 

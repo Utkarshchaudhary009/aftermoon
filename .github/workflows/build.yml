@@ -3,9 +3,18 @@ name: Build & Publish APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to publish'
+        required: true
+        default: 'beta'
+        type: choice
+        options:
+          - beta
+          - stable
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ github.event.inputs.channel || 'auto' }}
   cancel-in-progress: true
 
 permissions:
@@ -23,6 +32,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve release channel
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.channel || 'beta' }}"
+            SHOULD_PUBLISH="true"
+          elif [ "${{ github.ref }}" = "refs/heads/beta" ]; then
+            CHANNEL="beta"
+            SHOULD_PUBLISH="true"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            CHANNEL="stable"
+            SHOULD_PUBLISH="true"
+          else
+            CHANNEL="beta"
+            SHOULD_PUBLISH="false"
+          fi
+          if [ "$CHANNEL" = "beta" ]; then
+            RELEASE_TAG="beta"
+          else
+            RELEASE_TAG="latest"
+          fi
+          echo "RELEASE_CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "SHOULD_PUBLISH=$SHOULD_PUBLISH" >> "$GITHUB_ENV"
+          echo "Resolved channel=$CHANNEL tag=$RELEASE_TAG publish=$SHOULD_PUBLISH"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -77,6 +111,7 @@ jobs:
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
           -PbuildCommitSha=${{ github.sha }}
           -PbuildRunNumber=${{ github.run_number }}
+          -PbuildChannel=${{ env.RELEASE_CHANNEL }}
           -PgithubRepo=${{ github.repository }}
 
       - name: Prepare APK & version manifest
@@ -86,10 +121,16 @@ jobs:
           APK_SHA256="$(sha256sum dist/AfterLife.apk | awk '{print $1}')"
           CHANGELOG_JSON="$(git log -n 6 --no-merges --pretty=format:'%s' | python3 -c 'import json,sys; lines=[l.strip() for l in sys.stdin if l.strip()]; print(json.dumps(lines))')"
           CHANGELOG_MD="$(git log -n 6 --no-merges --pretty=format:'- %s')"
+          if [ "$RELEASE_CHANNEL" = "beta" ]; then
+            CHANNEL_HEADER="Beta • "
+          else
+            CHANNEL_HEADER=""
+          fi
           cat <<EOF > dist/version.json
           {
             "versionName": "1.0.${{ github.run_number }}",
             "buildNumber": ${{ github.run_number }},
+            "channel": "$RELEASE_CHANNEL",
             "commitSha": "${{ github.sha }}",
             "shortSha": "${GITHUB_SHA::7}",
             "builtAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
@@ -100,10 +141,11 @@ jobs:
           }
           EOF
           cat <<EOF > dist/release_notes.md
-          ### What's New (Build #${{ github.run_number }} • ${GITHUB_SHA::7})
+          ### What's New (${CHANNEL_HEADER}Build #${{ github.run_number }} • ${GITHUB_SHA::7})
           $CHANGELOG_MD
 
           ---
+          Channel: \`$RELEASE_CHANNEL\`
           SHA-256: \`$APK_SHA256\`
           Signed with the persistent After Life release key — installs directly over previous GitHub builds without losing songs, playlists, or login.
           EOF
@@ -111,28 +153,39 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AfterLife-${{ github.sha }}
+          name: AfterLife-${{ env.RELEASE_CHANNEL }}-${{ github.sha }}
           path: dist/AfterLife.apk
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish public release
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: env.SHOULD_PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Recreate the rolling "latest" release on every build so its published
-          # date, target commit, title, notes, and assets all match this run.
-          gh release delete latest \
+          # Recreate the rolling channel release ("beta" pre-release or "latest" stable)
+          # so its published date, target commit, title, notes, and assets all match this run.
+          gh release delete "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --yes --cleanup-tag 2>/dev/null || true
-          gh release create latest \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "After Life — build #${{ github.run_number }}" \
-            --notes-file dist/release_notes.md \
-            --latest
-          gh release upload latest dist/AfterLife.apk dist/version.json \
+
+          if [ "$RELEASE_CHANNEL" = "beta" ]; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "After Life Beta — build #${{ github.run_number }}" \
+              --notes-file dist/release_notes.md \
+              --prerelease
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "After Life — build #${{ github.run_number }}" \
+              --notes-file dist/release_notes.md \
+              --latest
+          fi
+
+          gh release upload "$RELEASE_TAG" dist/AfterLife.apk dist/version.json \
             --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Clean up temporary keystore

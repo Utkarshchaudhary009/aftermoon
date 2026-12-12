@@ -323,12 +323,23 @@ private fun UpdateAvailableNotificationCard(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "New version available",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "New version available",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (release.isBeta) {
+                            BetaChannelPill(modifier = Modifier.testTag("notification_update_beta_pill"))
+                        }
+                    }
                     val sizeLabel = if (release.apkSizeBytes > 0L) {
                         " • " + formatApkSize(release.apkSizeBytes)
                     } else {

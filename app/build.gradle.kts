@@ -15,6 +15,8 @@ android {
   defaultConfig {
     val buildCommitSha = (project.findProperty("buildCommitSha") as? String)?.trim().orEmpty()
     val buildRunNumber = (project.findProperty("buildRunNumber") as? String)?.trim()?.toIntOrNull() ?: 0
+    val buildChannel = (project.findProperty("buildChannel") as? String)?.trim()?.lowercase()
+      ?.takeIf { it == "beta" || it == "stable" } ?: "stable"
     val githubRepo = (project.findProperty("githubRepo") as? String)?.trim()?.ifBlank { null }
       ?: "Utkarshchaudhary009/aftermoon"
 
@@ -26,6 +28,7 @@ android {
 
     buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
     buildConfigField("int", "BUILD_RUN_NUMBER", "$buildRunNumber")
+    buildConfigField("String", "BUILD_CHANNEL", "\"$buildChannel\"")
     buildConfigField("String", "GITHUB_UPDATE_REPO", "\"$githubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

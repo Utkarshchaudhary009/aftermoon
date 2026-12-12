@@ -870,6 +870,7 @@ fun AfterLifeApp(
                 memorySnapshot = memorySnapshot,
                 tasteProfile = userTasteProfile,
                 autoCheckAppUpdates = appSettings.autoCheckAppUpdates,
+                appUpdateChannel = appSettings.appUpdateChannel,
                 appUpdateState = appUpdateState,
                 onBack = { isSettingsOpen = false },
                 onOpenCloudSyncHub = { isCloudSyncHubOpen = true },
@@ -921,6 +922,7 @@ fun AfterLifeApp(
                     folderPicker.launch(null)
                 },
                 onAutoCheckAppUpdatesChange = viewModel::setAutoCheckAppUpdates,
+                onAppUpdateChannelChange = viewModel::setAppUpdateChannel,
                 onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
                 onOpenUpdateDownloadUrl = openExternalUrl,
                 appUpdateInstallState = appUpdateInstallState,

@@ -8,6 +8,18 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+enum class AppUpdateChannel(val key: String, val label: String) {
+    STABLE("stable", "Stable"),
+    BETA("beta", "Beta");
+
+    companion object {
+        fun fromKey(raw: String?): AppUpdateChannel =
+            if (raw.equals(BETA.key, ignoreCase = true)) BETA else STABLE
+
+        fun installedBuildChannel(): AppUpdateChannel = fromKey(BuildConfig.BUILD_CHANNEL)
+    }
+}
+
 data class AppReleaseInfo(
     val repo: String,
     val tagName: String,
@@ -20,8 +32,12 @@ data class AppReleaseInfo(
     val releasePageUrl: String,
     val apkSizeBytes: Long,
     val sha256: String = "",
-    val changelog: List<String> = emptyList()
+    val changelog: List<String> = emptyList(),
+    val channel: AppUpdateChannel = AppUpdateChannel.STABLE
 ) {
+    val isBeta: Boolean
+        get() = channel == AppUpdateChannel.BETA
+
     val shortCommit: String
         get() = commitSha.take(7)
 
@@ -37,19 +53,21 @@ data class AppReleaseInfo(
 sealed interface AppUpdateState {
     data object Idle : AppUpdateState
     data object Checking : AppUpdateState
-    data class UpToDate(val checkedRelease: AppReleaseInfo?) : AppUpdateState
+    data class UpToDate(
+        val checkedRelease: AppReleaseInfo?,
+        val channel: AppUpdateChannel = AppUpdateChannel.STABLE,
+        val awaitingNextStable: Boolean = false
+    ) : AppUpdateState
     data class UpdateAvailable(val release: AppReleaseInfo) : AppUpdateState
     data class Error(val message: String) : AppUpdateState
 }
 
 /**
- * Policy-safe GitHub Releases update checker aligned with `.github/workflows/build.yml`.
+ * Dual-channel GitHub Releases update checker aligned with `.github/workflows/build.yml`.
  *
- * Queries the public GitHub Releases API (`releases/tags/latest`, falling back to `releases/latest`),
- * reads the optional `version.json` manifest published alongside `AfterLife.apk`, and compares
- * build number / commit SHA against the installed build. Never downloads or executes APKs inside
- * the app—Settings and Notifications open the official GitHub APK download URL in the system browser
- * via `Intent.ACTION_VIEW`.
+ * - **Stable channel**: Queries rolling tag `latest` (falling back to non-prerelease `releases/latest`).
+ * - **Beta channel**: Queries both rolling tag `beta` (pre-release) and `latest` (stable) and selects
+ *   whichever carries the higher CI build number, so Beta testers never fall behind a newer Stable promotion.
  */
 class GitHubAppUpdateChecker(baseOkHttpClient: OkHttpClient) {
 
@@ -58,119 +76,198 @@ class GitHubAppUpdateChecker(baseOkHttpClient: OkHttpClient) {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkLatestRelease(rawRepo: String): AppUpdateState = withContext(Dispatchers.IO) {
+    suspend fun checkLatestRelease(
+        rawRepo: String,
+        channel: AppUpdateChannel = AppUpdateChannel.STABLE
+    ): AppUpdateState = withContext(Dispatchers.IO) {
         val repo = normalizeRepoSlug(rawRepo)
             ?: return@withContext AppUpdateState.Error(
                 "Enter your GitHub repository (e.g. username/afterlife) to check for builds."
             )
 
         runCatching {
-            val releaseJson = fetchJson("https://api.github.com/repos/$repo/releases/tags/latest")
-                ?: fetchJson("https://api.github.com/repos/$repo/releases/latest")
-                ?: throw IllegalStateException("No published GitHub release found for $repo")
+            val selectedRelease = when (channel) {
+                AppUpdateChannel.STABLE -> {
+                    fetchReleaseByUrl(
+                        repo = repo,
+                        url = "https://api.github.com/repos/$repo/releases/tags/latest",
+                        fallbackChannel = AppUpdateChannel.STABLE,
+                        allowPrerelease = false
+                    ) ?: fetchReleaseByUrl(
+                        repo = repo,
+                        url = "https://api.github.com/repos/$repo/releases/latest",
+                        fallbackChannel = AppUpdateChannel.STABLE,
+                        allowPrerelease = false
+                    ) ?: throw IllegalStateException("No published Stable release found for $repo")
+                }
 
-            val tagName = releaseJson.optString("tag_name", "latest").trim()
-            val title = releaseJson.optString("name", "Latest Build").trim()
-            val body = releaseJson.optString("body", "").trim()
-            val releasePageUrl = releaseJson.optString("html_url", "https://github.com/$repo/releases").trim()
-            var publishedAt = releaseJson.optString("published_at", "").trim()
-            var commitSha = releaseJson.optString("target_commitish", "").trim()
-                .takeIf { it.matches(HEX_SHA_REGEX) }
-                ?: extractShaFromNotes(body)
-            var buildNumber = extractBuildNumberFromText("$title $body")
-
-            var apkDownloadUrl = ""
-            var apkSizeBytes = 0L
-            var versionManifestUrl = ""
-            var apkUpdatedAt = ""
-
-            val assets = releaseJson.optJSONArray("assets")
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "").trim()
-                    val url = asset.optString("browser_download_url", "").trim()
-                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
-                        if (apkDownloadUrl.isBlank() || name.equals("AfterLife.apk", ignoreCase = true)) {
-                            apkDownloadUrl = url
-                            apkSizeBytes = asset.optLong("size", 0L).coerceAtLeast(0L)
-                            apkUpdatedAt = asset.optString("updated_at", "").trim()
-                        }
-                    } else if (name.equals("version.json", ignoreCase = true) && url.isNotBlank()) {
-                        versionManifestUrl = url
-                    }
+                AppUpdateChannel.BETA -> {
+                    val betaRelease = fetchReleaseByUrl(
+                        repo = repo,
+                        url = "https://api.github.com/repos/$repo/releases/tags/beta",
+                        fallbackChannel = AppUpdateChannel.BETA,
+                        allowPrerelease = true
+                    )
+                    val stableRelease = fetchReleaseByUrl(
+                        repo = repo,
+                        url = "https://api.github.com/repos/$repo/releases/tags/latest",
+                        fallbackChannel = AppUpdateChannel.STABLE,
+                        allowPrerelease = false
+                    ) ?: fetchReleaseByUrl(
+                        repo = repo,
+                        url = "https://api.github.com/repos/$repo/releases/latest",
+                        fallbackChannel = AppUpdateChannel.STABLE,
+                        allowPrerelease = false
+                    )
+                    pickNewerRelease(betaRelease, stableRelease)
+                        ?: throw IllegalStateException("No published GitHub release found for $repo")
                 }
             }
 
-            var apkSha256 = ""
-            var changelogItems = emptyList<String>()
-
-            if (versionManifestUrl.isNotBlank()) {
-                val manifest = runCatching { fetchJson(versionManifestUrl) }.getOrNull()
-                if (manifest != null) {
-                    val mBuild = manifest.optInt("buildNumber", 0)
-                    val mSha = manifest.optString("commitSha", "").trim()
-                    val mBuiltAt = manifest.optString("builtAt", "").trim()
-                    val mApkSha256 = manifest.optString("sha256", "").trim()
-                    if (mBuild > 0) buildNumber = mBuild
-                    if (mSha.isNotBlank()) commitSha = mSha
-                    if (mBuiltAt.isNotBlank()) publishedAt = mBuiltAt
-                    if (mApkSha256.isNotBlank()) apkSha256 = mApkSha256
-                    val changelogArr = manifest.optJSONArray("changelog")
-                    if (changelogArr != null) {
-                        changelogItems = buildList {
-                            for (idx in 0 until changelogArr.length()) {
-                                val line = changelogArr.optString(idx, "").trim()
-                                if (line.isNotBlank()) add(line)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (changelogItems.isEmpty() && body.isNotBlank()) {
-                changelogItems = body.lines()
-                    .map { it.trim() }
-                    .filter { it.startsWith("- ") || it.startsWith("* ") }
-                    .map { it.removePrefix("- ").removePrefix("* ").trim() }
-                    .filter { it.isNotBlank() }
-                    .take(6)
-            }
-
-            if (apkUpdatedAt.isNotBlank() && publishedAt.isBlank()) {
-                publishedAt = apkUpdatedAt
-            }
-
-            val info = AppReleaseInfo(
-                repo = repo,
-                tagName = tagName,
-                title = title,
-                releaseNotes = body,
-                buildNumber = buildNumber,
-                commitSha = commitSha,
-                publishedAt = publishedAt,
-                apkDownloadUrl = apkDownloadUrl.ifBlank { releasePageUrl },
-                releasePageUrl = releasePageUrl,
-                apkSizeBytes = apkSizeBytes,
-                sha256 = apkSha256,
-                changelog = changelogItems
-            )
-
-            if (isNewerThanInstalled(info)) {
-                AppUpdateState.UpdateAvailable(info)
+            if (isNewerThanInstalled(selectedRelease)) {
+                AppUpdateState.UpdateAvailable(selectedRelease)
             } else {
-                AppUpdateState.UpToDate(info)
+                val installedChannel = AppUpdateChannel.installedBuildChannel()
+                val localBuild = BuildConfig.BUILD_RUN_NUMBER
+                val awaitingNextStable = channel == AppUpdateChannel.STABLE &&
+                    installedChannel == AppUpdateChannel.BETA &&
+                    (localBuild <= 0 || selectedRelease.buildNumber <= localBuild)
+                AppUpdateState.UpToDate(
+                    checkedRelease = selectedRelease,
+                    channel = channel,
+                    awaitingNextStable = awaitingNextStable
+                )
             }
         }.getOrElse { err ->
             AppUpdateState.Error(err.message ?: "Could not reach GitHub Releases")
         }
     }
 
+    private fun pickNewerRelease(
+        beta: AppReleaseInfo?,
+        stable: AppReleaseInfo?
+    ): AppReleaseInfo? {
+        if (beta == null) return stable
+        if (stable == null) return beta
+        if (beta.buildNumber > 0 && stable.buildNumber > 0) {
+            return if (beta.buildNumber >= stable.buildNumber) beta else stable
+        }
+        if (beta.buildNumber > 0) return beta
+        if (stable.buildNumber > 0) return stable
+        return if (beta.publishedAt >= stable.publishedAt) beta else stable
+    }
+
+    private fun fetchReleaseByUrl(
+        repo: String,
+        url: String,
+        fallbackChannel: AppUpdateChannel,
+        allowPrerelease: Boolean
+    ): AppReleaseInfo? {
+        val releaseJson = fetchJson(url) ?: return null
+        val isPrerelease = releaseJson.optBoolean("prerelease", false)
+        if (!allowPrerelease && isPrerelease) return null
+
+        val tagName = releaseJson.optString("tag_name", fallbackChannel.key).trim()
+        val title = releaseJson.optString("name", "Latest Build").trim()
+        val body = releaseJson.optString("body", "").trim()
+        val releasePageUrl = releaseJson.optString("html_url", "https://github.com/$repo/releases").trim()
+        var publishedAt = releaseJson.optString("published_at", "").trim()
+        var commitSha = releaseJson.optString("target_commitish", "").trim()
+            .takeIf { it.matches(HEX_SHA_REGEX) }
+            ?: extractShaFromNotes(body)
+        var buildNumber = extractBuildNumberFromText("$title $body")
+        var resolvedChannel = if (isPrerelease || tagName.equals("beta", ignoreCase = true)) {
+            AppUpdateChannel.BETA
+        } else {
+            fallbackChannel
+        }
+
+        var apkDownloadUrl = ""
+        var apkSizeBytes = 0L
+        var versionManifestUrl = ""
+        var apkUpdatedAt = ""
+
+        val assets = releaseJson.optJSONArray("assets")
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name", "").trim()
+                val downloadUrl = asset.optString("browser_download_url", "").trim()
+                if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                    if (apkDownloadUrl.isBlank() || name.equals("AfterLife.apk", ignoreCase = true)) {
+                        apkDownloadUrl = downloadUrl
+                        apkSizeBytes = asset.optLong("size", 0L).coerceAtLeast(0L)
+                        apkUpdatedAt = asset.optString("updated_at", "").trim()
+                    }
+                } else if (name.equals("version.json", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                    versionManifestUrl = downloadUrl
+                }
+            }
+        }
+
+        var apkSha256 = ""
+        var changelogItems = emptyList<String>()
+
+        if (versionManifestUrl.isNotBlank()) {
+            val manifest = runCatching { fetchJson(versionManifestUrl) }.getOrNull()
+            if (manifest != null) {
+                val mBuild = manifest.optInt("buildNumber", 0)
+                val mSha = manifest.optString("commitSha", "").trim()
+                val mBuiltAt = manifest.optString("builtAt", "").trim()
+                val mApkSha256 = manifest.optString("sha256", "").trim()
+                val mChannel = manifest.optString("channel", "").trim()
+                if (mBuild > 0) buildNumber = mBuild
+                if (mSha.isNotBlank()) commitSha = mSha
+                if (mBuiltAt.isNotBlank()) publishedAt = mBuiltAt
+                if (mApkSha256.isNotBlank()) apkSha256 = mApkSha256
+                if (mChannel.isNotBlank()) resolvedChannel = AppUpdateChannel.fromKey(mChannel)
+                val changelogArr = manifest.optJSONArray("changelog")
+                if (changelogArr != null) {
+                    changelogItems = buildList {
+                        for (idx in 0 until changelogArr.length()) {
+                            val line = changelogArr.optString(idx, "").trim()
+                            if (line.isNotBlank()) add(line)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (changelogItems.isEmpty() && body.isNotBlank()) {
+            changelogItems = body.lines()
+                .map { it.trim() }
+                .filter { it.startsWith("- ") || it.startsWith("* ") }
+                .map { it.removePrefix("- ").removePrefix("* ").trim() }
+                .filter { it.isNotBlank() }
+                .take(6)
+        }
+
+        if (apkUpdatedAt.isNotBlank() && publishedAt.isBlank()) {
+            publishedAt = apkUpdatedAt
+        }
+
+        return AppReleaseInfo(
+            repo = repo,
+            tagName = tagName,
+            title = title,
+            releaseNotes = body,
+            buildNumber = buildNumber,
+            commitSha = commitSha,
+            publishedAt = publishedAt,
+            apkDownloadUrl = apkDownloadUrl.ifBlank { releasePageUrl },
+            releasePageUrl = releasePageUrl,
+            apkSizeBytes = apkSizeBytes,
+            sha256 = apkSha256,
+            changelog = changelogItems,
+            channel = resolvedChannel
+        )
+    }
+
     private fun isNewerThanInstalled(remote: AppReleaseInfo): Boolean {
         val localBuild = BuildConfig.BUILD_RUN_NUMBER
         val localSha = BuildConfig.BUILD_COMMIT_SHA.trim()
 
-        // 1. Both CI build numbers known -> strict numeric comparison
+        // 1. Both CI build numbers known -> strict numeric comparison (Android blocks downgrades)
         if (localBuild > 0 && remote.buildNumber > 0) {
             return remote.buildNumber > localBuild
         }
