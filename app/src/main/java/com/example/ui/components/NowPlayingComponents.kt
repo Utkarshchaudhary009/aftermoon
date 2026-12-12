@@ -147,156 +147,18 @@ fun MiniPlayerBar(
     onToggleFavorite: (TrackEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val track = playbackState.currentTrack ?: return
-    val dynamicPalette = rememberArtworkDynamicPalette(track.coverArtPath)
-    val haptic = LocalHapticFeedback.current
-    val progress = if (playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("mini_player_bar")
-            .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-            .pointerInput(track.id) {
-                var totalDragX = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { totalDragX = 0f },
-                    onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
-                    onDragEnd = {
-                        if (totalDragX < -64f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipNext()
-                        } else if (totalDragX > 64f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSkipPrevious()
-                        }
-                    }
-                )
-            }
-            .clickable(onClick = onExpand),
+    SharedMiniPlayer(
+        playbackState = playbackState,
+        onExpand = onExpand,
+        onTogglePlayPause = onTogglePlayPause,
+        onSkipNext = onSkipNext,
+        onSkipPrevious = onSkipPrevious,
+        onToggleFavorite = onToggleFavorite,
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        color = dynamicPalette.miniPlayerContainer.copy(alpha = 1f),
-        shadowElevation = 10.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .navigationBarsPadding()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AlbumArtwork(
-                    localPath = track.coverArtPath,
-                    size = 44.dp,
-                    cornerRadius = 12.dp,
-                    fallbackSeed = track.title
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = dynamicPalette.miniPlayerOnContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val miniSubtitle = if (
-                        playbackState.isPendingColdResume &&
-                        !playbackState.isPlaying &&
-                        playbackState.positionMs > 2_000L
-                    ) {
-                        "${track.artist} · Resume ${formatDuration(playbackState.positionMs)}"
-                    } else {
-                        track.artist
-                    }
-                    Text(
-                        text = miniSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = dynamicPalette.miniPlayerMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleFavorite(track)
-                    },
-                    modifier = Modifier.testTag("mini_player_favorite")
-                ) {
-                    Icon(
-                        imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = stringResource(R.string.cd_favorite),
-                        tint = dynamicPalette.miniPlayerOnContainer,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePlayPause()
-                    },
-                    shape = RoundedCornerShape(13.dp),
-                    color = dynamicPalette.miniPlayerOnContainer,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("mini_player_play_pause")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (playbackState.isBuffering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.2.dp,
-                                color = dynamicPalette.miniPlayerContainer
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(
-                                    if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
-                                ),
-                                tint = dynamicPalette.miniPlayerContainer,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSkipNext()
-                    },
-                    modifier = Modifier.testTag("mini_player_next")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next),
-                        tint = dynamicPalette.miniPlayerOnContainer,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = dynamicPalette.miniPlayerOnContainer.copy(alpha = 0.88f),
-                trackColor = dynamicPalette.miniPlayerOnContainer.copy(alpha = 0.16f)
-            )
-        }
-    }
+        applyNavigationBarsPadding = true,
+        showBorder = false,
+        modifier = modifier
+    )
 }
 
 /**
