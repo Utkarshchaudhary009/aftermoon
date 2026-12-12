@@ -1,8 +1,10 @@
-# AfterMoon — Engineering TODO
+# AfterLife — Product & Engineering TODO
 
-> Research-backed implementation roadmap based on the current `main` branch.
-> Scope: recommendation quality, multi-artist playlist discovery, listening-data integrity, lyrics caching, and download/storage behaviour.
-> Guideline: fix data correctness before tuning recommendation weights. Keep the first version local-first and API-cost-conscious.
+> Working roadmap based on source review of the current `main` branch.
+> Scope: sync integrity, player/Jam UX, listening data, recommendations, lyrics, and downloads.
+> Guideline: protect user data first; keep playback local-first; make cloud sync deterministic; remove duplicated interactions.
+>
+> **Audit boundary:** this is a code review, not a live Firestore audit. Existing cloud duplicates must be inspected read-only before any merge or deletion.
 
 ## Current architecture and findings
 
@@ -41,6 +43,120 @@
 - On Android this is app-specific external storage, normally under:
   `Android/data/<application-id>/files/Music/AfterLife/`
 - These files are not automatically placed in the device-wide public Music folder. The manager embeds metadata/cover/lyrics where available and registers completed files in Room.
+
+---
+
+# P0 — Sync correctness and cloud data integrity
+
+## [ ] SYNC-01 — One local-first sync contract
+- Make Room/DataStore the immediate UI source and Firestore the remote replica.
+- Make the sync worker the only writer for tracks, playlists, preferences, themes, and deletions. Remove direct cloud upserts from ViewModel/download callbacks.
+- Add a durable outbox/change journal written atomically with the local mutation. Each operation needs a stable ID, canonical entity key, local revision, timestamp, and retry state.
+- Define conflict resolution per entity; do not use a generic pull-then-push merge.
+- If a remote collection read fails, abort reconciliation for that collection. Never treat a failed read as an empty collection.
+- Persist retry/follow-up state across process death.
+
+**Done when:** one local change produces one idempotent cloud result; failed reads cannot create duplicate uploads; no UI/ViewModel path writes synced collections.
+
+## [ ] SYNC-02 — Fix theme direction and custom-theme deletion
+**Observed:** sync currently applies cloud preferences before local upload. Clearing the active custom-theme ID can be mistaken for an uninitialized value, so a stale cloud theme can return. Empty custom-theme lists may also preserve old cloud JSON.
+
+- A local theme change must render immediately and enqueue an upload before any stale cloud value can be applied.
+- Version preferences with updated-at/revision and a deterministic conflict rule.
+- Distinguish "no active custom theme" from "not initialized".
+- Sync theme mode and active custom-theme ID atomically.
+- Treat an empty custom-theme list as an intentional deletion; incoming deletions must remove local themes rather than append-merge them.
+- Test offline edits, two devices, simultaneous edits, switching custom → built-in, and deleting the final custom theme.
+
+**Done when:** theme changes never visibly revert; stale cloud settings cannot win; deleted custom themes stay deleted after reinstall/sync.
+
+## [ ] SYNC-03 — Canonical track identity and Firestore duplicate audit
+**Observed risk:** cloud IDs can be built from a provider catalog ID or a title/artist fallback. Enriching a previously ID-less song can therefore create another document. Cover art itself is not part of the current document ID; cover/no-cover duplicates need record-level investigation.
+
+- Define canonical identity as provider + catalog track ID, with a cautious fallback fingerprint using normalized title, primary artist, duration, and optionally album.
+- Keep catalog identity separate from Room's generated row ID; normalize provider-specific field names.
+- Make identity enrichment update/merge the existing canonical document.
+- Build a read-only audit report: candidate groups, canonical document, duplicate IDs, differing fields, confidence, and references.
+- Add a dry-run merge that preserves favorites, playlists, metadata, and references. Back up first; do not delete until reviewed.
+- Never merge remixes/live versions using title + artist alone. Cover art is metadata, never identity.
+
+**Done when:** ID enrichment and artwork updates do not create a second cloud song; cleanup is reportable, reversible, and reference-safe.
+
+## [ ] SYNC-04 — Deduplicate local Room tracks
+- Check canonical catalog identity before inserting a completed download, not just the audio URI.
+- Merge an existing row with the completed file transactionally; preserve favorites, playlists, listening stats, lyrics, and event references.
+- Add safe nullable provider/catalog indexes and a migration.
+- Make file cleanup reference-aware.
+
+**Done when:** downloading the same catalog track twice creates one library entry; distinct recordings remain distinct.
+
+## [ ] SYNC-05 — Prove deletion tombstones work end to end
+- Trace each action separately: remove from library, delete downloaded file, remove from playlist, and permanently delete from cloud.
+- Create permanent-deletion tombstones in the same local transaction as the delete.
+- Use the same canonical key for local deletion, tombstone, and Firestore document.
+- Retain tombstones until remote deletion is acknowledged; retry after failure/restart.
+- Prevent stale cloud snapshots from restoring entities with newer tombstones.
+- Test offline deletion, identity upgrades, retries, and stale-cloud resurrection.
+
+**Done when:** a deleted song cannot return on sync; removing only a downloaded file does not silently delete the cloud/library song.
+
+## [ ] SYNC-06 — Protect local data and test sync
+- Remove unconditional destructive Room migration fallback for normal upgrades. A missing migration must not wipe the user's library.
+- Test all supported Room migrations.
+- Add Firestore emulator tests for new/existing accounts, two-device edits, offline changes, failed reads, duplicate identity upgrades, deletes, and retries.
+- Add DataStore tests for theme and custom-theme conflict/deletion cases.
+- Add a privacy-safe sync diagnostic: pending count, last success/error, and retry state; do not log full listening histories.
+
+**Done when:** migration failures preserve local data; sync invariants are covered by repeatable tests.
+
+---
+
+# P1 — Player and Jam experience
+
+**Design direction:** calm, editorial, and consistent. The song is the hero; playback controls are primary; Jam is a separate listening-together mode, not another badge competing for attention.
+
+## [ ] UX-01 — Simplify Now Playing
+- Keep a quiet top rail: collapse, audio output, queue.
+- Give the artwork one stable hero area that adapts to available height.
+- Use one track identity row: title, tappable artist, favorite, overflow.
+- Keep one clear seek/progress control and one consistent transport row: shuffle, previous, dominant play/pause, next, repeat.
+- Move lyrics, sleep timer, speed, cover repair, and collaboration into contextual actions/sheets.
+- Put artist/song discovery below the core player; do not let editorial cards interrupt essential controls.
+- Keep portrait as one coherent scroll surface; treat landscape as a responsive two-pane version of the same hierarchy.
+- Make gestures optional; every essential action needs a visible, accessible control.
+
+**Done when:** song, progress, and play/pause are immediately obvious; portrait and landscape behave consistently; small screens and large font sizes remain usable.
+
+## [ ] UX-02 — Remove duplicated player UI code
+- Extract one shared mini-player content component for the Home dock and secondary-screen dock.
+- Keep only wrapper differences (shape, elevation, width, safe-area placement) in the wrappers.
+- Share transport/metadata components across portrait and landscape without forcing identical geometry.
+- Centralize test tags, accessibility labels, progress, and buffering visuals.
+
+**Done when:** one mini-player implementation drives every surface and one action cannot trigger duplicate callbacks.
+
+## [ ] UX-03 — Make Jam a distinct mode
+**Current friction:** a wide pulsing live-Jam pill appears in both Home and Now Playing chrome; the Jam sheet mixes nearby discovery, joining, invites, shared playback, participants, and queue management.
+
+- Keep one compact Home Jam entry point with a quiet active dot. Do not repeat the live listener pill in player chrome.
+- Keep the Now Playing transport header focused on audio output and queue; put "Listen Together" in player overflow.
+- Split the experience into two clear states:
+  - **Lobby:** Start a Jam, Join by code/link, Nearby rooms as a secondary option.
+  - **Active room:** shared now playing, who controls playback, participants, shared queue, invite/share, Leave/End.
+- Hide QR/invite details until the user asks to share. Nearby discovery must never look mandatory.
+- Separate host and guest permissions; distinguish "Leave" from "End for everyone".
+- Avoid nested modal sheets for Add Songs; use one predictable navigation surface.
+- Define host-disconnect and solo-queue restoration behaviour.
+- Give loading, empty, offline, permission, reconnecting, and error states clear messaging.
+
+**Done when:** a user can start/join quickly; the regular player stays uncluttered; every participant understands who controls playback and how to leave.
+
+## [ ] UX-04 — Test the redesign
+- Add Compose tests for Home entry, active indicator, Player overflow, Jam lobby/room, and back behaviour.
+- Add screenshots for small/large portrait, landscape, large font scale, and light/dark/custom themes.
+- Test accessibility labels, focus order, 48 dp targets, contrast, buffering, offline transitions, and Jam disconnects.
+
+**Done when:** no overlapping/clipped controls, duplicate actions, inaccessible controls, or stuck Jam overlays.
 
 ---
 
@@ -372,19 +488,27 @@
 
 ## Suggested implementation sequence
 
-1. Stable track identity and listening-event migration.
-2. Deterministic play counting and session persistence.
-3. Persistent lyrics cache for streamed tracks.
-4. Taste-profile normalization and tests.
-5. Candidate generation + unified ranker.
-6. Similar-artist discovery.
-7. Multi-artist playlist discovery (2+ verified preferred artists, ranked by overlap count).
-8. Recommendation impression/feedback loop.
-9. Download visibility, export choice, and background-download controls.
-10. Offline evaluation, privacy controls, and tuning.
+1. Stop failed cloud reads from being reconciled as empty; establish one local-first sync contract.
+2. Fix theme versioning and custom-theme deletion semantics.
+3. Add canonical track identity and a read-only duplicate audit; back up before any merge.
+4. Unify cloud writes behind the worker/outbox and verify tombstones.
+5. Prevent duplicate Room rows when downloads complete.
+6. Add sync state-machine, migration, and two-device tests.
+7. Simplify Jam placement and lobby/active-room information architecture.
+8. Consolidate duplicated mini-player components and refine Now Playing.
+9. Continue listening-data, lyrics, recommendation, discovery, and download work.
+10. Add evaluation, diagnostics, and privacy controls.
 
 ## Definition of done
 
+- Sync never treats failed cloud reads as empty collections.
+- Theme settings are local-first, versioned, and resistant to stale cloud overwrites.
+- Track identity is consistent across stream, download, Room, and Firestore; duplicate cleanup is backed up and reversible.
+- Acknowledged deletion tombstones prevent stale-cloud resurrection.
+- Room migrations preserve user data.
+- Home and Now Playing expose Jam without repeating a large live badge.
+- Mini-player UI has one shared implementation and the player has a clear hierarchy.
+- Jam lobby and active-room flows are independently understandable and tested.
 - Every P0/P1 task has automated tests and migration coverage where relevant.
 - Recommendation results have explainable score breakdowns.
 - Multi-artist playlists are verified from tracklists and ranked by distinct artist overlap.
