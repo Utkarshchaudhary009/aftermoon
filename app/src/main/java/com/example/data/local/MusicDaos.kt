@@ -58,6 +58,13 @@ interface TrackDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Query("UPDATE tracks SET audioUri = :audioUri, updatedAt = :updatedAt WHERE id = :trackId")
+    suspend fun updateAudioUri(
+        trackId: Long,
+        audioUri: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt, updatedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long = System.currentTimeMillis())
 

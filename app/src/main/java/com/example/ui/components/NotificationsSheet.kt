@@ -77,10 +77,14 @@ sealed interface AppNotificationItem {
 @Composable
 fun NotificationsModalSheet(
     appUpdateState: AppUpdateState,
+    appUpdateInstallState: com.example.data.update.AppUpdateInstallState = com.example.data.update.AppUpdateInstallState.Idle,
     tasks: List<DownloadTaskEntity>,
     downloadDirectoryPath: String = "",
     onDismiss: () -> Unit,
     onCheckForUpdate: () -> Unit,
+    onStartInAppUpdate: (AppReleaseInfo) -> Unit = {},
+    onCancelInAppUpdate: () -> Unit = {},
+    onOpenUnknownSourcesSettings: () -> Unit = {},
     onDownloadAppUpdate: (String) -> Unit,
     onOpenReleasePage: (String) -> Unit,
     onCancelDownload: (Long) -> Unit,
@@ -204,7 +208,11 @@ fun NotificationsModalSheet(
                         item(key = "notif_update_card") {
                             UpdateAvailableNotificationCard(
                                 release = availableUpdate,
-                                onDownload = { onDownloadAppUpdate(availableUpdate.apkDownloadUrl) },
+                                installState = appUpdateInstallState,
+                                onStartInAppUpdate = { onStartInAppUpdate(availableUpdate) },
+                                onCancelInAppUpdate = onCancelInAppUpdate,
+                                onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+                                onDownloadFallback = { onDownloadAppUpdate(availableUpdate.apkDownloadUrl) },
                                 onViewRelease = { onOpenReleasePage(availableUpdate.releasePageUrl) }
                             )
                         }
@@ -277,7 +285,11 @@ fun NotificationsModalSheet(
 @Composable
 private fun UpdateAvailableNotificationCard(
     release: AppReleaseInfo,
-    onDownload: () -> Unit,
+    installState: com.example.data.update.AppUpdateInstallState,
+    onStartInAppUpdate: () -> Unit,
+    onCancelInAppUpdate: () -> Unit,
+    onOpenUnknownSourcesSettings: () -> Unit,
+    onDownloadFallback: () -> Unit,
     onViewRelease: () -> Unit
 ) {
     Surface(
@@ -330,9 +342,27 @@ private fun UpdateAvailableNotificationCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                TextButton(
+                    onClick = onViewRelease,
+                    modifier = Modifier.testTag("notification_update_release_btn")
+                ) {
+                    Text("Notes")
+                }
             }
 
-            if (release.releaseNotes.isNotBlank()) {
+            if (release.changelog.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    release.changelog.take(3).forEach { line ->
+                        Text(
+                            text = "• $line",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (release.releaseNotes.isNotBlank()) {
                 Text(
                     text = release.releaseNotes,
                     style = MaterialTheme.typography.bodySmall,
@@ -342,37 +372,14 @@ private fun UpdateAvailableNotificationCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onDownload,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .testTag("notification_update_download_btn")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.settings_download_update),
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-                TextButton(
-                    onClick = onViewRelease,
-                    modifier = Modifier.testTag("notification_update_release_btn")
-                ) {
-                    Text("Release")
-                }
-            }
+            InAppUpdateActionBlock(
+                release = release,
+                installState = installState,
+                onStartUpdate = onStartInAppUpdate,
+                onCancelUpdate = onCancelInAppUpdate,
+                onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+                onOpenInBrowserFallback = onDownloadFallback
+            )
         }
     }
 }

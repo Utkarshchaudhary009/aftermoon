@@ -83,6 +83,9 @@ jobs:
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/AfterLife.apk
+          APK_SHA256="$(sha256sum dist/AfterLife.apk | awk '{print $1}')"
+          CHANGELOG_JSON="$(git log -n 6 --no-merges --pretty=format:'%s' | python3 -c 'import json,sys; lines=[l.strip() for l in sys.stdin if l.strip()]; print(json.dumps(lines))')"
+          CHANGELOG_MD="$(git log -n 6 --no-merges --pretty=format:'- %s')"
           cat <<EOF > dist/version.json
           {
             "versionName": "1.0.${{ github.run_number }}",
@@ -91,8 +94,18 @@ jobs:
             "shortSha": "${GITHUB_SHA::7}",
             "builtAt": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
             "repo": "${{ github.repository }}",
-            "apkName": "AfterLife.apk"
+            "apkName": "AfterLife.apk",
+            "sha256": "$APK_SHA256",
+            "changelog": $CHANGELOG_JSON
           }
+          EOF
+          cat <<EOF > dist/release_notes.md
+          ### What's New (Build #${{ github.run_number }} • ${GITHUB_SHA::7})
+          $CHANGELOG_MD
+
+          ---
+          SHA-256: \`$APK_SHA256\`
+          Signed with the persistent After Life release key — installs directly over previous GitHub builds without losing songs, playlists, or login.
           EOF
 
       - name: Upload build artifact
@@ -117,7 +130,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "After Life — build #${{ github.run_number }}" \
-            --notes "Automatically built from commit ${GITHUB_SHA::7} (build #${{ github.run_number }}). Download AfterLife.apk below and install it on Android 7.0+ (minSdk 24)." \
+            --notes-file dist/release_notes.md \
             --latest
           gh release upload latest dist/AfterLife.apk dist/version.json \
             --repo "$GITHUB_REPOSITORY" --clobber

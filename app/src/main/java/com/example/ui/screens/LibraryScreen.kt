@@ -114,6 +114,7 @@ private enum class LibraryTab(val label: String) {
 @Composable
 fun LibraryScreen(
     surfaceMode: AppSurfaceMode,
+    allTracks: List<TrackEntity>,
     allTracksCount: Int,
     tracks: List<TrackEntity>,
     playlists: List<PlaylistSummary>,
@@ -226,28 +227,35 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .widthIn(max = 1040.dp)
         ) {
-            // Classic Minimal Top Bar: Old Logo + AfterLife on left • Notifications Bell + Avatar on right
+            // Editorial Top Bar: After Life brand identity on Home / Library title on Library • Jam + Bell + Avatar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 18.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.afterlife_app_icon),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                    )
+                    if (surfaceMode == AppSurfaceMode.LISTEN) {
+                        Image(
+                            painter = painterResource(R.drawable.afterlife_app_icon),
+                            contentDescription = stringResource(R.string.app_name),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                        )
+                    }
                     Text(
-                        text = "AfterLife",
+                        text = if (surfaceMode == AppSurfaceMode.LIBRARY) {
+                            stringResource(R.string.nav_library)
+                        } else {
+                            stringResource(R.string.app_name)
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -355,17 +363,29 @@ fun LibraryScreen(
                 onOpenInternetSettings = onOpenInternetSettings
             )
 
+            val homeListState = rememberLazyListState()
+            val quickResumeItems = remember(allTracks, playlists) {
+                com.example.ui.components.buildQuickResumeItems(
+                    allTracks = allTracks,
+                    playlists = playlists
+                )
+            }
+
             when (surfaceMode) {
                 AppSurfaceMode.LISTEN -> {
                     if (allTracksCount == 0 && isImporting) {
-                        TrackListSkeleton(
-                            count = 7,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            artworkSize = 48.dp,
-                            artworkCornerRadius = 11.dp
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            com.example.ui.components.QuickResumeGridSkeleton()
+                            TrackListSkeleton(
+                                count = 5,
+                                artworkSize = 48.dp,
+                                artworkCornerRadius = 11.dp
+                            )
+                        }
                     } else {
-                        val homeListState = rememberLazyListState()
                         val latestTaskByTrack = remember(downloadTasks) {
                             downloadTasks
                                 .filter { !it.spotifyTrackId.isNullOrBlank() }
@@ -396,15 +416,16 @@ fun LibraryScreen(
                                 .fillMaxSize()
                                 .testTag("home_endless_feed_list"),
                             contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
+                                start = 18.dp,
+                                end = 18.dp,
                                 top = 4.dp,
-                                bottom = bottomInsetPadding.calculateBottomPadding() + 18.dp
+                                bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
                             )
                         ) {
                             homeEndlessFeedItems(
                                 isOnline = isOnline,
                                 discoveryState = homeDiscoveryState,
+                                quickResumeItems = quickResumeItems,
                                 primaryShelves = homeDiscoveryShelves,
                                 endlessShelves = endlessDiscoveryShelves,
                                 isLoadingMore = isLoadingMoreFeed,
@@ -420,6 +441,16 @@ fun LibraryScreen(
                                 onRefresh = onRefreshHomeFeed,
                                 onOpenInternetSettings = onOpenInternetSettings,
                                 onGoToLibrary = onGoToLibrary,
+                                onOpenLikedSongs = {
+                                    onFilterChange(LibraryFilter.FAVORITES)
+                                    onGoToLibrary()
+                                },
+                                onPlayQuickResumeTrack = { track ->
+                                    val idx = allTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                    val queue = if (allTracks.isNotEmpty()) allTracks else listOf(track)
+                                    onPlayTrackAt(queue, idx, false)
+                                },
+                                onOpenLocalPlaylist = onOpenPlaylist,
                                 onResolveArtistAvatar = onResolveArtistAvatar,
                                 onOpenArtist = onOpenArtist,
                                 onOpenSuggestedMix = onOpenSuggestedMix,
@@ -436,16 +467,15 @@ fun LibraryScreen(
                 }
 
                 AppSurfaceMode.LIBRARY -> {
-                    // Clean 3-way Segmented Control (Songs | Playlists | Artists)
+                    // Borderless Tonal 3-Way Segmented Switcher (44dp Fitts's Law targets)
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
                             .widthIn(max = 560.dp)
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 6.dp)
+                            .padding(horizontal = 18.dp, vertical = 4.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -468,11 +498,11 @@ fun LibraryScreen(
                                         }
                                     },
                                     shape = CircleShape,
-                                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
                                     shadowElevation = if (selected) 2.dp else 0.dp,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(40.dp)
+                                        .height(44.dp)
                                         .testTag("library_tab_${tab.name.lowercase()}")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -533,43 +563,43 @@ fun LibraryScreen(
                             val songFilters = listOf(
                                 LibraryFilter.ALL to R.string.filter_all,
                                 LibraryFilter.RECENT to R.string.filter_recent,
-                                LibraryFilter.FRESH to R.string.filter_fresh,
                                 LibraryFilter.FAVORITES to R.string.filter_favorites,
+                                LibraryFilter.FRESH to R.string.filter_fresh,
                                 LibraryFilter.LOCAL to R.string.filter_local
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(songFilters) { (itemFilter, labelRes) ->
                                     val selected = filter == itemFilter
                                     Surface(
+                                        onClick = { onFilterChange(itemFilter) },
                                         shape = CircleShape,
                                         color = if (selected) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
-                                            MaterialTheme.colorScheme.surface
+                                            MaterialTheme.colorScheme.surfaceContainerLow
                                         },
-                                        border = if (selected) null else BorderStroke(
-                                            0.75.dp,
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        ),
                                         modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable { onFilterChange(itemFilter) }
+                                            .height(40.dp)
                                             .testTag("filter_chip_${itemFilter.name.lowercase()}")
                                     ) {
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -588,7 +618,7 @@ fun LibraryScreen(
                                     bottomInsetPadding = bottomInsetPadding
                                 )
                             } else if (tracks.isEmpty()) {
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(
@@ -596,15 +626,31 @@ fun LibraryScreen(
                                             end = 28.dp,
                                             bottom = bottomInsetPadding.calculateBottomPadding() + 24.dp
                                         ),
-                                    contentAlignment = Alignment.Center
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.size(64.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MusicNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(14.dp))
                                     Text(
                                         text = when (filter) {
-                                            LibraryFilter.RECENT -> "No recently listened songs yet."
-                                            LibraryFilter.FRESH -> "No fresh downloads yet."
-                                            LibraryFilter.FAVORITES -> "No favorite songs yet."
-                                            LibraryFilter.LOCAL -> "No local audio files imported yet."
-                                            else -> "No songs found."
+                                            LibraryFilter.RECENT -> "No recently listened songs yet"
+                                            LibraryFilter.FRESH -> "No fresh downloads yet"
+                                            LibraryFilter.FAVORITES -> "No favorites yet — swipe left on any song"
+                                            LibraryFilter.LOCAL -> "No local audio files imported yet"
+                                            else -> "No songs found"
                                         },
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -617,8 +663,8 @@ fun LibraryScreen(
                                     contentPadding = PaddingValues(
                                         start = 16.dp,
                                         end = 16.dp,
-                                        top = 6.dp,
-                                        bottom = bottomInsetPadding.calculateBottomPadding() + 18.dp
+                                        top = 2.dp,
+                                        bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
@@ -626,44 +672,28 @@ fun LibraryScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 2.dp, vertical = 6.dp),
+                                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Button(
-                                                onClick = { onPlayTrackAt(tracks, 0, false) },
-                                                shape = CircleShape,
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = MaterialTheme.colorScheme.primary,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(46.dp)
-                                                    .testTag("library_play_all_btn")
-                                            ) {
-                                                Icon(Icons.Outlined.PlayCircle, null, Modifier.size(18.dp))
-                                                Spacer(Modifier.width(7.dp))
-                                                Text(
-                                                    text = stringResource(R.string.action_play_all),
-                                                    style = MaterialTheme.typography.labelLarge
-                                                )
-                                            }
+                                            Text(
+                                                text = "${tracks.size} ${if (tracks.size == 1) "song" else "songs"}",
+                                                style = com.example.ui.theme.MonoNumericStyle,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                             FilledTonalButton(
                                                 onClick = {
                                                     onPlayTrackAt(tracks, tracks.indices.random(), true)
                                                 },
                                                 shape = CircleShape,
                                                 colors = ButtonDefaults.filledTonalButtonColors(
-                                                    containerColor = MaterialTheme.colorScheme.surface,
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                                     contentColor = MaterialTheme.colorScheme.onSurface
                                                 ),
-                                                border = BorderStroke(
-                                                    0.75.dp,
-                                                    MaterialTheme.colorScheme.outlineVariant
-                                                ),
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                                 modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(46.dp)
+                                                    .height(44.dp)
                                                     .testTag("library_shuffle_btn")
                                             ) {
                                                 Icon(
@@ -672,9 +702,28 @@ fun LibraryScreen(
                                                     tint = MaterialTheme.colorScheme.tertiary,
                                                     modifier = Modifier.size(18.dp)
                                                 )
-                                                Spacer(Modifier.width(7.dp))
+                                                Spacer(Modifier.width(6.dp))
                                                 Text(
                                                     text = stringResource(R.string.action_shuffle),
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                            Button(
+                                                onClick = { onPlayTrackAt(tracks, 0, false) },
+                                                shape = CircleShape,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                                                modifier = Modifier
+                                                    .height(44.dp)
+                                                    .testTag("library_play_all_btn")
+                                            ) {
+                                                Icon(Icons.Outlined.PlayCircle, null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = stringResource(R.string.action_play_all),
                                                     style = MaterialTheme.typography.labelLarge
                                                 )
                                             }

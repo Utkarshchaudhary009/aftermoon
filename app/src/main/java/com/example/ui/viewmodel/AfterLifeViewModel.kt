@@ -169,10 +169,14 @@ class AfterLifeViewModel(
     private val localMediaWatcher = container.localMediaWatcher
     private val playbackPreferences = container.playbackPreferences
     private val appUpdateChecker = container.appUpdateChecker
+    private val appUpdateInstaller = container.appUpdateInstaller
     private val connectivityObserver = container.connectivityObserver
     private val localBackupManager = container.localBackupManager
     val playbackController = container.playbackController
     val audioOutputController = container.audioOutputController
+
+    val appUpdateInstallState: StateFlow<com.example.data.update.AppUpdateInstallState> =
+        appUpdateInstaller.state
 
     private val _isBackupBusy = MutableStateFlow(false)
     val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
@@ -851,6 +855,10 @@ class AfterLifeViewModel(
                 )
             }
         }
+        // Silently migrate any legacy private-folder downloads into uninstall-proof Music/AfterLife
+        viewModelScope.launch {
+            runCatching { musicRepository.migratePrivateDownloadsToPublicMusic() }
+        }
         viewModelScope.launch {
             appSettings.collect { settings ->
                 if (!hasAutoCheckedUpdate && settings.autoCheckAppUpdates) {
@@ -954,6 +962,39 @@ class AfterLifeViewModel(
     fun setAutoCheckAppUpdates(enabled: Boolean) {
         viewModelScope.launch {
             playbackPreferences.setAutoCheckAppUpdates(enabled)
+        }
+    }
+
+    fun startInAppUpdate(release: com.example.data.update.AppReleaseInfo) {
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            showOfflineNotice("download the update")
+            return
+        }
+        appUpdateInstaller.startUpdate(release)
+    }
+
+    fun cancelInAppUpdate() {
+        appUpdateInstaller.cancelUpdate()
+    }
+
+    fun resumePendingUpdateInstall() {
+        appUpdateInstaller.resumeIfPermissionGranted()
+    }
+
+    fun buildManageUnknownSourcesIntent(): android.content.Intent =
+        appUpdateInstaller.buildManageUnknownSourcesIntent()
+
+    fun dismissUpdatePrompt(buildNumber: Int) {
+        if (buildNumber > 0) {
+            viewModelScope.launch {
+                playbackPreferences.setDismissedUpdateBuildNumber(buildNumber)
+            }
+        }
+    }
+
+    fun markAutoAudioPermissionPrompted() {
+        viewModelScope.launch {
+            playbackPreferences.markAutoAudioPermissionPrompted()
         }
     }
 
@@ -2586,12 +2627,19 @@ class AfterLifeViewModel(
         }
     }
 
-    fun scanDeviceAudio() {
+    fun scanDeviceAudio(silent: Boolean = false) {
         localMediaWatcher.ensureWatching(runCatchUpScan = false)
         viewModelScope.launch {
-            _isImporting.value = true
+            if (!silent) {
+                _isImporting.value = true
+            }
             val result = musicRepository.scanDeviceMediaStoreAudio()
-            _isImporting.value = false
+            if (!silent) {
+                _isImporting.value = false
+            }
+            if (silent && result.importedCount == 0) {
+                return@launch
+            }
             val msg = buildString {
                 when {
                     result.importedCount > 0 ->

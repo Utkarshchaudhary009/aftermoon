@@ -221,7 +221,13 @@ class MusicRepository(
         var failed = 0
         var filtered = 0
 
-        val existingUris = trackDao.getAllAudioUris().toHashSet()
+        val existingTracks = trackDao.getAllTracksOnce()
+        val existingUris = existingTracks.map { it.audioUri }.toHashSet()
+        val existingIdentityKeys = existingTracks.mapNotNull { t ->
+            val normT = normalizeIdentityToken(t.title)
+            val normA = normalizeIdentityToken(t.artist)
+            if (normT.isNotBlank() && normA.isNotBlank()) "$normT|$normA" else null
+        }.toHashSet()
 
         val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
@@ -377,6 +383,15 @@ class MusicRepository(
                     if (minDurationSec > 0 && !LocalAudioFilterRules.meetsMinimumDuration(finalDuration, minDurationSec)) {
                         filtered++
                         continue
+                    }
+
+                    val identityKey = "${normalizeIdentityToken(finalTitle)}|${normalizeIdentityToken(finalArtist)}"
+                    if (identityKey != "|" && identityKey in existingIdentityKeys) {
+                        skipped++
+                        continue
+                    }
+                    if (identityKey != "|") {
+                        existingIdentityKeys.add(identityKey)
                     }
 
                     trackDao.insertTrack(
@@ -678,14 +693,16 @@ class MusicRepository(
         spotifyAlbumId: String?,
         spotifyArtistId: String?,
         lyrics: String? = null,
-        remoteCoverUrl: String? = null
+        remoteCoverUrl: String? = null,
+        persistedAudioUri: String? = null
     ): TrackEntity = withContext(Dispatchers.IO) {
         val parsed = metadataParser.parseFile(
             file = audioFile,
             skipCoverExtraction = !coverArtPath.isNullOrBlank()
         )
-        val uriString = Uri.fromFile(audioFile).toString()
+        val uriString = persistedAudioUri?.takeIf { it.isNotBlank() } ?: Uri.fromFile(audioFile).toString()
         val existing = trackDao.getTrackByUri(uriString)
+            ?: spotifyTrackId?.takeIf { it.isNotBlank() }?.let { trackDao.getTrackBySpotifyTrackId(it) }
         val finalLyrics = lyrics?.takeIf { it.isNotBlank() } ?: parsed.lyrics ?: existing?.lyrics
         val resolvedRemoteCover = remoteCoverUrl?.trim()?.takeIf {
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
@@ -985,11 +1002,55 @@ class MusicRepository(
         trackDao.updateRemoteCoverUrl(trackId, cleaned)
     }
 
+    /**
+     * Migrates previously downloaded songs from Android's private app directory
+     * (`/Android/data/<pkg>/files/Music/AfterLife`, which gets wiped on uninstall)
+     * into the shared public `Music/AfterLife` folder via MediaStore (API 29+, zero permissions).
+     */
+    suspend fun migratePrivateDownloadsToPublicMusic(): Int = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext 0
+        val privateExternalRoot = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)?.absolutePath
+        val privateInternalRoot = context.filesDir.absolutePath
+        val candidates = trackDao.getAllTracksOnce().filter { track ->
+            track.audioUri.startsWith("file://", ignoreCase = true) &&
+                track.sourceType == TrackSourceType.YT_DOWNLOAD
+        }
+        var migrated = 0
+        for (track in candidates) {
+            val filePath = runCatching { Uri.parse(track.audioUri).path }.getOrNull().orEmpty()
+            if (filePath.isBlank()) continue
+            val isPrivateAppFile = (privateExternalRoot != null && filePath.startsWith(privateExternalRoot)) ||
+                filePath.startsWith(privateInternalRoot)
+            if (!isPrivateAppFile) continue
+            val file = File(filePath)
+            if (!file.exists() || !file.isFile) continue
+
+            val published = com.example.data.download.PublicMusicExporter.publishAudioFileToPublicMusic(
+                context = context,
+                sourceFile = file,
+                title = track.title,
+                artist = track.artist,
+                album = track.album
+            ).getOrNull() ?: continue
+
+            trackDao.updateAudioUri(track.id, published.contentUri)
+            runCatching { file.delete() }
+            migrated++
+        }
+        migrated
+    }
+
     suspend fun deleteTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
         trackDao.deleteTrackById(track.id)
-        if (track.sourceType == TrackSourceType.YT_DOWNLOAD && track.audioUri.startsWith("file://")) {
-            Uri.parse(track.audioUri).path?.let { path ->
-                runCatching { File(path).delete() }
+        if (track.sourceType == TrackSourceType.YT_DOWNLOAD) {
+            if (track.audioUri.startsWith("file://", ignoreCase = true)) {
+                Uri.parse(track.audioUri).path?.let { path ->
+                    runCatching { File(path).delete() }
+                }
+            } else if (track.audioUri.startsWith("content://media/", ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.delete(Uri.parse(track.audioUri), null, null)
+                }
             }
         }
     }

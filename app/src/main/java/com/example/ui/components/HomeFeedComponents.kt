@@ -84,6 +84,7 @@ private val activeDownloadStatuses = setOf(
 fun LazyListScope.homeEndlessFeedItems(
     isOnline: Boolean,
     discoveryState: UiLoadState<HomeDiscoveryBundle>,
+    quickResumeItems: List<QuickResumeItem>,
     primaryShelves: List<HomeDiscoveryShelf>,
     endlessShelves: List<HomeDiscoveryShelf>,
     isLoadingMore: Boolean,
@@ -99,6 +100,9 @@ fun LazyListScope.homeEndlessFeedItems(
     onRefresh: () -> Unit,
     onOpenInternetSettings: () -> Unit,
     onGoToLibrary: () -> Unit,
+    onOpenLikedSongs: () -> Unit,
+    onPlayQuickResumeTrack: (com.example.data.local.TrackEntity) -> Unit,
+    onOpenLocalPlaylist: (Long) -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenSuggestedMix: (SuggestedPlaylist) -> Unit,
@@ -110,6 +114,21 @@ fun LazyListScope.homeEndlessFeedItems(
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
+    // 0. Personal 2x3 Quick Resume Grid (Liked Songs, Playlists, Recent Tracks — zero overlap with Mixes)
+    if (quickResumeItems.isNotEmpty()) {
+        item(key = "home_quick_resume", contentType = "quick_resume_grid") {
+            Spacer(Modifier.height(6.dp))
+            QuickResumeGrid(
+                items = quickResumeItems,
+                activeTrackStatus = activeTrackStatus,
+                onOpenLikedSongs = onOpenLikedSongs,
+                onPlayTrack = onPlayQuickResumeTrack,
+                onOpenPlaylist = onOpenLocalPlaylist
+            )
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+
     val topArtistsToDisplay: List<ArtistSummary> = buildList {
         val seen = HashSet<String>()
         for (artist in artists) {
@@ -123,9 +142,9 @@ fun LazyListScope.homeEndlessFeedItems(
                 add(ArtistSummary(name = cleaned, trackCount = 0, albumCount = 0, fallbackCoverPath = null))
             }
         }
-    }.take(24)
+    }.take(16)
 
-    // 1. Artists at top (crisp snapping horizontal rail)
+    // 1. Artists rail (chunked per Miller's Law)
     if (topArtistsToDisplay.isNotEmpty()) {
         item(key = "home_top_artists", contentType = "artists_rail") {
             TopArtistsSnappingRail(
@@ -147,7 +166,7 @@ fun LazyListScope.homeEndlessFeedItems(
             UnifiedMixesSnappingRail(
                 personalMixes = suggestedPlaylists,
                 onlineMixes = visibleOnlineMixes,
-                topPadding = if (topArtistsToDisplay.isNotEmpty()) 18.dp else 6.dp,
+                topPadding = if (topArtistsToDisplay.isNotEmpty()) 22.dp else 8.dp,
                 showRefreshAction = topArtistsToDisplay.isEmpty(),
                 onRefresh = onRefresh,
                 onOpenPersonalMix = onOpenSuggestedMix,

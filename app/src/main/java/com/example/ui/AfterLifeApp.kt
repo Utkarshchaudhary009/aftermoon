@@ -168,6 +168,7 @@ fun AfterLifeApp(
     val showLibraryProtectionCard by viewModel.showLibraryProtectionCard.collectAsStateWithLifecycle()
     val jamState by viewModel.jamState.collectAsStateWithLifecycle()
     val jamOnlineSearchState by viewModel.jamOnlineSearchState.collectAsStateWithLifecycle()
+    val appUpdateInstallState by viewModel.appUpdateInstallState.collectAsStateWithLifecycle()
 
     val artistFallbackCover = remember(selectedArtistTracks, selectedArtistName, artistAvatarUrls) {
         selectedArtistName?.let { artistAvatarUrls[it] }
@@ -209,6 +210,24 @@ fun AfterLifeApp(
 
     val openInternetSettings: () -> Unit = {
         ConnectivityObserver.openInternetSettings(context)
+    }
+
+    val openUnknownSourcesSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(viewModel.buildManageUnknownSourcesIntent())
+        }
+    }
+
+    // Automatically resume APK install when returning from Android's "Allow from this source" screen
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.resumePendingUpdateInstall()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val showArtistOnboarding = isEditingTasteArtists || (
@@ -266,6 +285,28 @@ fun AfterLifeApp(
             }
         } else {
             folderPicker.launch(null)
+        }
+    }
+
+    // Automatic zero-button local audio detection on launch (Android 13+ READ_MEDIA_AUDIO):
+    // - If already granted, silently scans on launch to pick up Music/AfterLife & new device songs.
+    // - If not yet prompted, asks once cleanly right after onboarding so users never need to hunt for a folder.
+    var hasAutoCheckedDeviceAudio by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isOnboardingReady, showArtistOnboarding, appSettings.hasPromptedAutoAudioPermission) {
+        if (!hasAutoCheckedDeviceAudio && isOnboardingReady && !showArtistOnboarding &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            hasAutoCheckedDeviceAudio = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                viewModel.scanDeviceAudio(silent = true)
+            } else if (!appSettings.hasPromptedAutoAudioPermission) {
+                viewModel.markAutoAudioPermissionPrompted()
+                audioPermissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+            }
         }
     }
 
@@ -424,6 +465,7 @@ fun AfterLifeApp(
                         ) {
                             LibraryScreen(
                         surfaceMode = activeSurfaceMode,
+                        allTracks = allTracks,
                         allTracksCount = allTracks.size,
                         tracks = filteredTracks,
                         playlists = playlists,
@@ -873,6 +915,10 @@ fun AfterLifeApp(
                 onAutoCheckAppUpdatesChange = viewModel::setAutoCheckAppUpdates,
                 onCheckForAppUpdate = { viewModel.checkForAppUpdate(silent = false) },
                 onOpenUpdateDownloadUrl = openExternalUrl,
+                appUpdateInstallState = appUpdateInstallState,
+                onStartInAppUpdate = viewModel::startInAppUpdate,
+                onCancelInAppUpdate = viewModel::cancelInAppUpdate,
+                onOpenUnknownSourcesSettings = openUnknownSourcesSettings,
                 activeCustomThemeId = appSettings.activeCustomThemeId,
                 customThemes = appSettings.customThemes,
                 listeningInsights = listeningInsights,
@@ -1101,10 +1147,14 @@ fun AfterLifeApp(
     if (isNotificationsSheetOpen) {
         NotificationsModalSheet(
             appUpdateState = appUpdateState,
+            appUpdateInstallState = appUpdateInstallState,
             tasks = downloadTasks,
             downloadDirectoryPath = viewModel.downloadDirectoryPath,
             onDismiss = { isNotificationsSheetOpen = false },
             onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
+            onStartInAppUpdate = viewModel::startInAppUpdate,
+            onCancelInAppUpdate = viewModel::cancelInAppUpdate,
+            onOpenUnknownSourcesSettings = openUnknownSourcesSettings,
             onDownloadAppUpdate = openExternalUrl,
             onOpenReleasePage = openExternalUrl,
             onCancelDownload = viewModel::cancelDownload,
@@ -1116,6 +1166,32 @@ fun AfterLifeApp(
                 viewModel.openLyricsBrowserForDownload(task)
             },
             onExportCompletedTask = viewModel::exportDownloadTaskToPublicMusic
+        )
+    }
+
+    // Play-Store-style "What's New" In-App Update Sheet (auto-shown once per build number)
+    val availableUpdateRelease = (appUpdateState as? AppUpdateState.UpdateAvailable)?.release
+    var dismissedUpdateInSession by rememberSaveable { mutableStateOf(0) }
+    val shouldShowAutoUpdateSheet = availableUpdateRelease != null &&
+        !showArtistOnboarding &&
+        !isSettingsOpen &&
+        !isNotificationsSheetOpen &&
+        !isJamSheetOpen &&
+        availableUpdateRelease.buildNumber > 0 &&
+        availableUpdateRelease.buildNumber != appSettings.dismissedUpdateBuildNumber &&
+        availableUpdateRelease.buildNumber != dismissedUpdateInSession
+    if (shouldShowAutoUpdateSheet && availableUpdateRelease != null) {
+        com.example.ui.components.AppUpdateBottomSheet(
+            release = availableUpdateRelease,
+            installState = appUpdateInstallState,
+            onStartUpdate = viewModel::startInAppUpdate,
+            onCancelUpdate = viewModel::cancelInAppUpdate,
+            onOpenUnknownSourcesSettings = openUnknownSourcesSettings,
+            onOpenInBrowserFallback = openExternalUrl,
+            onDismiss = {
+                dismissedUpdateInSession = availableUpdateRelease.buildNumber
+                viewModel.dismissUpdatePrompt(availableUpdateRelease.buildNumber)
+            }
         )
     }
 

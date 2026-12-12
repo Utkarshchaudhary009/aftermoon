@@ -164,4 +164,33 @@
     <string name="cd_open_jam">Open Jam session</string>
     <string name="cd_remove_queue_item">Remove from Jam queue</string>
     <string name="cd_remove_participant">Remove participant</string>
+
+    <!-- Redesigned Navigation & Core UX -->
+    <string name="nav_home">Home</string>
+    <string name="nav_search">Search</string>
+    <string name="home_quick_resume">Jump back in</string>
+    <string name="quick_resume_liked_songs">Liked Songs</string>
+    <string name="swipe_play_next">Play Next</string>
+    <string name="swipe_favorite">Favorite</string>
+    <string name="swipe_unfavorite">Unfavorite</string>
+    <string name="now_playing_context_jam">Live Jam</string>
+    <string name="now_playing_context_listening">Now Playing</string>
+    <string name="now_playing_action_output">Output</string>
+    <string name="now_playing_action_lyrics">Lyrics</string>
+    <string name="now_playing_action_jam">Jam</string>
+    <string name="now_playing_action_queue">Queue</string>
+
+    <!-- Two-Tier Progressive Settings Hub -->
+    <string name="settings_utilities_section">More &amp; Utilities</string>
+    <string name="settings_hub_playback">Playback &amp; Audio</string>
+    <string name="settings_hub_theme_studio">Theme Studio</string>
+    <string name="settings_hub_library">Library &amp; Storage</string>
+    <string name="settings_hub_system">System &amp; Updates</string>
+
+    <!-- Native In-App Updater -->
+    <string name="update_sheet_title">Update Available</string>
+    <string name="update_data_safe_note">Installs in-place — your songs, playlists, favorites &amp; login stay untouched.</string>
+    <string name="update_whats_new">What’s New</string>
+    <string name="update_later">Not Now</string>
+    <string name="update_now_cta">Update Now</string>
 </resources>

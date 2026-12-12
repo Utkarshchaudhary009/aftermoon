@@ -631,100 +631,126 @@ fun TrackRowItem(
     var menuExpanded by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
-    Surface(
+    SwipeableTrackContainer(
+        isFavorite = track.isFavorite,
+        enabled = extraTrailingContent == null,
+        onSwipePlayNext = onPlayNext,
+        onSwipeToggleFavorite = onToggleFavorite,
         modifier = modifier
-            .fillMaxWidth()
-            .testTag("track_row_${track.id}")
-            .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = if (extraTrailingContent == null) {
-                    {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuExpanded = true
-                    }
-                } else {
-                    null
-                }
-            ),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isCurrentTrack) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            Color.Transparent
-        }
     ) {
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Always show crisp album cover art with live equalizer overlay when playing (zero numbering)
-            val artSize = 48.dp
-            Box(contentAlignment = Alignment.Center) {
-                AlbumArtwork(
-                    localPath = track.coverArtPath,
-                    size = artSize,
-                    cornerRadius = 11.dp,
-                    fallbackSeed = track.title
-                )
-                if (isCurrentTrack) {
-                    Box(
-                        modifier = Modifier
-                            .size(artSize)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Color.Black.copy(alpha = 0.48f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                .testTag("track_row_${track.id}")
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = if (extraTrailingContent == null) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuExpanded = true
+                        }
+                    } else {
+                        null
                     }
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                val subtitle = buildString {
-                    append(track.artist)
-                    if (track.durationMs > 0L) {
-                        append("  •  ")
-                        append(formatDuration(track.durationMs))
-                    }
-                    if (!subtitleSuffix.isNullOrBlank()) {
-                        append("  •  ")
-                        append(subtitleSuffix)
-                    }
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (extraTrailingContent != null) {
-                extraTrailingContent()
+                ),
+            shape = RoundedCornerShape(14.dp),
+            color = if (isCurrentTrack) {
+                MaterialTheme.colorScheme.surfaceContainerLow
             } else {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.testTag("track_menu_${track.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreHoriz,
-                        contentDescription = stringResource(R.string.cd_more_options),
-                        tint = SlateMuted
+                MaterialTheme.colorScheme.background
+            }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Always show crisp album cover art with live equalizer overlay when playing (zero numbering)
+                val artSize = 48.dp
+                Box(contentAlignment = Alignment.Center) {
+                    AlbumArtwork(
+                        localPath = track.coverArtPath,
+                        size = artSize,
+                        cornerRadius = 11.dp,
+                        fallbackSeed = track.title
                     )
+                    if (isCurrentTrack) {
+                        Box(
+                            modifier = Modifier
+                                .size(artSize)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color.Black.copy(alpha = 0.48f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedEqualizerBars(isPlaying = isPlaying, color = Color.White)
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (isCurrentTrack) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (track.isFavorite) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Favorite,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    val subtitle = buildString {
+                        append(track.artist)
+                        if (track.durationMs > 0L) {
+                            append("  •  ")
+                            append(formatDuration(track.durationMs))
+                        }
+                        if (!subtitleSuffix.isNullOrBlank()) {
+                            append("  •  ")
+                            append(subtitleSuffix)
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (extraTrailingContent != null) {
+                    extraTrailingContent()
+                } else {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("track_menu_${track.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreHoriz,
+                            contentDescription = stringResource(R.string.cd_more_options),
+                            tint = SlateMuted
+                        )
+                    }
                 }
             }
         }
@@ -746,13 +772,13 @@ fun TrackRowItem(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp),
+                        .padding(bottom = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AlbumArtwork(
                         localPath = track.coverArtPath,
-                        size = 48.dp,
-                        cornerRadius = 12.dp,
+                        size = 52.dp,
+                        cornerRadius = 13.dp,
                         fallbackSeed = track.title
                     )
                     Spacer(Modifier.width(12.dp))
@@ -760,6 +786,7 @@ fun TrackRowItem(
                         Text(
                             text = track.title,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -779,41 +806,54 @@ fun TrackRowItem(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Hick's Law + Miller's Law: 3-Tile Quick Action Strip for top-frequency actions
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TrackQuickActionTile(
+                        icon = Icons.Filled.PlayArrow,
+                        label = "Play Next",
+                        onClick = {
+                            menuExpanded = false
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlayNext()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TrackQuickActionTile(
+                        icon = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        label = if (track.isFavorite) "Favorited" else "Favorite",
+                        tint = if (track.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                        onClick = {
+                            menuExpanded = false
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleFavorite()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    TrackQuickActionTile(
+                        icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                        label = "Playlist",
+                        onClick = {
+                            menuExpanded = false
+                            onAddToPlaylist()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Spacer(Modifier.height(6.dp))
 
-                TrackSheetActionRow(
-                    icon = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    label = if (track.isFavorite) "Remove Favorite" else "Favorite",
-                    tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    onClick = {
-                        menuExpanded = false
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleFavorite()
-                    }
-                )
-                TrackSheetActionRow(
-                    icon = Icons.Filled.PlayArrow,
-                    label = "Play Next",
-                    onClick = {
-                        menuExpanded = false
-                        onPlayNext()
-                    }
-                )
                 TrackSheetActionRow(
                     icon = Icons.AutoMirrored.Filled.QueueMusic,
                     label = "Add to Queue",
                     onClick = {
                         menuExpanded = false
                         onAddToQueue()
-                    }
-                )
-                TrackSheetActionRow(
-                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                    label = "Add to Playlist",
-                    onClick = {
-                        menuExpanded = false
-                        onAddToPlaylist()
                     }
                 )
                 val multiArtistTrack = remember(track.artist, track.title) {
@@ -860,7 +900,7 @@ fun TrackRowItem(
                 }
 
                 HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
 
@@ -876,6 +916,46 @@ fun TrackRowItem(
 
                 Spacer(Modifier.height(14.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun TrackQuickActionTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.height(68.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

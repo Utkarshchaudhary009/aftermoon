@@ -21,6 +21,85 @@ import java.util.Locale
  */
 object PublicMusicExporter {
 
+    data class PublishedPublicAudio(
+        val contentUri: String,
+        val displayPath: String
+    )
+
+    /**
+     * Publishes a finished, fully-tagged local audio file directly into the device's shared
+     * `Music/AfterLife` folder via [MediaStore.Audio.Media] (API 29+, zero permissions required).
+     * Files stored here survive app uninstalls so users never lose downloaded music.
+     */
+    suspend fun publishAudioFileToPublicMusic(
+        context: Context,
+        sourceFile: File,
+        title: String,
+        artist: String,
+        album: String = "",
+        extensionOverride: String? = null
+    ): Result<PublishedPublicAudio> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!sourceFile.exists() || !sourceFile.isFile) {
+                throw IllegalStateException("Source audio file is missing")
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                return@runCatching PublishedPublicAudio(
+                    contentUri = Uri.fromFile(sourceFile).toString(),
+                    displayPath = sourceFile.absolutePath
+                )
+            }
+
+            val extension = (extensionOverride ?: sourceFile.extension)
+                .lowercase(Locale.US)
+                .ifBlank { "flac" }
+            val mimeType = mimeTypeForExtension(extension)
+            val safeBase = sanitizeFileName(
+                if (artist.isNotBlank()) "$artist - $title" else title
+            )
+            val displayName = "$safeBase.$extension"
+
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Audio.Media.TITLE, title.ifBlank { safeBase })
+                put(MediaStore.Audio.Media.ARTIST, artist.ifBlank { "Unknown Artist" })
+                if (album.isNotBlank()) {
+                    put(MediaStore.Audio.Media.ALBUM, album)
+                }
+                put(
+                    MediaStore.Audio.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_MUSIC}/AfterLife"
+                )
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+
+            val targetUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create entry in Music/AfterLife")
+
+            try {
+                FileInputStream(sourceFile).use { input ->
+                    resolver.openOutputStream(targetUri)?.use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    } ?: throw IllegalStateException("Could not write audio to Music/AfterLife")
+                }
+                val readyValues = ContentValues().apply {
+                    put(MediaStore.Audio.Media.IS_PENDING, 0)
+                }
+                resolver.update(targetUri, readyValues, null, null)
+                PublishedPublicAudio(
+                    contentUri = targetUri.toString(),
+                    displayPath = "Music/AfterLife/$displayName"
+                )
+            } catch (e: Exception) {
+                runCatching { resolver.delete(targetUri, null, null) }
+                throw e
+            }
+        }
+    }
+
     suspend fun exportTrack(
         context: Context,
         track: TrackEntity

@@ -18,7 +18,9 @@ data class AppReleaseInfo(
     val publishedAt: String,
     val apkDownloadUrl: String,
     val releasePageUrl: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val sha256: String = "",
+    val changelog: List<String> = emptyList()
 ) {
     val shortCommit: String
         get() = commitSha.take(7)
@@ -100,16 +102,39 @@ class GitHubAppUpdateChecker(baseOkHttpClient: OkHttpClient) {
                 }
             }
 
+            var apkSha256 = ""
+            var changelogItems = emptyList<String>()
+
             if (versionManifestUrl.isNotBlank()) {
                 val manifest = runCatching { fetchJson(versionManifestUrl) }.getOrNull()
                 if (manifest != null) {
                     val mBuild = manifest.optInt("buildNumber", 0)
                     val mSha = manifest.optString("commitSha", "").trim()
                     val mBuiltAt = manifest.optString("builtAt", "").trim()
+                    val mApkSha256 = manifest.optString("sha256", "").trim()
                     if (mBuild > 0) buildNumber = mBuild
                     if (mSha.isNotBlank()) commitSha = mSha
                     if (mBuiltAt.isNotBlank()) publishedAt = mBuiltAt
+                    if (mApkSha256.isNotBlank()) apkSha256 = mApkSha256
+                    val changelogArr = manifest.optJSONArray("changelog")
+                    if (changelogArr != null) {
+                        changelogItems = buildList {
+                            for (idx in 0 until changelogArr.length()) {
+                                val line = changelogArr.optString(idx, "").trim()
+                                if (line.isNotBlank()) add(line)
+                            }
+                        }
+                    }
                 }
+            }
+
+            if (changelogItems.isEmpty() && body.isNotBlank()) {
+                changelogItems = body.lines()
+                    .map { it.trim() }
+                    .filter { it.startsWith("- ") || it.startsWith("* ") }
+                    .map { it.removePrefix("- ").removePrefix("* ").trim() }
+                    .filter { it.isNotBlank() }
+                    .take(6)
             }
 
             if (apkUpdatedAt.isNotBlank() && publishedAt.isBlank()) {
@@ -126,7 +151,9 @@ class GitHubAppUpdateChecker(baseOkHttpClient: OkHttpClient) {
                 publishedAt = publishedAt,
                 apkDownloadUrl = apkDownloadUrl.ifBlank { releasePageUrl },
                 releasePageUrl = releasePageUrl,
-                apkSizeBytes = apkSizeBytes
+                apkSizeBytes = apkSizeBytes,
+                sha256 = apkSha256,
+                changelog = changelogItems
             )
 
             if (isNewerThanInstalled(info)) {

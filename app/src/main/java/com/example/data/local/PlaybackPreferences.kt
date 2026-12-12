@@ -166,7 +166,9 @@ data class PlaybackSettings(
     val hasPendingLocalChanges: Boolean = false,
     val seenSignInMilestones: Set<String> = emptySet(),
     val lastSignInSheetPromptAtMs: Long = 0L,
-    val libraryProtectionCardDismissedAtMs: Long = 0L
+    val libraryProtectionCardDismissedAtMs: Long = 0L,
+    val dismissedUpdateBuildNumber: Int = 0,
+    val hasPromptedAutoAudioPermission: Boolean = false
 ) {
     val activeCustomTheme: CustomThemePreset?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -205,6 +207,8 @@ class PlaybackPreferences(private val context: Context) {
         val SEEN_SIGN_IN_MILESTONES = stringPreferencesKey("seen_sign_in_milestones")
         val LAST_SIGN_IN_SHEET_PROMPT_AT_MS = longPreferencesKey("last_sign_in_sheet_prompt_at_ms")
         val LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS = longPreferencesKey("library_protection_card_dismissed_at_ms")
+        val DISMISSED_UPDATE_BUILD_NUMBER = intPreferencesKey("dismissed_update_build_number")
+        val HAS_PROMPTED_AUTO_AUDIO_PERMISSION = booleanPreferencesKey("has_prompted_auto_audio_permission")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -260,8 +264,23 @@ class PlaybackPreferences(private val context: Context) {
             hasPendingLocalChanges = prefs[Keys.HAS_PENDING_LOCAL_CHANGES] ?: false,
             seenSignInMilestones = parsedMilestones,
             lastSignInSheetPromptAtMs = prefs[Keys.LAST_SIGN_IN_SHEET_PROMPT_AT_MS] ?: 0L,
-            libraryProtectionCardDismissedAtMs = prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] ?: 0L
+            libraryProtectionCardDismissedAtMs = prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] ?: 0L,
+            dismissedUpdateBuildNumber = prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] ?: 0,
+            hasPromptedAutoAudioPermission = prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] ?: false
         )
+    }
+
+    suspend fun setDismissedUpdateBuildNumber(buildNumber: Int) {
+        if (buildNumber <= 0) return
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] = buildNumber
+        }
+    }
+
+    suspend fun markAutoAudioPermissionPrompted() {
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] = true
+        }
     }
 
     suspend fun markSignInMilestoneSeen(

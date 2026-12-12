@@ -69,7 +69,11 @@ class SongDownloadManager(
     }
 
     val downloadDirectoryPath: String
-        get() = downloadDir.absolutePath
+        get() = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            "Music/AfterLife"
+        } else {
+            downloadDir.absolutePath
+        }
 
     fun attachLyricsToPendingTask(taskId: Long, lyrics: String) {
         val cleaned = lyrics.trim()
@@ -458,6 +462,19 @@ class SongDownloadManager(
             )
         }
 
+        val publishedPublic = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            PublicMusicExporter.publishAudioFileToPublicMusic(
+                context = context,
+                sourceFile = outputFile,
+                title = finalTitle,
+                artist = finalArtist,
+                album = finalAlbum,
+                extensionOverride = detectedExtension
+            ).getOrNull()
+        } else {
+            null
+        }
+
         val registeredTrack = musicRepository.registerDownloadedTrack(
             audioFile = outputFile,
             title = finalTitle,
@@ -469,8 +486,13 @@ class SongDownloadManager(
             spotifyAlbumId = null,
             spotifyArtistId = null,
             lyrics = finalLyrics,
-            remoteCoverUrl = finalCoverUrl
+            remoteCoverUrl = finalCoverUrl,
+            persistedAudioUri = publishedPublic?.contentUri
         )
+
+        if (publishedPublic != null) {
+            runCatching { outputFile.delete() }
+        }
 
         val pendingFav = pendingFavoriteKeys.remove(buildDedupKey(resolvedTrack))
         val finalTrack = if (pendingFav == true && !registeredTrack.isFavorite) {
@@ -485,7 +507,7 @@ class SongDownloadManager(
             taskId = taskId,
             status = DownloadStatus.COMPLETED,
             progressPercent = 100,
-            outputFilePath = outputFile.absolutePath,
+            outputFilePath = publishedPublic?.displayPath ?: outputFile.absolutePath,
             errorMessage = null
         )
     }

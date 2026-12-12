@@ -135,6 +135,7 @@ import com.example.ui.components.formatApkSize
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatPlaybackSpeed
 import com.example.ui.components.formatSleepCountdown
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
 import com.example.ui.theme.AvatarGradientStart
@@ -144,6 +145,13 @@ import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private enum class SettingsHubCategory {
+    PLAYBACK,
+    THEME_STUDIO,
+    LIBRARY,
+    SYSTEM
+}
 
 @Composable
 fun GradientAvatarCircle(
@@ -243,6 +251,10 @@ fun SettingsScreen(
     onAutoCheckAppUpdatesChange: (Boolean) -> Unit,
     onCheckForAppUpdate: () -> Unit,
     onOpenUpdateDownloadUrl: (String) -> Unit,
+    appUpdateInstallState: com.example.data.update.AppUpdateInstallState = com.example.data.update.AppUpdateInstallState.Idle,
+    onStartInAppUpdate: (com.example.data.update.AppReleaseInfo) -> Unit = {},
+    onCancelInAppUpdate: () -> Unit = {},
+    onOpenUnknownSourcesSettings: () -> Unit = {},
     activeCustomThemeId: String? = null,
     customThemes: List<CustomThemePreset> = emptyList(),
     listeningInsights: ListeningInsightsSnapshot = ListeningInsightsSnapshot(),
@@ -269,7 +281,16 @@ fun SettingsScreen(
     isOnline: Boolean = true,
     onOpenCloudSyncHub: () -> Unit = {}
 ) {
-    BackHandler(onBack = onBack)
+    var activeCategory by rememberSaveable { mutableStateOf<SettingsHubCategory?>(null) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler {
+        if (activeCategory != null) {
+            activeCategory = null
+        } else {
+            onBack()
+        }
+    }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -375,7 +396,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
         ) {
-            // Minimal Top Bar
+            // Minimal Top Bar (Adapts seamlessly between 4-Hub Overview & Category Sub-Screen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -383,8 +404,16 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("settings_back_btn")
+                    onClick = {
+                        if (activeCategory != null) {
+                            activeCategory = null
+                        } else {
+                            onBack()
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("settings_back_btn")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -393,25 +422,34 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(Modifier.width(4.dp))
+                val topBarTitle = when (activeCategory) {
+                    null -> stringResource(R.string.settings_title)
+                    SettingsHubCategory.PLAYBACK -> stringResource(R.string.settings_hub_playback)
+                    SettingsHubCategory.THEME_STUDIO -> stringResource(R.string.settings_hub_theme_studio)
+                    SettingsHubCategory.LIBRARY -> stringResource(R.string.settings_hub_library)
+                    SettingsHubCategory.SYSTEM -> stringResource(R.string.settings_hub_system)
+                }
                 Text(
-                    text = stringResource(R.string.settings_title),
+                    text = topBarTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. TOP ACCOUNT & CLOUD SYNC GATEWAY CARD — Apple Settings Style
+                // 1. TOP ACCOUNT & CLOUD SYNC GATEWAY CARD — Shown on Settings Overview
+                if (activeCategory == null) {
                 item(key = "settings_account_cloud_card") {
                     Surface(
                         shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_account_card")
@@ -792,15 +830,105 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. YOUR TASTE PROFILE — Compact Gateway Card -> Full Visual Listening Insights Page
+                // 2. CONDITIONAL APP UPDATE READY CARD (Only surfaced when a newer build is ready)
+                val readyUpdate = (appUpdateState as? AppUpdateState.UpdateAvailable)?.release
+                if (readyUpdate != null) {
+                    item(key = "settings_overview_update_ready") {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_overview_update_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onTertiary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Update ready: ${readyUpdate.displayVersion}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        val meta = buildString {
+                                            if (readyUpdate.apkSizeBytes > 0L) append(formatApkSize(readyUpdate.apkSizeBytes))
+                                            if (readyUpdate.publishedAt.isNotBlank()) {
+                                                if (isNotEmpty()) append(" • ")
+                                                append(readyUpdate.publishedAt.take(10))
+                                            }
+                                        }
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MonoNumericStyle,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                if (readyUpdate.changelog.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        readyUpdate.changelog.take(3).forEach { line ->
+                                            Text(
+                                                text = "• $line",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else if (readyUpdate.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = readyUpdate.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                com.example.ui.components.InAppUpdateActionBlock(
+                                    release = readyUpdate,
+                                    installState = appUpdateInstallState,
+                                    onStartUpdate = { onStartInAppUpdate(readyUpdate) },
+                                    onCancelUpdate = onCancelInAppUpdate,
+                                    onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+                                    onOpenInBrowserFallback = { onOpenUpdateDownloadUrl(readyUpdate.apkDownloadUrl) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. LISTENING INSIGHTS SUMMARY CARD (Direct 1-Tap Essential on Main Settings)
                 item(key = "settings_taste_profile") {
-                    SettingsSectionHeader(title = "Your Taste Profile")
-                    Spacer(Modifier.height(8.dp))
                     Surface(
                         onClick = onOpenListeningInsights,
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_taste_profile_card")
@@ -823,7 +951,7 @@ fun SettingsScreen(
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
@@ -834,7 +962,7 @@ fun SettingsScreen(
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.width(10.dp))
+                                    Spacer(Modifier.width(12.dp))
                                     Column {
                                         Text(
                                             text = "Listening Insights",
@@ -866,7 +994,6 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    // Top 3 Artist Circles
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy((-8).dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -874,7 +1001,7 @@ fun SettingsScreen(
                                         listeningInsights.topArtists.take(3).forEach { artist ->
                                             Surface(
                                                 shape = CircleShape,
-                                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainer),
+                                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow),
                                                 modifier = Modifier.size(34.dp)
                                             ) {
                                                 AlbumArtwork(
@@ -895,7 +1022,7 @@ fun SettingsScreen(
                                         if (listeningInsights.currentStreakDays > 0) {
                                             Surface(
                                                 shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surface
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -930,7 +1057,6 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // Live 24-Hour Mini Sparkline Visual Tease
                                 MiniHourlySparkline(
                                     hourlyMinutes = listeningInsights.hourlyMinutes,
                                     peakHour = listeningInsights.peakHour,
@@ -943,15 +1069,17 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3. APPEARANCE — Built-In Themes + Custom Theme Studio Gallery
-                item(key = "settings_appearance") {
-                    SettingsSectionHeader(title = stringResource(R.string.settings_appearance))
-                    Spacer(Modifier.height(8.dp))
+                // 4. QUICK THEME SWITCHER (Direct 1-Tap Essential: Light · Dark · Black · System)
+                item(key = "settings_quick_theme") {
+                    val activeCustomPreset = remember(activeCustomThemeId, customThemes) {
+                        customThemes.firstOrNull { it.id == activeCustomThemeId }
+                    }
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_quick_theme_card")
                     ) {
                         Column(
                             modifier = Modifier
@@ -970,7 +1098,7 @@ fun SettingsScreen(
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(Modifier.width(12.dp))
+                                    Spacer(Modifier.width(10.dp))
                                     Text(
                                         text = stringResource(R.string.settings_theme),
                                         style = MaterialTheme.typography.titleMedium,
@@ -978,21 +1106,25 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-
-                                TextButton(
-                                    onClick = {
-                                        editingCustomTheme = null
-                                        showThemeStudioSheet = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    modifier = Modifier.testTag("settings_create_theme_btn")
-                                ) {
-                                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Create", fontWeight = FontWeight.SemiBold)
+                                if (activeCustomPreset != null) {
+                                    Surface(
+                                        onClick = { activeCategory = SettingsHubCategory.THEME_STUDIO },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = activeCustomPreset.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1006,24 +1138,23 @@ fun SettingsScreen(
                                 options.forEach { (mode, label) ->
                                     val selected = activeCustomThemeId == null && themeMode == mode
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
+                                        onClick = { onThemeModeChange(mode) },
+                                        shape = RoundedCornerShape(14.dp),
                                         color = if (selected) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
-                                            MaterialTheme.colorScheme.surface
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
                                         },
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(44.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { onThemeModeChange(mode) }
                                             .testTag("theme_mode_${mode.name.lowercase()}")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Text(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (selected) {
                                                     MaterialTheme.colorScheme.onPrimary
                                                 } else {
@@ -1034,16 +1165,135 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // TIER 2 — 4 DEEP UTILITY HUBS (Progressive Disclosure)
+                item(key = "settings_four_category_hubs") {
+                    val activeCustomName = customThemes.firstOrNull { it.id == activeCustomThemeId }?.name
+                    val playbackSummary = buildString {
+                        append(audioOutputState.activeDevice.name)
+                        append(" · ")
+                        append(formatPlaybackSpeed(playbackSpeed))
+                        if (gaplessPlayback) append(" · Gapless")
+                    }
+                    val themeStudioSummary = when {
+                        activeCustomName != null -> "Active: $activeCustomName · ${customThemes.size} saved"
+                        customThemes.isNotEmpty() -> "${customThemes.size} custom ${if (customThemes.size == 1) "palette" else "palettes"}"
+                        else -> "Create & save custom color palettes"
+                    }
+                    val autoDownloadLabel = when (autoDownloadMode) {
+                        AutoDownloadMode.OFF -> "Manual saves"
+                        AutoDownloadMode.WIFI_ONLY -> "Wi-Fi auto-save"
+                        AutoDownloadMode.ALWAYS -> "Auto-save all"
+                    }
+                    val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel"
+                    val systemSummary = "Cache $imageCacheSizeLabel · v${BuildConfig.VERSION_NAME}"
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SettingsSectionHeader(title = stringResource(R.string.settings_utilities_section))
+                        SettingsHubTile(
+                            icon = Icons.Filled.GraphicEq,
+                            title = stringResource(R.string.settings_hub_playback),
+                            subtitle = playbackSummary,
+                            onClick = { activeCategory = SettingsHubCategory.PLAYBACK },
+                            modifier = Modifier.testTag("settings_hub_playback")
+                        )
+                        SettingsHubTile(
+                            icon = Icons.Filled.Palette,
+                            title = stringResource(R.string.settings_hub_theme_studio),
+                            subtitle = themeStudioSummary,
+                            onClick = { activeCategory = SettingsHubCategory.THEME_STUDIO },
+                            modifier = Modifier.testTag("settings_hub_theme_studio")
+                        )
+                        SettingsHubTile(
+                            icon = Icons.Filled.Download,
+                            title = stringResource(R.string.settings_hub_library),
+                            subtitle = librarySummary,
+                            onClick = { activeCategory = SettingsHubCategory.LIBRARY },
+                            modifier = Modifier.testTag("settings_hub_library")
+                        )
+                        SettingsHubTile(
+                            icon = Icons.Filled.Backup,
+                            title = stringResource(R.string.settings_hub_system),
+                            subtitle = systemSummary,
+                            badgeVisible = appUpdateState is AppUpdateState.UpdateAvailable || pendingBackupMissingCount > 0,
+                            onClick = { activeCategory = SettingsHubCategory.SYSTEM },
+                            modifier = Modifier.testTag("settings_hub_system")
+                        )
+                    }
+                }
+                }
+
+                // 2. THEME STUDIO HUB (Deep Utility: Custom Palette Creator & Saved Gallery)
+                if (activeCategory == SettingsHubCategory.THEME_STUDIO) {
+                item(key = "settings_theme_studio_hub") {
+                    SettingsSectionHeader(title = stringResource(R.string.settings_hub_theme_studio))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom Color Palettes",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "Craft and sync your own dark or light themes across devices",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    editingCustomTheme = null
+                                    showThemeStudioSheet = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_create_theme_btn")
+                            ) {
+                                Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Create New Theme",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
 
                             if (customThemes.isNotEmpty()) {
-                                Spacer(Modifier.height(14.dp))
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
                                 Text(
-                                    text = "CUSTOM THEMES",
+                                    text = "SAVED PALETTES",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Spacer(Modifier.height(8.dp))
 
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1052,37 +1302,37 @@ fun SettingsScreen(
                                         val isSelected = activeCustomThemeId == preset.id
                                         val preview = remember(preset) { buildCustomColorScheme(preset) }
                                         Surface(
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(16.dp),
                                             color = preview.background,
                                             border = BorderStroke(
                                                 width = if (isSelected) 2.dp else 0.75.dp,
                                                 color = if (isSelected) preview.primary else MaterialTheme.colorScheme.outlineVariant
                                             ),
                                             modifier = Modifier
-                                                .width(126.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .width(136.dp)
+                                                .clip(RoundedCornerShape(16.dp))
                                                 .clickable { onSelectCustomTheme(preset.id) }
                                                 .testTag("custom_theme_card_${preset.id}")
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
                                             ) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(14.dp)
+                                                                .size(16.dp)
                                                                 .clip(CircleShape)
                                                                 .background(preview.primary)
                                                         )
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(14.dp)
+                                                                .size(16.dp)
                                                                 .clip(CircleShape)
                                                                 .background(preview.surfaceContainer)
                                                         )
@@ -1090,9 +1340,9 @@ fun SettingsScreen(
                                                     Icon(
                                                         imageVector = Icons.Filled.Edit,
                                                         contentDescription = "Edit ${preset.name}",
-                                                        tint = preview.onBackground.copy(alpha = 0.75f),
+                                                        tint = preview.onBackground.copy(alpha = 0.8f),
                                                         modifier = Modifier
-                                                            .size(16.dp)
+                                                            .size(18.dp)
                                                             .clickable {
                                                                 editingCustomTheme = preset
                                                                 showThemeStudioSheet = true
@@ -1106,7 +1356,7 @@ fun SettingsScreen(
                                                 ) {
                                                     Text(
                                                         text = preset.name,
-                                                        style = MaterialTheme.typography.labelMedium,
+                                                        style = MaterialTheme.typography.labelLarge,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = preview.onBackground,
                                                         maxLines = 1,
@@ -1118,7 +1368,7 @@ fun SettingsScreen(
                                                             imageVector = Icons.Filled.Check,
                                                             contentDescription = "Active",
                                                             tint = preview.primary,
-                                                            modifier = Modifier.size(15.dp)
+                                                            modifier = Modifier.size(16.dp)
                                                         )
                                                     }
                                                 }
@@ -1126,12 +1376,20 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            } else {
+                                Text(
+                                    text = "No custom palettes yet. Tap Create New Theme to design one from scratch.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
+                }
 
-                // 3.5 AUDIO OUTPUT & BLUETOOTH DEVICES
+                // 3. PLAYBACK & AUDIO CATEGORY (Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
+                if (activeCategory == SettingsHubCategory.PLAYBACK) {
                 item(key = "settings_audio_output") {
                     SettingsSectionHeader(title = "Audio Output & Devices")
                     Spacer(Modifier.height(8.dp))
@@ -1746,7 +2004,10 @@ fun SettingsScreen(
                     }
                 }
 
-                // 3.5 DOWNLOADS & DISCOVERY — Auto-Save Mode, Download Path & Recommendations Backend
+                }
+
+                // 4. LIBRARY & DOWNLOADS CATEGORY (Auto-Save, Scan, Import, Recordings Filter)
+                if (activeCategory == SettingsHubCategory.LIBRARY) {
                 item(key = "settings_downloads_discovery") {
                     SettingsSectionHeader(title = "Downloads & Discovery")
                     Spacer(Modifier.height(8.dp))
@@ -2123,7 +2384,10 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. App Updates (GitHub Releases)
+                }
+
+                // 5. BACKUP, STORAGE & SYSTEM CATEGORY (App Updates + Progressive Device Diagnostics)
+                if (activeCategory == SettingsHubCategory.SYSTEM) {
                 item(key = "app_updates") {
                     SettingsSectionHeader(stringResource(R.string.settings_app_updates))
                     Spacer(Modifier.height(8.dp))
@@ -2275,21 +2539,14 @@ fun SettingsScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            Button(
-                                                onClick = { onOpenUpdateDownloadUrl(rel.apkDownloadUrl) },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(44.dp)
-                                                    .testTag("settings_download_update_btn")
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(17.dp))
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    text = stringResource(R.string.settings_download_update),
-                                                    style = MaterialTheme.typography.labelLarge
-                                                )
-                                            }
+                                            com.example.ui.components.InAppUpdateActionBlock(
+                                                release = rel,
+                                                installState = appUpdateInstallState,
+                                                onStartUpdate = { onStartInAppUpdate(rel) },
+                                                onCancelUpdate = onCancelInAppUpdate,
+                                                onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+                                                onOpenInBrowserFallback = { onOpenUpdateDownloadUrl(rel.apkDownloadUrl) }
+                                            )
                                         }
                                     }
                                 }
@@ -2316,7 +2573,51 @@ fun SettingsScreen(
                     }
                 }
 
-                // 6. Live Memory Usage Card
+                // Progressive Disclosure for Technical Diagnostics (Tesler's Law)
+                item(key = "diagnostics_toggle") {
+                    Surface(
+                        onClick = { showDiagnostics = !showDiagnostics },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_diagnostics_toggle")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Device Diagnostics",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (showDiagnostics) "Hide live memory telemetry" else "RAM footprint & cache trimming",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showDiagnostics) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (showDiagnostics) {
                 item(key = "memory_usage") {
                     SettingsSectionHeader("Memory Usage")
                     Surface(
@@ -2432,6 +2733,8 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+                }
                 }
             }
         }
@@ -2551,3 +2854,81 @@ private fun SettingsActionRow(
         }
     }
 }
+
+@Composable
+private fun SettingsHubTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeVisible: Boolean = false
+) {
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .fillMaxWidth()
+            .tactilePressScale(interactionSource, pressedScale = 0.98f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (badgeVisible) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.tertiary)
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+

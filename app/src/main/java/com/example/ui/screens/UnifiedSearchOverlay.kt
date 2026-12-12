@@ -230,16 +230,25 @@ fun UnifiedSearchOverlay(
     onDeleteTrack: (TrackEntity) -> Unit,
     onDownloadOnlineTrack: (OnlineTrack) -> Unit,
     onOpenDownloadsSheet: () -> Unit,
-    bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
+    bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp),
+    isEmbeddedTab: Boolean = false
 ) {
-    BackHandler(onBack = onClose)
+    BackHandler(enabled = !isEmbeddedTab || query.isNotBlank()) {
+        if (isEmbeddedTab && query.isNotBlank()) {
+            onClearQuery()
+        } else {
+            onClose()
+        }
+    }
 
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var selectedTab by rememberSaveable { mutableStateOf(SearchFilterTab.ALL) }
 
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(isEmbeddedTab) {
+        if (!isEmbeddedTab) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     LaunchedEffect(query.isBlank()) {
@@ -398,9 +407,16 @@ fun UnifiedSearchOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .imePadding()
+            .then(
+                if (isEmbeddedTab) {
+                    Modifier.imePadding()
+                } else {
+                    Modifier
+                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .imePadding()
+                }
+            )
             .testTag("unified_search_screen"),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -409,58 +425,74 @@ fun UnifiedSearchOverlay(
                 .fillMaxSize()
                 .widthIn(max = 840.dp)
         ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 6.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.testTag("search_back_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onBackground
+            if (isEmbeddedTab) {
+                Text(
+                    text = stringResource(R.string.nav_search),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp)
                 )
             }
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text(stringResource(R.string.unified_search_hint)) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent
-                ),
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(
-                            onClick = onClearQuery,
-                            modifier = Modifier.testTag("search_clear_btn")
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        keyboard?.hide()
-                        onSubmitSearch()
-                    }
-                ),
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focusRequester)
-                    .testTag("unified_search_input")
-            )
-        }
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (isEmbeddedTab) 18.dp else 6.dp,
+                        end = 18.dp,
+                        top = if (isEmbeddedTab) 4.dp else 8.dp,
+                        bottom = 8.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!isEmbeddedTab) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.testTag("search_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text(stringResource(R.string.unified_search_hint)) },
+                    singleLine = true,
+                    shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(
+                                onClick = onClearQuery,
+                                modifier = Modifier.testTag("search_clear_btn")
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            keyboard?.hide()
+                            onSubmitSearch()
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
+                        .testTag("unified_search_input")
+                )
+            }
 
         if (query.isBlank()) {
             val moodChips = remember {

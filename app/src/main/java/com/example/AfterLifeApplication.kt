@@ -105,6 +105,8 @@ class AppContainer(application: Application) {
     )
     val localMediaWatcher: LocalMediaWatcher = LocalMediaWatcher(context, musicRepository)
     val appUpdateChecker: GitHubAppUpdateChecker = GitHubAppUpdateChecker(okHttpClient)
+    val appUpdateInstaller: com.example.data.update.AppUpdateInstaller =
+        com.example.data.update.AppUpdateInstaller(context, okHttpClient)
     val homeSnapshotCache: com.example.data.discovery.HomeSnapshotCache =
         com.example.data.discovery.HomeSnapshotCache(context)
     val localBackupManager: com.example.data.backup.LocalBackupManager =
