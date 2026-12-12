@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -98,8 +99,7 @@ internal fun SharedMiniPlayer(
                         }
                     }
                 )
-            }
-            ,
+            },
         shape = shape,
         color = palette.miniPlayerContainer.copy(alpha = 1f),
         border = if (showBorder) {
@@ -134,7 +134,7 @@ internal fun SharedMiniPlayer(
                     cornerRadius = 12.dp,
                     fallbackSeed = track.title
                 )
-                androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
