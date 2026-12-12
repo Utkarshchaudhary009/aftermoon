@@ -109,6 +109,15 @@
 
 **Done when:** migration failures preserve local data; sync invariants are covered by repeatable tests.
 
+## [ ] SYNC-07 — Make metadata updates complete and profile writes quiet
+- Include every persisted track field in dirty-state comparison (including genre, duration, and provider/catalog IDs); avoid repeatedly missing legitimate metadata changes.
+- Normalize values before comparison so harmless formatting differences do not create endless writes.
+- Separate stable profile aggregates from high-frequency playback/session data; exclude volatile session JSON from the profile fingerprint.
+- Write a profile only when a meaningful aggregate or user preference changes.
+- Add tests proving metadata enrichment uploads once and unchanged playback does not cause repeated profile writes.
+
+**Done when:** metadata changes reliably reach the cloud, while idle/unchanged profiles do not generate noisy writes.
+
 ---
 
 # P1 — Player and Jam experience
