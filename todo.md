@@ -115,6 +115,12 @@
 
 **Design direction:** calm, editorial, and consistent. The song is the hero; playback controls are primary; Jam is a separate listening-together mode, not another badge competing for attention.
 
+### Applied during this pass
+- [x] Extracted SharedMiniPlayer and routed both Home and secondary-screen mini-player shells through it.
+- [x] Replaced the Home live-Jam pill with a compact Groups icon and active-state dot.
+- [x] Removed Jam from both Now Playing responsive header layouts and added a "Listen Together" item to the More options sheet.
+- [ ] Run/inspect the Android build and add UI regression coverage before treating the UI pass as verified.
+
 ## [ ] UX-01 — Simplify Now Playing
 - Keep a quiet top rail: collapse, audio output, queue.
 - Give the artwork one stable hero area that adapts to available height.
@@ -136,7 +142,7 @@
 **Done when:** one mini-player implementation drives every surface and one action cannot trigger duplicate callbacks.
 
 ## [ ] UX-03 — Make Jam a distinct mode
-**Current friction:** a wide pulsing live-Jam pill appears in both Home and Now Playing chrome; the Jam sheet mixes nearby discovery, joining, invites, shared playback, participants, and queue management.
+**Before this pass:** a wide pulsing live-Jam pill appeared in both Home and Now Playing chrome. The entry-point cleanup is now applied: Home uses one compact icon with an active dot, and Now Playing exposes "Listen Together" from its overflow menu. The Jam sheet itself still needs a deeper information-architecture redesign.
 
 - Keep one compact Home Jam entry point with a quiet active dot. Do not repeat the live listener pill in player chrome.
 - Keep the Now Playing transport header focused on audio output and queue; put "Listen Together" in player overflow.
