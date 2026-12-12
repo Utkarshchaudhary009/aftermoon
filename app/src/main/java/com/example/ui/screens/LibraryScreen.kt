@@ -178,7 +178,6 @@ fun LibraryScreen(
     onDismissLibraryProtectionCard: () -> Unit = {},
     onLibrarySignInSuccess: () -> Unit = {},
     isJamActive: Boolean = false,
-    jamListenerCount: Int = 0,
     onOpenJam: () -> Unit = {},
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
