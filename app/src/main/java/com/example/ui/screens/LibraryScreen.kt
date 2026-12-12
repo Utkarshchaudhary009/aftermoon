@@ -261,23 +261,26 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (isJamActive) {
-                        com.example.ui.components.JamLiveBadgePill(
-                            listenerCount = jamListenerCount.coerceAtLeast(1),
-                            onClick = onOpenJam
-                        )
-                        Spacer(Modifier.width(2.dp))
-                    } else {
-                        IconButton(
-                            onClick = onOpenJam,
-                            modifier = Modifier.testTag("topbar_jam_btn")
-                        ) {
+                    IconButton(
+                        onClick = onOpenJam,
+                        modifier = Modifier.testTag("topbar_jam_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.Groups,
                                 contentDescription = stringResource(R.string.cd_open_jam),
                                 tint = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.size(23.dp)
                             )
+                            if (isJamActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
                         }
                     }
 
