@@ -502,7 +502,6 @@ fun AfterLifeApp(
                         onDismissLibraryProtectionCard = viewModel::dismissLibraryProtectionCard,
                         onLibrarySignInSuccess = viewModel::onInlineSignInSuccess,
                         isJamActive = jamState.isInJam,
-                        jamListenerCount = jamState.listenerCount,
                         onOpenJam = { isJamSheetOpen = true },
                         bottomInsetPadding = rootBottomPadding
                     )
