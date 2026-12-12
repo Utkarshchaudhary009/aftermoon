@@ -109,6 +109,7 @@ fun AfterLifeApp(
     val homeDiscoveryState by viewModel.homeDiscoveryState.collectAsStateWithLifecycle()
     val homeDiscoveryShelves by viewModel.homeDiscoveryShelves.collectAsStateWithLifecycle()
     val endlessDiscoveryShelves by viewModel.endlessDiscoveryShelves.collectAsStateWithLifecycle()
+    val isRefreshingHomeFeed by viewModel.isRefreshingHomeFeed.collectAsStateWithLifecycle()
     val isLoadingMoreFeed by viewModel.isLoadingMoreFeed.collectAsStateWithLifecycle()
     val canLoadMoreFeed by viewModel.canLoadMoreFeed.collectAsStateWithLifecycle()
     val suggestedPlaylists by viewModel.suggestedPlaylists.collectAsStateWithLifecycle()
@@ -160,6 +161,7 @@ fun AfterLifeApp(
     val snackbarHasInternetAction by viewModel.snackbarHasInternetAction.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isUnmeteredWifi by viewModel.isUnmeteredWifi.collectAsStateWithLifecycle()
+    val networkQualityTier by viewModel.networkQualityTier.collectAsStateWithLifecycle()
     val recentlyReconnected by viewModel.recentlyReconnected.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
@@ -475,6 +477,7 @@ fun AfterLifeApp(
                         homeDiscoveryState = homeDiscoveryState,
                         homeDiscoveryShelves = homeDiscoveryShelves,
                         endlessDiscoveryShelves = endlessDiscoveryShelves,
+                        isRefreshingHomeFeed = isRefreshingHomeFeed,
                         isLoadingMoreFeed = isLoadingMoreFeed,
                         canLoadMoreFeed = canLoadMoreFeed,
                         suggestedPlaylists = suggestedPlaylists,
@@ -493,7 +496,8 @@ fun AfterLifeApp(
                         recentlyReconnected = recentlyReconnected,
                         activeTrackStatus = activeTrackStatus,
                         onFilterChange = viewModel::setLibraryFilter,
-                        onRefreshHomeFeed = viewModel::refreshHomeFeed,
+                        onRefreshHomeFeed = { viewModel.refreshHomeFeed(fromPullGesture = false) },
+                        onPullRefreshHomeFeed = { viewModel.refreshHomeFeed(fromPullGesture = true) },
                         onLoadMoreFeed = viewModel::loadNextHomeFeedPage,
                         onExtendShelf = viewModel::extendHorizontalShelf,
                         onOpenInternetSettings = openInternetSettings,
@@ -857,6 +861,9 @@ fun AfterLifeApp(
                 gaplessPlayback = playbackState.gaplessPlayback,
                 crossfadeSeconds = playbackState.crossfadeSeconds,
                 autoDownloadMode = appSettings.autoDownloadMode,
+                streamingQualityMode = appSettings.streamingQualityMode,
+                downloadFormat = appSettings.downloadFormat,
+                networkQualityTier = networkQualityTier,
                 downloadDirectoryPath = viewModel.downloadDirectoryPath,
                 filterLocalRecordings = appSettings.filterLocalRecordings,
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,
@@ -894,6 +901,8 @@ fun AfterLifeApp(
                 onGaplessPlaybackChange = viewModel::setGaplessPlayback,
                 onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
                 onAutoDownloadModeChange = viewModel::setAutoDownloadMode,
+                onStreamingQualityModeChange = viewModel::setStreamingQualityMode,
+                onDownloadFormatChange = viewModel::setDownloadFormat,
                 onFilterLocalRecordingsChange = viewModel::setFilterLocalRecordings,
                 onMinTrackDurationChange = viewModel::setMinTrackDurationSeconds,
                 onCleanupRecordings = viewModel::cleanupLocalRecordingsNow,

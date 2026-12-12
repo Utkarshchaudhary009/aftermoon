@@ -117,6 +117,8 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
+import com.example.data.local.DownloadFormatOption
+import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.sync.LocalSyncStatus
 import com.example.data.sync.SyncPhase
@@ -143,6 +145,7 @@ import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.buildCustomColorScheme
 import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
+import com.example.util.NetworkQualityTier
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -279,7 +282,12 @@ fun SettingsScreen(
     onDismissPendingBackupRestore: () -> Unit = {},
     syncStatus: LocalSyncStatus = LocalSyncStatus(),
     isOnline: Boolean = true,
-    onOpenCloudSyncHub: () -> Unit = {}
+    onOpenCloudSyncHub: () -> Unit = {},
+    streamingQualityMode: StreamingQualityMode = StreamingQualityMode.AUTO,
+    downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
+    networkQualityTier: NetworkQualityTier = NetworkQualityTier.FAST_WIFI,
+    onStreamingQualityModeChange: (StreamingQualityMode) -> Unit = {},
+    onDownloadFormatChange: (DownloadFormatOption) -> Unit = {}
 ) {
     var activeCategory by rememberSaveable { mutableStateOf<SettingsHubCategory?>(null) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -1173,10 +1181,11 @@ fun SettingsScreen(
                 item(key = "settings_four_category_hubs") {
                     val activeCustomName = customThemes.firstOrNull { it.id == activeCustomThemeId }?.name
                     val playbackSummary = buildString {
+                        append(streamingQualityMode.label)
+                        append(" · ")
                         append(audioOutputState.activeDevice.name)
                         append(" · ")
                         append(formatPlaybackSpeed(playbackSpeed))
-                        if (gaplessPlayback) append(" · Gapless")
                     }
                     val themeStudioSummary = when {
                         activeCustomName != null -> "Active: $activeCustomName · ${customThemes.size} saved"
@@ -1188,7 +1197,7 @@ fun SettingsScreen(
                         AutoDownloadMode.WIFI_ONLY -> "Wi-Fi auto-save"
                         AutoDownloadMode.ALWAYS -> "Auto-save all"
                     }
-                    val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel"
+                    val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel · ${downloadFormat.label}"
                     val systemSummary = "Cache $imageCacheSizeLabel · v${BuildConfig.VERSION_NAME}"
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1388,8 +1397,143 @@ fun SettingsScreen(
                 }
                 }
 
-                // 3. PLAYBACK & AUDIO CATEGORY (Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
+                // 3. PLAYBACK & AUDIO CATEGORY (Streaming Quality, Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
                 if (activeCategory == SettingsHubCategory.PLAYBACK) {
+                item(key = "settings_streaming_quality") {
+                    val liveStatus = remember(streamingQualityMode, networkQualityTier) {
+                        StreamingQualityMode.describeLiveStatus(streamingQualityMode, networkQualityTier)
+                    }
+                    SettingsSectionHeader(title = "Streaming Quality")
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_streaming_quality_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.GraphicEq,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "Adaptive Network Streaming",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = liveStatus,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            val qualityRows = remember { StreamingQualityMode.entries.chunked(2) }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                qualityRows.forEach { rowModes ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        rowModes.forEach { mode ->
+                                            val selected = streamingQualityMode == mode
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surface
+                                                },
+                                                border = BorderStroke(
+                                                    width = if (selected) 1.5.dp else 0.5.dp,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable { onStreamingQualityModeChange(mode) }
+                                                    .testTag("streaming_quality_${mode.name.lowercase()}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = mode.label,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (selected) {
+                                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
+                                                            },
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (selected) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Check,
+                                                                contentDescription = "Selected",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = mode.subtitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = if (selected) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "settings_audio_output") {
                     SettingsSectionHeader(title = "Audio Output & Devices")
                     Spacer(Modifier.height(8.dp))
@@ -2072,6 +2216,77 @@ fun SettingsScreen(
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
                                                     text = mode.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            // Download Format (Default = M4A for fast downloads; FLAC/ALAC for lossless)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AudioFile,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Download Audio Format",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "M4A downloads fastest & saves storage; FLAC & ALAC are lossless",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    DownloadFormatOption.entries.forEach { option ->
+                                        val selected = downloadFormat == option
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onDownloadFormatChange(option) }
+                                                .testTag("download_format_${option.name.lowercase()}")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = option.label,
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                     color = if (selected) {

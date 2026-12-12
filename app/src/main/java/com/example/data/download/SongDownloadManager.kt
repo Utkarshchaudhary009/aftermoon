@@ -6,8 +6,10 @@ import android.util.Log
 import com.example.data.MusicRepository
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.api.OnlineTrack
+import com.example.data.local.DownloadFormatOption
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
+import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackEntity
 import com.example.data.lyrics.LyricsParser
 import com.example.data.lyrics.LyricsRepository
@@ -42,7 +44,8 @@ class SongDownloadManager(
     baseOkHttpClient: OkHttpClient,
     private val musicRepository: MusicRepository,
     private val apiRepository: AfterLifeApiRepository,
-    private val lyricsRepository: LyricsRepository
+    private val lyricsRepository: LyricsRepository,
+    private val playbackPreferences: PlaybackPreferences? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
@@ -345,10 +348,21 @@ class SongDownloadManager(
         val trackUrl = resolvedTrack?.trackUrl?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Track not found in Afterlife catalog")
 
-        val downloadEndpointUrl = apiRepository.buildAudioEndpointUrl(trackUrl)
+        val preferredFormat = playbackPreferences?.getDownloadFormatOnce() ?: DownloadFormatOption.M4A
+        val fallbackExt = when (preferredFormat) {
+            DownloadFormatOption.M4A, DownloadFormatOption.ALAC -> "m4a"
+            DownloadFormatOption.FLAC -> "flac"
+            DownloadFormatOption.MP3 -> "mp3"
+        }
+        val downloadEndpointUrl = apiRepository.buildAudioEndpointUrl(
+            trackUrl = trackUrl,
+            format = preferredFormat.apiFormat,
+            fetchLyrics = false,
+            enrichAlbumData = false
+        )
         dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, progressPercent = 10)
 
-        // Step 2: Stream audio directly from /api/v1/track/download?url=<trackUrl>
+        // Step 2: Stream audio directly from /api/v1/track/download?url=<trackUrl>&format=<fmt>
         val request = Request.Builder()
             .url(downloadEndpointUrl)
             .header("User-Agent", AfterLifeApiRepository.USER_AGENT)
@@ -356,7 +370,7 @@ class SongDownloadManager(
             .build()
 
         val tempFile = File(downloadDir, ".tmp_${taskId}_${System.currentTimeMillis()}.part")
-        var detectedExtension = "flac"
+        var detectedExtension = fallbackExt
 
         try {
             downloadClient.newCall(request).execute().use { response ->
@@ -410,7 +424,7 @@ class SongDownloadManager(
                 if (downloaded < 4_096L) {
                     throw IllegalStateException("Downloaded audio stream was incomplete")
                 }
-                detectedExtension = headerExt ?: sniffedExt ?: "flac"
+                detectedExtension = headerExt ?: sniffedExt ?: fallbackExt
             }
         } catch (e: Exception) {
             tempFile.delete()

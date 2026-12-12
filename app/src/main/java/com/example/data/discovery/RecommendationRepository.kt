@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 data class SuggestedPlaylist(
@@ -443,10 +444,13 @@ class RecommendationRepository(
         tracks: List<TrackEntity>,
         tasteProfile: UserTasteProfile,
         backendBaseUrl: String,
-        countryCode: String = Locale.getDefault().country.ifBlank { "US" }
+        countryCode: String = Locale.getDefault().country.ifBlank { "US" },
+        slowNetworkMode: Boolean = false
     ): Flow<HomeFeedProgressiveUpdate> = flow {
         sessionPool.clear()
 
+        val callTimeoutMs = if (slowNetworkMode) 11_000L else 9_000L
+        val backendTimeoutMs = if (slowNetworkMode) 7_500L else 6_500L
         val ownedKeys = tracks.map { trackKey(it.title, it.artist) }.toSet()
         val skippedTrackKeys = tasteProfile.skippedTrackKeys
         val skippedArtists = tasteProfile.skippedArtists.map { it.trim().lowercase() }.toSet()
@@ -491,40 +495,46 @@ class RecommendationRepository(
             return out
         }
 
-        // --- Stage 1: Kick off ALL fast initial requests concurrently ---
-        val stage1 = coroutineScope {
+        // --- Stage 1 (Fast First Paint): Only wait for fast primary calls before emitting! ---
+        val stage1Fast = coroutineScope {
             val backendDeferred = async {
                 val cleanedUrl = backendBaseUrl.trim()
                 if (cleanedUrl.isNotBlank() && backendClient != null) {
-                    backendClient.fetchHomeDiscovery(
-                        baseUrl = cleanedUrl,
-                        tasteProfile = tasteProfile,
-                        ownedTracks = tracks,
-                        countryCode = countryCode
-                    ).getOrNull()
+                    withTimeoutOrNull(backendTimeoutMs) {
+                        backendClient.fetchHomeDiscovery(
+                            baseUrl = cleanedUrl,
+                            tasteProfile = tasteProfile,
+                            ownedTracks = tracks,
+                            countryCode = countryCode
+                        ).getOrNull()
+                    }
                 } else null
             }
             val relatedPrimaryDeferred = async {
-                runCatching { apiRepository.fetchRelatedArtistsForOnboarding(primaryAnchor) }
-                    .getOrDefault(emptyList())
+                withTimeoutOrNull(callTimeoutMs) {
+                    runCatching { apiRepository.fetchRelatedArtistsForOnboarding(primaryAnchor) }
+                        .getOrDefault(emptyList())
+                }.orEmpty()
             }
             val relatedSecondaryDeferred = async {
-                if (!secondaryAnchor.equals(primaryAnchor, ignoreCase = true)) {
-                    runCatching { apiRepository.fetchRelatedArtistsForOnboarding(secondaryAnchor) }
-                        .getOrDefault(emptyList())
+                if (!slowNetworkMode && !secondaryAnchor.equals(primaryAnchor, ignoreCase = true)) {
+                    withTimeoutOrNull(callTimeoutMs) {
+                        runCatching { apiRepository.fetchRelatedArtistsForOnboarding(secondaryAnchor) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
             }
             val anchorSongsDeferred = async {
-                apiRepository.searchSongs(secondaryAnchor, limit = 10).getOrDefault(emptyList())
+                withTimeoutOrNull(callTimeoutMs) {
+                    apiRepository.searchSongs(secondaryAnchor, limit = 10).getOrDefault(emptyList())
+                }.orEmpty()
             }
             val vibeTracksDeferred = async {
                 if (vibeQuery.isNotBlank()) {
-                    apiRepository.searchSongs(vibeQuery, limit = 16).getOrDefault(emptyList())
+                    withTimeoutOrNull(callTimeoutMs) {
+                        apiRepository.searchSongs(vibeQuery, limit = 16).getOrDefault(emptyList())
+                    }.orEmpty()
                 } else emptyList()
-            }
-            val playlistQuery = "$regionTag ${timeSlotPlaylistQuery(tasteProfile.currentTimeSlot)}".trim()
-            val curatedPlaylistsDeferred = async {
-                apiRepository.searchPlaylists(playlistQuery, limit = 14)
             }
 
             val relatedPrimary = relatedPrimaryDeferred.await()
@@ -539,33 +549,16 @@ class RecommendationRepository(
             // Cache related artist graph in Session Pool so future extensions skip Hop 1!
             sessionPool.addRelatedArtists(brandNewArtists)
 
-            val hop2Artists = brandNewArtists.shuffled().take(5).map { it.name }.ifEmpty {
-                OnboardingArtistCatalog.buildStarterArtists(
-                    countryCode = countryCode,
-                    targetCount = 5,
-                    excludeLowercase = knownArtistLower
-                )
-            }
-            val hop2SongsDeferred = hop2Artists.take(4).map { newArtist ->
-                async { apiRepository.searchSongs(newArtist, limit = 10).getOrDefault(emptyList()) }
-            }
-            val albumsDeferred = (hop2Artists.take(3) + primaryAnchor).distinct().map { artistName ->
-                async { apiRepository.searchAlbums(artistName, limit = 8) }
-            }
-
-            val hop2Songs = hop2SongsDeferred.awaitAll().flatten()
             val anchorSongs = anchorSongsDeferred.await()
             val vibeTracks = vibeTracksDeferred.await()
             val remoteBundle = backendDeferred.await()
 
-            // Build Stage 1 shelves immediately (Quick Picks + New Voices) while albums/playlists finish
-            val quickPickCandidates = buildList {
-                addAll(hop2Songs.shuffled())
+            val fastQuickPickCandidates = buildList {
                 remoteBundle?.suggestedTracks?.let { addAll(it) }
-                addAll(anchorSongs.shuffled().take(5))
+                addAll(anchorSongs.shuffled().take(6))
                 addAll(vibeTracks)
             }
-            val quickPicks = filterFreshTracks(quickPickCandidates, maxPerArtist = 1, limit = 12)
+            val initialQuickPicks = filterFreshTracks(fastQuickPickCandidates, maxPerArtist = 1, limit = 12)
             val newVoiceItems = brandNewArtists.take(10).map { item ->
                 RecommendedArtistItem(
                     artistId = item.id,
@@ -576,12 +569,12 @@ class RecommendationRepository(
             }
 
             val initialShelves = mutableListOf<HomeDiscoveryShelf>()
-            if (quickPicks.size >= 3) {
+            if (initialQuickPicks.size >= 3) {
                 initialShelves += HomeDiscoveryShelf.QuickPicks(
                     id = "quick_picks_home",
                     title = "Quick picks",
                     subtitle = "Fresh mixes & new voices",
-                    tracks = quickPicks,
+                    tracks = initialQuickPicks,
                     canExtend = true
                 )
             }
@@ -595,32 +588,26 @@ class RecommendationRepository(
                 )
             }
 
-            // Finish Stage 2 data in the same structured scope
-            val rawAlbums = albumsDeferred.awaitAll().flatten()
-            val curatedPlaylists = curatedPlaylistsDeferred.await()
-
-            Stage1And2Bundle(
+            Stage1FastBundle(
                 initialShelves = initialShelves,
-                quickPicks = quickPicks,
+                initialQuickPicks = initialQuickPicks,
                 newVoiceItems = newVoiceItems,
                 brandNewArtists = brandNewArtists,
-                hop2Songs = hop2Songs,
+                anchorSongs = anchorSongs,
                 vibeTracks = vibeTracks,
-                rawAlbums = rawAlbums,
-                curatedPlaylists = curatedPlaylists,
                 remoteBundle = remoteBundle
             )
         }
 
-        // Emit Stage 1 right away so Quick Picks appear fast!
-        if (stage1.initialShelves.isNotEmpty()) {
+        // Emit Stage 1 IMMEDIATELY so the feed appears fast even on slow mobile networks!
+        if (stage1Fast.initialShelves.isNotEmpty()) {
             emit(
                 HomeFeedProgressiveUpdate(
-                    shelves = stage1.initialShelves,
+                    shelves = stage1Fast.initialShelves,
                     onlineMixes = emptyList(),
-                    legacyBundle = stage1.remoteBundle ?: HomeDiscoveryBundle(
-                        suggestedTracks = stage1.quickPicks,
-                        similarArtists = stage1.newVoiceItems,
+                    legacyBundle = stage1Fast.remoteBundle ?: HomeDiscoveryBundle(
+                        suggestedTracks = stage1Fast.initialQuickPicks,
+                        similarArtists = stage1Fast.newVoiceItems,
                         fromBackend = false
                     ),
                     isComplete = false
@@ -628,8 +615,62 @@ class RecommendationRepository(
             )
         }
 
-        // --- Stage 2: Assemble full editorial shelf stack (Hero + Albums + Artists + Playlists + Deck) ---
-        val freshAlbums = stage1.rawAlbums
+        // --- Stage 2: Fetch hop-2 discovery songs, albums & curated playlists with bounded fan-out ---
+        val hop2Limit = if (slowNetworkMode) 2 else 4
+        val albumArtistLimit = if (slowNetworkMode) 2 else 3
+        val hop2Artists = stage1Fast.brandNewArtists.shuffled().take(5).map { it.name }.ifEmpty {
+            OnboardingArtistCatalog.buildStarterArtists(
+                countryCode = countryCode,
+                targetCount = 5,
+                excludeLowercase = knownArtistLower
+            )
+        }
+        val playlistQuery = "$regionTag ${timeSlotPlaylistQuery(tasteProfile.currentTimeSlot)}".trim()
+
+        val stage2Data = coroutineScope {
+            val hop2SongsDeferred = hop2Artists.take(hop2Limit).map { newArtist ->
+                async {
+                    withTimeoutOrNull(callTimeoutMs) {
+                        apiRepository.searchSongs(newArtist, limit = 10).getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+            }
+            val albumsDeferred = (hop2Artists.take(albumArtistLimit) + primaryAnchor).distinct().map { artistName ->
+                async {
+                    withTimeoutOrNull(callTimeoutMs) {
+                        apiRepository.searchAlbums(artistName, limit = 8)
+                    }.orEmpty()
+                }
+            }
+            val curatedPlaylistsDeferred = async {
+                withTimeoutOrNull(callTimeoutMs) {
+                    apiRepository.searchPlaylists(playlistQuery, limit = 14)
+                }.orEmpty()
+            }
+
+            Triple(
+                hop2SongsDeferred.awaitAll().flatten(),
+                albumsDeferred.awaitAll().flatten(),
+                curatedPlaylistsDeferred.await()
+            )
+        }
+        val hop2Songs = stage2Data.first
+        val rawAlbums = stage2Data.second
+        val curatedPlaylists = stage2Data.third
+
+        val extraQuickPicks = if (stage1Fast.initialQuickPicks.size < 12) {
+            filterFreshTracks(
+                hop2Songs.shuffled(),
+                maxPerArtist = 1,
+                limit = (12 - stage1Fast.initialQuickPicks.size).coerceAtLeast(0)
+            )
+        } else {
+            sessionPool.offerTracks(hop2Songs.shuffled())
+            emptyList()
+        }
+        val quickPicks = (stage1Fast.initialQuickPicks + extraQuickPicks).take(12)
+
+        val freshAlbums = rawAlbums
             .filter { it.title.isNotBlank() && !it.artworkUrl.isNullOrBlank() }
             .distinctBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
             .sortedByDescending { it.year ?: 0 }
@@ -639,16 +680,16 @@ class RecommendationRepository(
         } ?: freshAlbums.firstOrNull()
 
         val spotlightTrack = if (spotlightAlbum == null) {
-            filterFreshTracks(stage1.hop2Songs, maxPerArtist = 1, limit = 1, excludeKnownArtists = true).firstOrNull()
+            filterFreshTracks(hop2Songs, maxPerArtist = 1, limit = 1, excludeKnownArtists = true).firstOrNull()
         } else null
 
         val fullShelves = mutableListOf<HomeDiscoveryShelf>()
-        if (stage1.quickPicks.size >= 3) {
+        if (quickPicks.size >= 3) {
             fullShelves += HomeDiscoveryShelf.QuickPicks(
                 id = "quick_picks_home",
                 title = "Quick picks",
                 subtitle = "Fresh mixes & new voices",
-                tracks = stage1.quickPicks,
+                tracks = quickPicks,
                 canExtend = true
             )
         }
@@ -670,7 +711,7 @@ class RecommendationRepository(
                 subtitle = spotlightTrack.artists,
                 artworkUrl = spotlightTrack.coverUrl,
                 track = spotlightTrack,
-                queueTracks = listOf(spotlightTrack) + stage1.quickPicks
+                queueTracks = listOf(spotlightTrack) + quickPicks
             )
         }
 
@@ -689,17 +730,17 @@ class RecommendationRepository(
             )
         }
 
-        if (stage1.newVoiceItems.isNotEmpty()) {
+        if (stage1Fast.newVoiceItems.isNotEmpty()) {
             fullShelves += HomeDiscoveryShelf.ArtistRail(
                 id = "new_voices_${primaryAnchor.lowercase()}",
                 title = "More like $primaryAnchor",
                 subtitle = "New artists to discover",
-                artists = stage1.newVoiceItems,
+                artists = stage1Fast.newVoiceItems,
                 canExtend = true
             )
         }
 
-        val cleanPlaylists = stage1.curatedPlaylists
+        val cleanPlaylists = curatedPlaylists
             .filter { it.title.isNotBlank() }
             .distinctBy { it.id }
         val initialPlaylists = cleanPlaylists.take(10)
@@ -717,9 +758,9 @@ class RecommendationRepository(
         }
 
         val breakoutCandidates = buildList {
-            addAll(stage1.hop2Songs)
-            stage1.remoteBundle?.trendingTracks?.let { addAll(it) }
-            addAll(stage1.vibeTracks)
+            addAll(hop2Songs)
+            stage1Fast.remoteBundle?.trendingTracks?.let { addAll(it) }
+            addAll(stage1Fast.vibeTracks)
         }.shuffled()
         val breakoutTracks = filterFreshTracks(
             breakoutCandidates,
@@ -736,11 +777,11 @@ class RecommendationRepository(
             )
         }
 
-        val legacyBundle = stage1.remoteBundle ?: HomeDiscoveryBundle(
-            suggestedTracks = stage1.quickPicks,
+        val legacyBundle = stage1Fast.remoteBundle ?: HomeDiscoveryBundle(
+            suggestedTracks = quickPicks,
             trendingTracks = breakoutTracks,
             recommendedPlaylists = emptyList(),
-            similarArtists = stage1.newVoiceItems,
+            similarArtists = stage1Fast.newVoiceItems,
             fromBackend = false
         )
 
@@ -753,18 +794,21 @@ class RecommendationRepository(
             )
         )
 
-        // --- Stage 3: Build all 8 Online Discovery Mixes right alongside Personal Mixes ---
-        val onlineMixes = runCatching {
-            onlineMixBuilder.buildOnlineMixes(
-                tracks = tracks,
-                tasteProfile = tasteProfile,
-                knownAnchors = knownArtists,
-                discoveredRelatedArtists = stage1.brandNewArtists,
-                preloadedDiscoveryTracks = (stage1.hop2Songs + stage1.vibeTracks).shuffled(),
-                regionTag = regionTag,
-                regionDisplay = regionDisplay
-            )
-        }.getOrDefault(emptyList())
+        // --- Stage 3: Build Online Discovery Mixes with strict timeout so slow networks never stall ---
+        val mixesTimeoutMs = if (slowNetworkMode) 15_000L else 22_000L
+        val onlineMixes = withTimeoutOrNull(mixesTimeoutMs) {
+            runCatching {
+                onlineMixBuilder.buildOnlineMixes(
+                    tracks = tracks,
+                    tasteProfile = tasteProfile,
+                    knownAnchors = knownArtists,
+                    discoveredRelatedArtists = stage1Fast.brandNewArtists,
+                    preloadedDiscoveryTracks = (hop2Songs + stage1Fast.vibeTracks).shuffled(),
+                    regionTag = regionTag,
+                    regionDisplay = regionDisplay
+                )
+            }.getOrDefault(emptyList())
+        }.orEmpty()
 
         emit(
             HomeFeedProgressiveUpdate(
@@ -776,15 +820,13 @@ class RecommendationRepository(
         )
     }.flowOn(Dispatchers.IO)
 
-    private data class Stage1And2Bundle(
+    private data class Stage1FastBundle(
         val initialShelves: List<HomeDiscoveryShelf>,
-        val quickPicks: List<OnlineTrack>,
+        val initialQuickPicks: List<OnlineTrack>,
         val newVoiceItems: List<RecommendedArtistItem>,
         val brandNewArtists: List<SimilarArtistItem>,
-        val hop2Songs: List<OnlineTrack>,
+        val anchorSongs: List<OnlineTrack>,
         val vibeTracks: List<OnlineTrack>,
-        val rawAlbums: List<OnlineAlbum>,
-        val curatedPlaylists: List<OnlinePlaylist>,
         val remoteBundle: HomeDiscoveryBundle?
     )
 

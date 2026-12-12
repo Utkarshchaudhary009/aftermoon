@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -870,6 +871,28 @@ class PlaybackController(
         }
     }
 
+    /**
+     * Appends lazily-resolved upcoming tracks to the active queue ONLY if the queue is still
+     * anchored on [expectedLeadTrackId], avoiding races if the user tapped another song.
+     */
+    fun appendTracksToActiveQueue(expectedLeadTrackId: Long, tracks: List<TrackEntity>) {
+        if (tracks.isEmpty()) return
+        scope.launch {
+            val controller = mediaController ?: return@launch
+            if (queueTracks.isEmpty() || queueTracks.firstOrNull()?.id != expectedLeadTrackId) {
+                return@launch
+            }
+            val existingIds = queueTracks.mapTo(HashSet()) { it.id }
+            val freshTracks = tracks.filter { it.id !in existingIds }
+            if (freshTracks.isEmpty()) return@launch
+            val items = withContext(Dispatchers.IO) { freshTracks.map { buildMediaItem(it) } }
+            if (queueTracks.firstOrNull()?.id != expectedLeadTrackId) return@launch
+            queueTracks.addAll(freshTracks)
+            controller.addMediaItems(items)
+            _uiState.update { it.copy(queue = queueTracks.toList()) }
+        }
+    }
+
     fun jumpToQueueIndex(index: Int) {
         scope.launch {
             val controller = connectToService() ?: return@launch
@@ -1146,11 +1169,32 @@ class PlaybackController(
             }
         }
 
-        return MediaItem.Builder()
+        val uri = Uri.parse(track.audioUri)
+        val builder = MediaItem.Builder()
             .setMediaId(track.id.toString())
-            .setUri(Uri.parse(track.audioUri))
+            .setUri(uri)
             .setMediaMetadata(metadataBuilder.build())
-            .build()
+
+        // The streaming API returns Content-Type: application/octet-stream, so providing an
+        // explicit MIME type skips ExoPlayer extractor sniffing and speeds up stream start.
+        if (track.sourceType == TrackSourceType.ONLINE_STREAM ||
+            track.audioUri.startsWith("http://", ignoreCase = true) ||
+            track.audioUri.startsWith("https://", ignoreCase = true)
+        ) {
+            inferStreamMimeType(uri)?.let { builder.setMimeType(it) }
+        }
+
+        return builder.build()
+    }
+
+    private fun inferStreamMimeType(uri: Uri): String? {
+        val formatParam = runCatching { uri.getQueryParameter("format")?.lowercase() }.getOrNull()
+        return when (formatParam) {
+            "m4a", "aac", "alac", "alac-16", "alac-24" -> MimeTypes.AUDIO_MP4
+            "flac", "lossless-16", "lossless-24" -> MimeTypes.AUDIO_FLAC
+            "mp3" -> MimeTypes.AUDIO_MPEG
+            else -> null
+        }
     }
 
     private fun RepeatModeState.toPlayerRepeatMode(): Int = when (this) {

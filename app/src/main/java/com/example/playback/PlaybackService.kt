@@ -14,8 +14,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -74,23 +72,19 @@ class PlaybackService : MediaSessionService() {
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
 
-        // Direct streaming HTTP data source with generous read timeout so first-hit cold fetches
-        // from the Afterlife API stream cleanly via HTTP 206 partial content without downloading full.
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(30_000)
-            .setReadTimeoutMs(120_000)
-            .setAllowCrossProtocolRedirects(true)
-            .setUserAgent(AfterLifeApiRepository.USER_AGENT)
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        // Media3 SimpleCache + HTTP 206 Range streaming data source:
+        // Replays & pre-warmed next tracks serve immediately from the 250 MB LRU disk cache
+        // while cold tracks stream directly via HTTP 206 partial content.
+        val dataSourceFactory = StreamCacheManager.createPlaybackDataSourceFactory(this)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
-        // Bounded streaming buffer for fast start and low memory usage on lossless streams.
+        // Generous streaming buffer cushion for slow mobile networks with fast initial start.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                45_000, // maxBufferMs
-                1_500,  // bufferForPlaybackMs
-                3_000   // bufferForPlaybackAfterRebufferMs
+                20_000, // minBufferMs
+                60_000, // maxBufferMs
+                1_250,  // bufferForPlaybackMs
+                3_500   // bufferForPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

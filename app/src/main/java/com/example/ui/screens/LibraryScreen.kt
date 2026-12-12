@@ -44,12 +44,16 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,8 +66,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -111,6 +117,7 @@ private enum class LibraryTab(val label: String) {
     ARTISTS("Artists")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     surfaceMode: AppSurfaceMode,
@@ -124,6 +131,7 @@ fun LibraryScreen(
     homeDiscoveryState: UiLoadState<HomeDiscoveryBundle>,
     homeDiscoveryShelves: List<HomeDiscoveryShelf>,
     endlessDiscoveryShelves: List<HomeDiscoveryShelf>,
+    isRefreshingHomeFeed: Boolean = false,
     isLoadingMoreFeed: Boolean,
     canLoadMoreFeed: Boolean,
     suggestedPlaylists: List<SuggestedPlaylist>,
@@ -143,6 +151,7 @@ fun LibraryScreen(
     activeTrackStatus: ActiveTrackStatus,
     onFilterChange: (LibraryFilter) -> Unit,
     onRefreshHomeFeed: () -> Unit,
+    onPullRefreshHomeFeed: () -> Unit = onRefreshHomeFeed,
     onLoadMoreFeed: () -> Unit,
     onExtendShelf: (String) -> Unit,
     onOpenInternetSettings: () -> Unit,
@@ -183,6 +192,7 @@ fun LibraryScreen(
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var hasAutoScanned by rememberSaveable { mutableStateOf(false) }
 
     val avatarInitial = remember(isSignedIn, userDisplayName) {
@@ -410,58 +420,80 @@ fun LibraryScreen(
                                 }
                         }
 
-                        LazyColumn(
-                            state = homeListState,
+                        val homePullState = rememberPullToRefreshState()
+                        PullToRefreshBox(
+                            isRefreshing = isRefreshingHomeFeed,
+                            onRefresh = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPullRefreshHomeFeed()
+                            },
+                            state = homePullState,
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = homePullState,
+                                    isRefreshing = isRefreshingHomeFeed,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                )
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
-                                .testTag("home_endless_feed_list"),
-                            contentPadding = PaddingValues(
-                                start = 18.dp,
-                                end = 18.dp,
-                                top = 4.dp,
-                                bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
-                            )
+                                .testTag("home_pull_to_refresh")
                         ) {
-                            homeEndlessFeedItems(
-                                isOnline = isOnline,
-                                discoveryState = homeDiscoveryState,
-                                quickResumeItems = quickResumeItems,
-                                primaryShelves = homeDiscoveryShelves,
-                                endlessShelves = endlessDiscoveryShelves,
-                                isLoadingMore = isLoadingMoreFeed,
-                                suggestedPlaylists = suggestedPlaylists,
-                                onlineMixes = onlineMixes,
-                                extendingShelfIds = extendingShelfIds,
-                                artists = artists,
-                                pickedArtistNames = pickedArtistNames,
-                                artistAvatarUrls = artistAvatarUrls,
-                                settledArtistAvatars = settledArtistAvatars,
-                                latestTaskByTrack = latestTaskByTrack,
-                                activeTrackStatus = activeTrackStatus,
-                                onRefresh = onRefreshHomeFeed,
-                                onOpenInternetSettings = onOpenInternetSettings,
-                                onGoToLibrary = onGoToLibrary,
-                                onOpenLikedSongs = {
-                                    onFilterChange(LibraryFilter.FAVORITES)
-                                    onGoToLibrary()
-                                },
-                                onPlayQuickResumeTrack = { track ->
-                                    val idx = allTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                                    val queue = if (allTracks.isNotEmpty()) allTracks else listOf(track)
-                                    onPlayTrackAt(queue, idx, false)
-                                },
-                                onOpenLocalPlaylist = onOpenPlaylist,
-                                onResolveArtistAvatar = onResolveArtistAvatar,
-                                onOpenArtist = onOpenArtist,
-                                onOpenSuggestedMix = onOpenSuggestedMix,
-                                onOpenOnlineMix = onOpenOnlineMix,
-                                onOpenRecommendedPlaylist = onOpenRecommendedPlaylist,
-                                onOpenOnlineAlbum = onOpenOnlineAlbum,
-                                onOpenOnlinePlaylist = onOpenOnlinePlaylist,
-                                onExtendShelf = onExtendShelf,
-                                onStreamTrack = onStreamOnlineTrack,
-                                onDownloadTrack = onDownloadOnlineTrack
-                            )
+                            LazyColumn(
+                                state = homeListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("home_endless_feed_list"),
+                                contentPadding = PaddingValues(
+                                    start = 18.dp,
+                                    end = 18.dp,
+                                    top = 4.dp,
+                                    bottom = bottomInsetPadding.calculateBottomPadding() + 20.dp
+                                )
+                            ) {
+                                homeEndlessFeedItems(
+                                    isOnline = isOnline,
+                                    discoveryState = homeDiscoveryState,
+                                    quickResumeItems = quickResumeItems,
+                                    primaryShelves = homeDiscoveryShelves,
+                                    endlessShelves = endlessDiscoveryShelves,
+                                    isLoadingMore = isLoadingMoreFeed,
+                                    suggestedPlaylists = suggestedPlaylists,
+                                    onlineMixes = onlineMixes,
+                                    extendingShelfIds = extendingShelfIds,
+                                    artists = artists,
+                                    pickedArtistNames = pickedArtistNames,
+                                    artistAvatarUrls = artistAvatarUrls,
+                                    settledArtistAvatars = settledArtistAvatars,
+                                    latestTaskByTrack = latestTaskByTrack,
+                                    activeTrackStatus = activeTrackStatus,
+                                    onRefresh = onRefreshHomeFeed,
+                                    onOpenInternetSettings = onOpenInternetSettings,
+                                    onGoToLibrary = onGoToLibrary,
+                                    onOpenLikedSongs = {
+                                        onFilterChange(LibraryFilter.FAVORITES)
+                                        onGoToLibrary()
+                                    },
+                                    onPlayQuickResumeTrack = { track ->
+                                        val idx = allTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                        val queue = if (allTracks.isNotEmpty()) allTracks else listOf(track)
+                                        onPlayTrackAt(queue, idx, false)
+                                    },
+                                    onOpenLocalPlaylist = onOpenPlaylist,
+                                    onResolveArtistAvatar = onResolveArtistAvatar,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenSuggestedMix = onOpenSuggestedMix,
+                                    onOpenOnlineMix = onOpenOnlineMix,
+                                    onOpenRecommendedPlaylist = onOpenRecommendedPlaylist,
+                                    onOpenOnlineAlbum = onOpenOnlineAlbum,
+                                    onOpenOnlinePlaylist = onOpenOnlinePlaylist,
+                                    onExtendShelf = onExtendShelf,
+                                    onStreamTrack = onStreamOnlineTrack,
+                                    onDownloadTrack = onDownloadOnlineTrack
+                                )
+                            }
                         }
                     }
                 }
@@ -658,6 +690,27 @@ fun LibraryScreen(
                                     )
                                 }
                             } else {
+                                val libraryPullState = rememberPullToRefreshState()
+                                PullToRefreshBox(
+                                    isRefreshing = isImporting,
+                                    onRefresh = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onScanDeviceAudio()
+                                    },
+                                    state = libraryPullState,
+                                    indicator = {
+                                        PullToRefreshDefaults.Indicator(
+                                            state = libraryPullState,
+                                            isRefreshing = isImporting,
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.align(Alignment.TopCenter)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("library_pull_to_refresh")
+                                ) {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(
@@ -752,6 +805,7 @@ fun LibraryScreen(
                                             onDelete = { onDeleteTrack(track) }
                                         )
                                     }
+                                }
                                 }
                             }
                         }

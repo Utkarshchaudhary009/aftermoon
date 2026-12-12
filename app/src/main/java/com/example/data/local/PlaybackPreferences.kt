@@ -138,6 +138,79 @@ enum class AutoDownloadMode(val value: Int, val label: String) {
     }
 }
 
+enum class StreamingQualityMode(
+    val value: Int,
+    val label: String,
+    val subtitle: String
+) {
+    AUTO(0, "Auto", "Fast M4A/AAC, adapts to network"),
+    WIFI_LOSSLESS(1, "Wi-Fi FLAC", "Lossless on fast Wi-Fi, M4A on mobile"),
+    FAST_M4A(2, "Fast M4A", "Always compact fast-start AAC"),
+    LOSSLESS(3, "Lossless", "Always studio FLAC");
+
+    companion object {
+        fun fromInt(value: Int): StreamingQualityMode =
+            entries.firstOrNull { it.value == value } ?: AUTO
+
+        fun resolveApiFormat(
+            mode: StreamingQualityMode,
+            tier: com.example.util.NetworkQualityTier
+        ): String = when (mode) {
+            AUTO -> when (tier) {
+                com.example.util.NetworkQualityTier.SLOW -> "aac"
+                com.example.util.NetworkQualityTier.CELLULAR -> "m4a"
+                com.example.util.NetworkQualityTier.FAST_WIFI -> "m4a"
+                com.example.util.NetworkQualityTier.OFFLINE -> "m4a"
+            }
+            WIFI_LOSSLESS -> when (tier) {
+                com.example.util.NetworkQualityTier.FAST_WIFI -> "flac"
+                com.example.util.NetworkQualityTier.CELLULAR -> "m4a"
+                com.example.util.NetworkQualityTier.SLOW -> "aac"
+                com.example.util.NetworkQualityTier.OFFLINE -> "m4a"
+            }
+            FAST_M4A -> "m4a"
+            LOSSLESS -> "flac"
+        }
+
+        fun formatDisplayLabel(apiFormat: String): String = when (apiFormat.lowercase()) {
+            "flac", "lossless-16", "lossless-24" -> "Lossless FLAC"
+            "alac", "alac-16", "alac-24" -> "ALAC"
+            "mp3" -> "MP3"
+            "aac" -> "AAC"
+            else -> "M4A"
+        }
+
+        fun describeLiveStatus(
+            mode: StreamingQualityMode,
+            tier: com.example.util.NetworkQualityTier
+        ): String {
+            if (tier == com.example.util.NetworkQualityTier.OFFLINE) return "Offline • Playing local library"
+            val fmt = formatDisplayLabel(resolveApiFormat(mode, tier))
+            return when (mode) {
+                AUTO, WIFI_LOSSLESS -> "Active now: $fmt (${tier.label})"
+                FAST_M4A -> "Locked to fast-start M4A"
+                LOSSLESS -> "Locked to Lossless FLAC"
+            }
+        }
+    }
+}
+
+enum class DownloadFormatOption(
+    val value: Int,
+    val apiFormat: String,
+    val label: String
+) {
+    M4A(0, "m4a", "M4A"),
+    FLAC(1, "flac", "FLAC"),
+    ALAC(2, "alac", "ALAC"),
+    MP3(3, "mp3", "MP3");
+
+    companion object {
+        fun fromInt(value: Int): DownloadFormatOption =
+            entries.firstOrNull { it.value == value } ?: M4A
+    }
+}
+
 data class PlaybackSettings(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.OFF,
@@ -155,7 +228,9 @@ data class PlaybackSettings(
     val filterLocalRecordings: Boolean = true,
     val minTrackDurationSeconds: Int = 30,
     val recentSearches: List<String> = emptyList(),
-    val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.ALWAYS,
+    val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.WIFI_ONLY,
+    val streamingQualityMode: StreamingQualityMode = StreamingQualityMode.AUTO,
+    val downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
     val recommendationApiBaseUrl: String = "",
     val githubUpdateRepo: String = "",
     val autoCheckAppUpdates: Boolean = true,
@@ -168,7 +243,8 @@ data class PlaybackSettings(
     val lastSignInSheetPromptAtMs: Long = 0L,
     val libraryProtectionCardDismissedAtMs: Long = 0L,
     val dismissedUpdateBuildNumber: Int = 0,
-    val hasPromptedAutoAudioPermission: Boolean = false
+    val hasPromptedAutoAudioPermission: Boolean = false,
+    val themeUpdatedAtMs: Long = 0L
 ) {
     val activeCustomTheme: CustomThemePreset?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -195,6 +271,8 @@ class PlaybackPreferences(private val context: Context) {
         val MIN_TRACK_DURATION_SECONDS = intPreferencesKey("min_track_duration_seconds")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val AUTO_DOWNLOAD_MODE = intPreferencesKey("auto_download_mode")
+        val STREAMING_QUALITY_MODE = intPreferencesKey("streaming_quality_mode")
+        val DOWNLOAD_FORMAT = intPreferencesKey("download_format")
         val RECOMMENDATION_API_BASE_URL = stringPreferencesKey("recommendation_api_base_url")
         val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
         val AUTO_CHECK_APP_UPDATES = booleanPreferencesKey("auto_check_app_updates")
@@ -209,6 +287,7 @@ class PlaybackPreferences(private val context: Context) {
         val LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS = longPreferencesKey("library_protection_card_dismissed_at_ms")
         val DISMISSED_UPDATE_BUILD_NUMBER = intPreferencesKey("dismissed_update_build_number")
         val HAS_PROMPTED_AUTO_AUDIO_PERMISSION = booleanPreferencesKey("has_prompted_auto_audio_permission")
+        val THEME_UPDATED_AT_MS = longPreferencesKey("theme_updated_at_ms")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -252,7 +331,13 @@ class PlaybackPreferences(private val context: Context) {
             minTrackDurationSeconds = (prefs[Keys.MIN_TRACK_DURATION_SECONDS] ?: 30).coerceIn(0, 120),
             recentSearches = parsedRecent,
             autoDownloadMode = AutoDownloadMode.fromInt(
-                prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.ALWAYS.value
+                prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.WIFI_ONLY.value
+            ),
+            streamingQualityMode = StreamingQualityMode.fromInt(
+                prefs[Keys.STREAMING_QUALITY_MODE] ?: StreamingQualityMode.AUTO.value
+            ),
+            downloadFormat = DownloadFormatOption.fromInt(
+                prefs[Keys.DOWNLOAD_FORMAT] ?: DownloadFormatOption.M4A.value
             ),
             recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim(),
             githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO].orEmpty().trim(),
@@ -266,7 +351,8 @@ class PlaybackPreferences(private val context: Context) {
             lastSignInSheetPromptAtMs = prefs[Keys.LAST_SIGN_IN_SHEET_PROMPT_AT_MS] ?: 0L,
             libraryProtectionCardDismissedAtMs = prefs[Keys.LIBRARY_PROTECTION_CARD_DISMISSED_AT_MS] ?: 0L,
             dismissedUpdateBuildNumber = prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] ?: 0,
-            hasPromptedAutoAudioPermission = prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] ?: false
+            hasPromptedAutoAudioPermission = prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] ?: false,
+            themeUpdatedAtMs = prefs[Keys.THEME_UPDATED_AT_MS] ?: 0L
         )
     }
 
@@ -391,25 +477,38 @@ class PlaybackPreferences(private val context: Context) {
         }
     }
 
+    suspend fun getThemeUpdatedAtMsOnce(): Long =
+        context.playbackDataStore.data.first()[Keys.THEME_UPDATED_AT_MS] ?: 0L
+
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.playbackDataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.value
             prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
+            prefs[Keys.THEME_UPDATED_AT_MS] = System.currentTimeMillis()
+            prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = true
         }
     }
 
     suspend fun selectCustomTheme(themeId: String?) {
         context.playbackDataStore.edit { prefs ->
+            if (prefs[Keys.THEME_MODE] == null) {
+                prefs[Keys.THEME_MODE] = AppThemeMode.LIGHT.value
+            }
             if (themeId.isNullOrBlank()) {
                 prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
             } else {
                 prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = themeId
             }
+            prefs[Keys.THEME_UPDATED_AT_MS] = System.currentTimeMillis()
+            prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = true
         }
     }
 
     suspend fun saveCustomTheme(preset: CustomThemePreset, applyImmediately: Boolean = true) {
         context.playbackDataStore.edit { prefs ->
+            if (prefs[Keys.THEME_MODE] == null) {
+                prefs[Keys.THEME_MODE] = AppThemeMode.LIGHT.value
+            }
             val current = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty()).toMutableList()
             val idx = current.indexOfFirst { it.id == preset.id }
             val cleaned = preset.copy(
@@ -425,17 +524,24 @@ class PlaybackPreferences(private val context: Context) {
             if (applyImmediately) {
                 prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = cleaned.id
             }
+            prefs[Keys.THEME_UPDATED_AT_MS] = System.currentTimeMillis()
+            prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = true
         }
     }
 
     suspend fun deleteCustomTheme(themeId: String) {
         context.playbackDataStore.edit { prefs ->
+            if (prefs[Keys.THEME_MODE] == null) {
+                prefs[Keys.THEME_MODE] = AppThemeMode.LIGHT.value
+            }
             val updated = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
                 .filterNot { it.id == themeId }
             prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(updated)
             if (prefs[Keys.ACTIVE_CUSTOM_THEME_ID] == themeId) {
                 prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
             }
+            prefs[Keys.THEME_UPDATED_AT_MS] = System.currentTimeMillis()
+            prefs[Keys.HAS_PENDING_LOCAL_CHANGES] = true
         }
     }
 
@@ -475,6 +581,20 @@ class PlaybackPreferences(private val context: Context) {
 
     suspend fun setAutoDownloadMode(mode: AutoDownloadMode) {
         context.playbackDataStore.edit { it[Keys.AUTO_DOWNLOAD_MODE] = mode.value }
+    }
+
+    suspend fun setStreamingQualityMode(mode: StreamingQualityMode) {
+        context.playbackDataStore.edit { it[Keys.STREAMING_QUALITY_MODE] = mode.value }
+    }
+
+    suspend fun setDownloadFormat(format: DownloadFormatOption) {
+        context.playbackDataStore.edit { it[Keys.DOWNLOAD_FORMAT] = format.value }
+    }
+
+    suspend fun getDownloadFormatOnce(): DownloadFormatOption {
+        val raw = context.playbackDataStore.data.first()[Keys.DOWNLOAD_FORMAT]
+            ?: DownloadFormatOption.M4A.value
+        return DownloadFormatOption.fromInt(raw)
     }
 
     suspend fun setRecommendationApiBaseUrl(url: String) {
@@ -567,7 +687,9 @@ class PlaybackPreferences(private val context: Context) {
         pauseOnHeadsetDisconnect: Boolean? = null,
         deviceVolumesJson: String? = null,
         lastPlaybackSessionJson: String? = null,
-        preferIncomingScalars: Boolean = false
+        preferIncomingScalars: Boolean = false,
+        cloudProfileUpdatedAtMs: Long = 0L,
+        allowThemeOverwrite: Boolean = true
     ) {
         context.playbackDataStore.edit { prefs ->
             val isFreshInstall = prefs[Keys.THEME_MODE] == null &&
@@ -576,8 +698,22 @@ class PlaybackPreferences(private val context: Context) {
                 prefs[Keys.SAVED_PLAYBACK_SESSION].isNullOrBlank()
             val adoptScalars = preferIncomingScalars || isFreshInstall
 
-            if (adoptScalars) {
+            val localThemeUpdatedAtMs = prefs[Keys.THEME_UPDATED_AT_MS] ?: 0L
+            val hasPendingLocal = prefs[Keys.HAS_PENDING_LOCAL_CHANGES] ?: false
+            val hasLocalThemeChoice = localThemeUpdatedAtMs > 0L ||
+                prefs[Keys.THEME_MODE] != null ||
+                !prefs[Keys.ACTIVE_CUSTOM_THEME_ID].isNullOrBlank()
+            val cloudThemeIsStrictlyNewer = !hasPendingLocal &&
+                localThemeUpdatedAtMs > 0L &&
+                cloudProfileUpdatedAtMs > (localThemeUpdatedAtMs + 2_000L)
+            val canAdoptCloudTheme = allowThemeOverwrite &&
+                (adoptScalars || !hasLocalThemeChoice || cloudThemeIsStrictlyNewer)
+
+            if (canAdoptCloudTheme) {
                 themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
+            }
+
+            if (adoptScalars) {
                 playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
                 gaplessPlayback?.let { prefs[Keys.GAPLESS_PLAYBACK] = it }
                 crossfadeSeconds?.let { prefs[Keys.CROSSFADE_SECONDS] = it.coerceIn(0, 12) }
@@ -586,9 +722,6 @@ class PlaybackPreferences(private val context: Context) {
                 rememberBluetoothVolume?.let { prefs[Keys.REMEMBER_BT_VOLUME] = it }
                 pauseOnHeadsetDisconnect?.let { prefs[Keys.PAUSE_ON_DISCONNECT] = it }
             } else {
-                if (prefs[Keys.THEME_MODE] == null) {
-                    themeMode?.let { prefs[Keys.THEME_MODE] = AppThemeMode.fromInt(it).value }
-                }
                 if (prefs[Keys.PLAYBACK_SPEED] == null) {
                     playbackSpeed?.let { prefs[Keys.PLAYBACK_SPEED] = it.coerceIn(0.5f, 2.0f) }
                 }
@@ -646,26 +779,48 @@ class PlaybackPreferences(private val context: Context) {
 
             val incomingThemes = decodeCustomThemes(customThemesJson.orEmpty())
             val localThemes = decodeCustomThemes(prefs[Keys.CUSTOM_THEMES_JSON].orEmpty())
-            val mergedThemes = if (incomingThemes.isNotEmpty()) {
-                val byId = LinkedHashMap<String, CustomThemePreset>()
-                localThemes.forEach { byId[it.id] = it }
-                incomingThemes.forEach { incoming ->
-                    if (!byId.containsKey(incoming.id) || adoptScalars) {
-                        byId[incoming.id] = incoming
+            if (canAdoptCloudTheme) {
+                val mergedThemes = when {
+                    customThemesJson != null && (adoptScalars || cloudThemeIsStrictlyNewer) -> {
+                        val byId = LinkedHashMap<String, CustomThemePreset>()
+                        incomingThemes.forEach { byId[it.id] = it }
+                        if (!adoptScalars) {
+                            localThemes.forEach { local ->
+                                if (!byId.containsKey(local.id)) {
+                                    byId[local.id] = local
+                                }
+                            }
+                        }
+                        byId.values.take(MAX_CUSTOM_THEMES)
                     }
+                    incomingThemes.isNotEmpty() -> {
+                        val byId = LinkedHashMap<String, CustomThemePreset>()
+                        localThemes.forEach { byId[it.id] = it }
+                        incomingThemes.forEach { incoming ->
+                            if (!byId.containsKey(incoming.id)) {
+                                byId[incoming.id] = incoming
+                            }
+                        }
+                        byId.values.take(MAX_CUSTOM_THEMES)
+                    }
+                    else -> localThemes
                 }
-                byId.values.take(MAX_CUSTOM_THEMES)
-            } else {
-                localThemes
-            }
-            if (mergedThemes.isNotEmpty() && incomingThemes.isNotEmpty()) {
-                prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(mergedThemes)
-            }
-            val cleanedActiveTheme = activeCustomThemeId?.trim()?.takeIf { it.isNotBlank() }
-            if (cleanedActiveTheme != null && mergedThemes.any { it.id == cleanedActiveTheme }) {
-                if (adoptScalars || prefs[Keys.ACTIVE_CUSTOM_THEME_ID].isNullOrBlank()) {
+                if (customThemesJson != null) {
+                    prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(mergedThemes)
+                }
+                val cleanedActiveTheme = activeCustomThemeId?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanedActiveTheme != null && mergedThemes.any { it.id == cleanedActiveTheme }) {
                     prefs[Keys.ACTIVE_CUSTOM_THEME_ID] = cleanedActiveTheme
+                } else if (activeCustomThemeId != null) {
+                    // Cloud explicitly cleared the custom theme (switched back to a built-in theme)
+                    prefs.remove(Keys.ACTIVE_CUSTOM_THEME_ID)
                 }
+                if (cloudProfileUpdatedAtMs > 0L) {
+                    prefs[Keys.THEME_UPDATED_AT_MS] = maxOf(localThemeUpdatedAtMs, cloudProfileUpdatedAtMs)
+                }
+            } else if (localThemeUpdatedAtMs == 0L && incomingThemes.isNotEmpty() && localThemes.isEmpty()) {
+                // Only import saved custom presets onto a device with none, without changing active theme
+                prefs[Keys.CUSTOM_THEMES_JSON] = encodeCustomThemes(incomingThemes.take(MAX_CUSTOM_THEMES))
             }
 
             val incomingVolumes = decodeDeviceVolumes(deviceVolumesJson.orEmpty())

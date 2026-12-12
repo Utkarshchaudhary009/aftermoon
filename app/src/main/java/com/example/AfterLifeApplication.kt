@@ -28,6 +28,8 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -37,9 +39,12 @@ class AppContainer(application: Application) {
     private val context = appContext
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .cache(Cache(File(context.cacheDir, "http_cache"), 20L * 1024L * 1024L))
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -84,7 +89,8 @@ class AppContainer(application: Application) {
         baseOkHttpClient = okHttpClient,
         musicRepository = musicRepository,
         apiRepository = afterLifeApiRepository,
-        lyricsRepository = lyricsRepository
+        lyricsRepository = lyricsRepository,
+        playbackPreferences = playbackPreferences
     )
     val playbackController: PlaybackController = PlaybackController(
         context = context,
@@ -130,7 +136,20 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun newImageLoader(): ImageLoader {
+        val imageHttpClient = if (::container.isInitialized) {
+            container.okHttpClient.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        } else {
+            OkHttpClient.Builder()
+                .retryOnConnectionFailure(true)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
         return ImageLoader.Builder(this)
+            .okHttpClient(imageHttpClient)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.15)
@@ -146,8 +165,9 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
             }
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
-            .decoderDispatcher(Dispatchers.IO.limitedParallelism(4))
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(6))
+            .crossfade(180)
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(3))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(3))
             .respectCacheHeaders(false)
             .build()
     }

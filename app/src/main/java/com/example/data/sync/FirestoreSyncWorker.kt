@@ -138,6 +138,7 @@ class FirestoreSyncWorker(
             }
 
             // 3. PULL CLOUD PREFERENCES, CUSTOM THEMES, SESSION & LISTENING EVENTS -> LOCAL
+            val hasPendingLocalChanges = playbackPreferences.hasPendingLocalChangesOnce()
             if (cloudProfile != null) {
                 val hasCloudPrefs = cloudProfile.themeMode != null ||
                     cloudProfile.playbackSpeed != null ||
@@ -166,7 +167,9 @@ class FirestoreSyncWorker(
                         pauseOnHeadsetDisconnect = cloudProfile.pauseOnHeadsetDisconnect,
                         deviceVolumesJson = cloudProfile.deviceVolumesJson,
                         lastPlaybackSessionJson = cloudProfile.lastPlaybackSessionJson,
-                        preferIncomingScalars = false
+                        preferIncomingScalars = false,
+                        cloudProfileUpdatedAtMs = cloudProfile.updatedAt?.toDate()?.time ?: 0L,
+                        allowThemeOverwrite = !hasPendingLocalChanges
                     )
                 }
                 val cloudEvents = decodeListeningEventsJson(cloudProfile.listeningEventsJson.orEmpty())
@@ -485,10 +488,8 @@ class FirestoreSyncWorker(
                 cloudProfile?.totalPlays ?: 0L
             )
 
-            val customThemesJson = currentSettings.customThemes
-                .takeIf { it.isNotEmpty() }
-                ?.let { PlaybackPreferences.encodeCustomThemes(it) }
-                ?.takeIf { it.length <= 32768 }
+            val customThemesJson = PlaybackPreferences.encodeCustomThemes(currentSettings.customThemes)
+                .takeIf { it.length <= 32768 }
             val deviceVolumesJson = currentSettings.deviceVolumes
                 .takeIf { it.isNotEmpty() }
                 ?.let { PlaybackPreferences.encodeDeviceVolumes(it) }

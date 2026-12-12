@@ -21,11 +21,13 @@ import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
+import com.example.data.local.DownloadFormatOption
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.SavedPlaybackSession
+import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.example.data.api.ArtistProfileData
@@ -54,6 +56,7 @@ import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.ActiveTrackStatus
 import com.example.playback.AudioOutputUiState
 import com.example.playback.PlaybackUiState
+import com.example.playback.StreamCacheManager
 import com.example.playback.toActiveTrackStatus
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.PromptVisualItem
@@ -65,6 +68,7 @@ import com.example.ui.theme.ArtworkSwatchCache
 import com.example.util.AppMemorySnapshot
 import com.example.util.ArtistCreditParser
 import com.example.util.MemoryMonitor
+import com.example.util.NetworkQualityTier
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -195,6 +199,16 @@ class AfterLifeViewModel(
     val insightsTimeframe: StateFlow<InsightsTimeframe> = _insightsTimeframe.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
+    val isSlowNetwork: StateFlow<Boolean> = connectivityObserver.isSlowNetwork
+    val networkQualityTier: StateFlow<NetworkQualityTier> = connectivityObserver.networkTier
+
+    private val _isRefreshingHomeFeed = MutableStateFlow(false)
+    val isRefreshingHomeFeed: StateFlow<Boolean> = _isRefreshingHomeFeed.asStateFlow()
+
+    private var themeCloudSyncJob: Job? = null
+    private var onlineQueueResolveJob: Job? = null
+    private var nextTrackPrewarmJob: Job? = null
+    private var streamSlowdownMonitorJob: Job? = null
 
     private val _recentlyReconnected = MutableStateFlow(false)
     val recentlyReconnected: StateFlow<Boolean> = _recentlyReconnected.asStateFlow()
@@ -748,6 +762,62 @@ class AfterLifeViewModel(
                     ensureSyncedLyricsForTrack(activeTrack, force = false)
                     if (activeTrack.sourceType == TrackSourceType.ONLINE_STREAM) {
                         scheduleBackgroundFullDownloadForStream(activeTrack)
+                    }
+                }
+        }
+        // Predictive next-track pre-warming: once the active song is playing smoothly, cache
+        // the first ~1 MB of the upcoming online track into SimpleCache for instant transitions.
+        viewModelScope.launch {
+            playbackState
+                .map { state ->
+                    val nextTrack = state.queue.getOrNull(state.currentIndex + 1)
+                    val nextStreamUrl = nextTrack?.audioUri?.takeIf {
+                        it.startsWith("http://", ignoreCase = true) ||
+                            it.startsWith("https://", ignoreCase = true)
+                    }
+                    Triple(
+                        state.currentTrack?.id,
+                        nextStreamUrl,
+                        state.isPlaying && !state.isBuffering
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (_, nextStreamUrl, isPlayingSteady) ->
+                    nextTrackPrewarmJob?.cancel()
+                    if (!isPlayingSteady || nextStreamUrl.isNullOrBlank()) return@collect
+                    if (!connectivityObserver.isCurrentlyOnline()) return@collect
+                    if (connectivityObserver.currentNetworkTier() == NetworkQualityTier.SLOW) return@collect
+                    nextTrackPrewarmJob = viewModelScope.launch {
+                        delay(3_000L)
+                        if (connectivityObserver.isCurrentlyOnline() &&
+                            connectivityObserver.currentNetworkTier() != NetworkQualityTier.SLOW
+                        ) {
+                            StreamCacheManager.prewarmTrackHead(appContext, nextStreamUrl)
+                        }
+                    }
+                }
+        }
+        // Runtime slow-stream step-down: if an online stream stalls buffering for >10s,
+        // flag a temporary 5-minute slowdown so subsequent tracks automatically pick lighter audio.
+        viewModelScope.launch {
+            playbackState
+                .map { state ->
+                    val isOnlineStream = state.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM
+                    isOnlineStream to state.isBuffering
+                }
+                .distinctUntilChanged()
+                .collect { (isOnlineStream, isBuffering) ->
+                    streamSlowdownMonitorJob?.cancel()
+                    if (isOnlineStream && isBuffering) {
+                        streamSlowdownMonitorJob = viewModelScope.launch {
+                            delay(10_000L)
+                            val latest = playbackState.value
+                            if (latest.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM &&
+                                latest.isBuffering
+                            ) {
+                                connectivityObserver.reportStreamSlowdown()
+                            }
+                        }
                     }
                 }
         }
@@ -1367,7 +1437,7 @@ class AfterLifeViewModel(
         _isEditingTasteArtists.value = false
     }
 
-    fun refreshHomeFeed() {
+    fun refreshHomeFeed(fromPullGesture: Boolean = false) {
         homeFeedJob?.cancel()
         loadMoreFeedJob?.cancel()
         chapterPrefetchJob?.cancel()
@@ -1376,31 +1446,43 @@ class AfterLifeViewModel(
         _extendingShelfIds.value = emptySet()
 
         if (!connectivityObserver.isCurrentlyOnline()) {
+            _isRefreshingHomeFeed.value = false
             if (_homeDiscoveryShelves.value.isEmpty()) {
                 _homeDiscoveryState.value = UiLoadState.Idle
             }
             _isLoadingMoreFeed.value = false
+            if (fromPullGesture) {
+                showOfflineNotice("refresh your feed")
+            }
             return
         }
         prefetchedChapters.clear()
         nextChapterPageToPrefetch = 1
-        _endlessDiscoveryShelves.value = emptyList()
         loadedDiscoveryChapterCount = 0
         _isLoadingMoreFeed.value = false
         _canLoadMoreFeed.value = true
+        if (fromPullGesture) {
+            _isRefreshingHomeFeed.value = true
+        }
         homeFeedJob = viewModelScope.launch {
-            loadHomeFeed(
-                tracks = allTracks.value,
-                onboardingArtists = appSettings.value.selectedOnboardingArtists,
-                forceLoading = _homeDiscoveryShelves.value.isEmpty()
-            )
+            try {
+                loadHomeFeed(
+                    tracks = allTracks.value,
+                    onboardingArtists = appSettings.value.selectedOnboardingArtists,
+                    forceLoading = _homeDiscoveryShelves.value.isEmpty(),
+                    fromPullGesture = fromPullGesture
+                )
+            } finally {
+                _isRefreshingHomeFeed.value = false
+            }
         }
     }
 
     private suspend fun loadHomeFeed(
         tracks: List<TrackEntity>,
         onboardingArtists: List<String> = appSettings.value.selectedOnboardingArtists,
-        forceLoading: Boolean = false
+        forceLoading: Boolean = false,
+        fromPullGesture: Boolean = false
     ) {
         if (!connectivityObserver.isCurrentlyOnline()) {
             if (_homeDiscoveryShelves.value.isEmpty()) {
@@ -1408,6 +1490,7 @@ class AfterLifeViewModel(
             }
             return
         }
+        val slowNetwork = connectivityObserver.isCurrentlySlowNetwork()
         val backendUrl = effectiveRecommendationApiBaseUrl()
         val effectiveTaste = if (onboardingArtists.isNotEmpty() && userTasteProfile.value.topArtists.isEmpty()) {
             UserTasteProfile.build(
@@ -1430,34 +1513,49 @@ class AfterLifeViewModel(
         prefetchedChapters.clear()
         nextChapterPageToPrefetch = 1
         loadedDiscoveryChapterCount = 0
-        _endlessDiscoveryShelves.value = emptyList()
         _canLoadMoreFeed.value = true
 
         try {
             var latestShelves: List<HomeDiscoveryShelf> = _homeDiscoveryShelves.value
             var latestMixes: List<OnlineMixItem> = _onlineMixes.value
+            var receivedFreshUpdate = false
 
             recommendationRepository.streamRichHomeFeed(
                 tracks = tracks,
                 tasteProfile = effectiveTaste,
                 backendBaseUrl = backendUrl,
-                countryCode = deviceCountry
+                countryCode = deviceCountry,
+                slowNetworkMode = slowNetwork
             ).collect { update ->
                 if (update.shelves.isNotEmpty()) {
+                    if (!receivedFreshUpdate) {
+                        // Stale-while-revalidate: only replace old endless chapters once fresh shelves arrive
+                        _endlessDiscoveryShelves.value = emptyList()
+                        receivedFreshUpdate = true
+                        if (fromPullGesture) {
+                            _isRefreshingHomeFeed.value = false
+                        }
+                    }
                     latestShelves = update.shelves
                     _homeDiscoveryShelves.value = update.shelves
-                    prefetchShelvesArtwork(update.shelves)
+                    if (!slowNetwork) {
+                        prefetchShelvesArtwork(update.shelves)
+                    }
                 }
                 if (update.onlineMixes.isNotEmpty()) {
                     latestMixes = update.onlineMixes
                     _onlineMixes.value = update.onlineMixes
-                    prefetchArtworkUrls(
-                        appContext,
-                        update.onlineMixes.flatMap { it.coverUrls }.take(24),
-                        ArtworkTier.MOSAIC_TILE
-                    )
+                    if (!slowNetwork) {
+                        prefetchArtworkUrls(
+                            appContext,
+                            update.onlineMixes.flatMap { it.coverUrls }.take(24),
+                            ArtworkTier.MOSAIC_TILE
+                        )
+                    }
                 }
-                _homeDiscoveryState.value = UiLoadState.Success(update.legacyBundle)
+                if (update.shelves.isNotEmpty() || update.onlineMixes.isNotEmpty() || _homeDiscoveryShelves.value.isNotEmpty()) {
+                    _homeDiscoveryState.value = UiLoadState.Success(update.legacyBundle)
+                }
 
                 if (update.isComplete) {
                     if (latestShelves.isNotEmpty() || latestMixes.isNotEmpty()) {
@@ -1465,8 +1563,16 @@ class AfterLifeViewModel(
                             homeSnapshotCache.save(latestShelves, latestMixes)
                         }
                     }
-                    // Immediately pre-warm Chapter 1 & Chapter 2 silently in the background!
-                    ensureChapterBufferWarmed()
+                    if (!receivedFreshUpdate && fromPullGesture) {
+                        showSnackbar(
+                            if (slowNetwork) "Connection is slow — showing cached feed"
+                            else "Couldn't load fresh picks right now"
+                        )
+                    }
+                    // On normal connections, pre-warm Chapter 1 & 2 silently; skip on slow networks to protect bandwidth
+                    if (!slowNetwork) {
+                        ensureChapterBufferWarmed()
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -1478,6 +1584,8 @@ class AfterLifeViewModel(
                 } else {
                     UiLoadState.Error(e.message ?: "Could not refresh your feed")
                 }
+            } else if (fromPullGesture) {
+                showSnackbar("Connection is slow — showing cached feed")
             }
         }
     }
@@ -1489,6 +1597,7 @@ class AfterLifeViewModel(
      */
     private fun ensureChapterBufferWarmed() {
         if (!connectivityObserver.isCurrentlyOnline()) return
+        if (connectivityObserver.isCurrentlySlowNetwork()) return
         if (prefetchedChapters.size >= CHAPTER_PREFETCH_BUFFER_DEPTH) return
         if (nextChapterPageToPrefetch > MAX_ENDLESS_FEED_PAGES) return
         if (chapterPrefetchJob?.isActive == true) return
@@ -1829,21 +1938,40 @@ class AfterLifeViewModel(
 
     // --- App & Playback Settings ---
 
+    private fun syncThemeToCloudNow() {
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
+        themeCloudSyncJob?.cancel()
+        themeCloudSyncJob = viewModelScope.launch {
+            val latest = playbackPreferences.settingsFlow.first()
+            val encodedThemes = com.example.data.local.PlaybackPreferences.encodeCustomThemes(latest.customThemes)
+            if (connectivityObserver.isCurrentlyOnline()) {
+                val res = cloudSyncRepository.syncThemePreferencesDirect(
+                    userId = uid,
+                    displayName = currentUserDisplayName,
+                    themeMode = latest.themeMode.value,
+                    activeCustomThemeId = latest.activeCustomThemeId,
+                    customThemesJson = encodedThemes
+                )
+                if (res.isFailure) {
+                    localSyncService.scheduleSyncAfterLocalChange()
+                }
+            } else {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+        }
+    }
+
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
             playbackPreferences.setThemeMode(mode)
-            if (!currentUserId.isNullOrBlank()) {
-                localSyncService.scheduleSyncAfterLocalChange()
-            }
+            syncThemeToCloudNow()
         }
     }
 
     fun selectCustomTheme(themeId: String?) {
         viewModelScope.launch {
             playbackPreferences.selectCustomTheme(themeId)
-            if (!currentUserId.isNullOrBlank()) {
-                localSyncService.scheduleSyncAfterLocalChange()
-            }
+            syncThemeToCloudNow()
         }
     }
 
@@ -1851,7 +1979,7 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             playbackPreferences.saveCustomTheme(preset, applyImmediately = true)
             if (!currentUserId.isNullOrBlank()) {
-                localSyncService.scheduleSyncAfterLocalChange()
+                syncThemeToCloudNow()
             } else {
                 evaluateMilestonePrompt(
                     milestone = SignInMilestone.CUSTOM_THEME_SAVED,
@@ -1957,9 +2085,7 @@ class AfterLifeViewModel(
     fun deleteCustomTheme(themeId: String) {
         viewModelScope.launch {
             playbackPreferences.deleteCustomTheme(themeId)
-            if (!currentUserId.isNullOrBlank()) {
-                localSyncService.scheduleSyncAfterLocalChange()
-            }
+            syncThemeToCloudNow()
             showSnackbar("Custom theme deleted")
         }
     }
@@ -2062,7 +2188,12 @@ class AfterLifeViewModel(
                     album = resolvedMatch.albumName.ifBlank { snap.album },
                     releaseYear = resolvedMatch.releaseYear.ifBlank { snap.releaseYear },
                     durationMs = resolvedMatch.durationMs.takeIf { it > 0L } ?: snap.durationMs,
-                    audioUri = apiRepository.buildAudioEndpointUrl(resolvedMatch.trackUrl),
+                    audioUri = apiRepository.buildAudioEndpointUrl(
+                        trackUrl = resolvedMatch.trackUrl,
+                        format = resolveAdaptiveStreamFormat(),
+                        fetchLyrics = false,
+                        enrichAlbumData = false
+                    ),
                     coverArtPath = resolvedMatch.coverUrl ?: snap.coverArtPath,
                     sourceType = TrackSourceType.ONLINE_STREAM,
                     spotifyTrackId = resolvedMatch.id
@@ -2153,6 +2284,21 @@ class AfterLifeViewModel(
                 AutoDownloadMode.OFF -> "Auto-save streamed songs: Off"
             }
             showSnackbar(description)
+        }
+    }
+
+    fun setStreamingQualityMode(mode: StreamingQualityMode) {
+        viewModelScope.launch {
+            playbackPreferences.setStreamingQualityMode(mode)
+            val tier = connectivityObserver.currentNetworkTier()
+            showSnackbar("Streaming quality: ${mode.label} (${StreamingQualityMode.describeLiveStatus(mode, tier)})")
+        }
+    }
+
+    fun setDownloadFormat(format: DownloadFormatOption) {
+        viewModelScope.launch {
+            playbackPreferences.setDownloadFormat(format)
+            showSnackbar("Download format set to ${format.label}")
         }
     }
 
@@ -3357,12 +3503,48 @@ class AfterLifeViewModel(
         )
     }
 
-    // --- Direct Online Streaming (Instant HTTP 206 playback + auto lyrics + full background download) ---
+    // --- Direct Online Streaming (Adaptive quality + instant start + SimpleCache + deferred auto-save) ---
+
+    private fun resolveAdaptiveStreamFormat(): String =
+        StreamingQualityMode.resolveApiFormat(
+            mode = appSettings.value.streamingQualityMode,
+            tier = connectivityObserver.currentNetworkTier()
+        )
+
+    private fun buildStreamTrackEntity(
+        item: OnlineTrack,
+        localLibrary: List<TrackEntity>,
+        streamFormat: String
+    ): TrackEntity {
+        val existingLocal = findMatchingLocalTrack(item, localLibrary)
+        if (existingLocal != null) return existingLocal
+        val syntheticId = syntheticStreamId(item)
+        streamingTracksById[syntheticId] = item
+        return TrackEntity(
+            id = syntheticId,
+            title = item.title,
+            artist = item.artists,
+            album = item.albumName,
+            releaseYear = item.releaseYear,
+            durationMs = item.durationMs,
+            audioUri = apiRepository.buildAudioEndpointUrl(
+                trackUrl = item.trackUrl,
+                format = streamFormat,
+                fetchLyrics = false,
+                enrichAlbumData = false
+            ),
+            coverArtPath = item.coverUrl,
+            sourceType = TrackSourceType.ONLINE_STREAM,
+            spotifyTrackId = item.id,
+            lyrics = streamLyricsCache[syntheticId]
+        )
+    }
 
     fun streamOnlineTrack(
         track: OnlineTrack,
         queue: List<OnlineTrack> = listOf(track)
     ) {
+        onlineQueueResolveJob?.cancel()
         val localLibrary = allTracks.value
         val clickedLocal = findMatchingLocalTrack(track, localLibrary)
         if (!connectivityObserver.isCurrentlyOnline()) {
@@ -3386,16 +3568,40 @@ class AfterLifeViewModel(
             return
         }
 
-        // Resolve ytmusic-api tracks lazily against the Afterlife audio catalog so streaming,
-        // lyrics, and auto-download all work seamlessly.
-        viewModelScope.launch {
-            if (clickedLocal != null) {
-                playbackController.setPlaybackSourceContext("stream")
-                playbackController.playTracks(listOf(clickedLocal), 0, shuffle = false)
-                recordTrackPlay()
-                return@launch
-            }
+        val streamFormat = resolveAdaptiveStreamFormat()
+        val targetIdx = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val upcomingCandidates = effectiveQueue.drop(targetIdx + 1).take(4)
 
+        // Start the tapped song IMMEDIATELY without waiting for neighboring queue items to resolve,
+        // then resolve and append the next 4 tracks in the background.
+        if (clickedLocal != null) {
+            playbackController.setPlaybackSourceContext("stream")
+            playbackController.playTracks(listOf(clickedLocal), 0, shuffle = false)
+            recordTrackPlay()
+            resolveAndAppendUpcomingQueue(
+                leadTrackId = clickedLocal.id,
+                candidates = upcomingCandidates,
+                streamFormat = streamFormat
+            )
+            return
+        }
+
+        if (track.trackUrl.isNotBlank() && !track.trackUrl.startsWith("ytm:")) {
+            val leadEntity = buildStreamTrackEntity(track, localLibrary, streamFormat)
+            playbackController.setPlaybackSourceContext("stream")
+            playbackController.playTracks(listOf(leadEntity), 0, shuffle = false)
+            recordTrackPlay()
+            resolveAndAppendUpcomingQueue(
+                leadTrackId = leadEntity.id,
+                candidates = upcomingCandidates,
+                streamFormat = streamFormat
+            )
+            return
+        }
+
+        // Clicked track itself is a ytmusic-api item: resolve ONLY the clicked song first so audio
+        // starts as fast as possible, then resolve the next 4 queue tracks in the background.
+        onlineQueueResolveJob = viewModelScope.launch {
             val resolvedClicked = resolveOnlineTrackForPlayback(track)
             if (resolvedClicked == null) {
                 if (!connectivityObserver.isCurrentlyOnline()) {
@@ -3406,26 +3612,44 @@ class AfterLifeViewModel(
                 return@launch
             }
 
-            // Resolve up to 4 neighboring queue tracks in parallel so Up-Next transitions work smoothly
-            val targetIdx = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-            val resolvedQueue = coroutineScope {
-                effectiveQueue.mapIndexed { idx, item ->
+            val freshLocal = allTracks.value
+            val leadEntity = buildStreamTrackEntity(resolvedClicked, freshLocal, streamFormat)
+            playbackController.setPlaybackSourceContext("stream")
+            playbackController.playTracks(listOf(leadEntity), 0, shuffle = false)
+            recordTrackPlay()
+
+            resolveAndAppendUpcomingQueue(
+                leadTrackId = leadEntity.id,
+                candidates = upcomingCandidates,
+                streamFormat = streamFormat
+            )
+        }
+    }
+
+    private fun resolveAndAppendUpcomingQueue(
+        leadTrackId: Long,
+        candidates: List<OnlineTrack>,
+        streamFormat: String
+    ) {
+        if (candidates.isEmpty()) return
+        onlineQueueResolveJob = viewModelScope.launch {
+            val localLibrary = allTracks.value
+            val resolvedUpcoming = coroutineScope {
+                candidates.map { item ->
                     async {
-                        when {
-                            item.id == track.id -> resolvedClicked
-                            findMatchingLocalTrack(item, localLibrary) != null -> item
-                            item.trackUrl.isNotBlank() && !item.trackUrl.startsWith("ytm:") -> item
-                            idx in (targetIdx + 1)..(targetIdx + 4) -> resolveOnlineTrackForPlayback(item)
-                            else -> null
+                        val existingLocal = findMatchingLocalTrack(item, localLibrary)
+                        if (existingLocal != null) {
+                            existingLocal
+                        } else {
+                            val resolved = resolveOnlineTrackForPlayback(item) ?: return@async null
+                            buildStreamTrackEntity(resolved, localLibrary, streamFormat)
                         }
                     }
                 }.mapNotNull { it.await() }
             }
-
-            playResolvedOnlineQueue(
-                target = resolvedClicked,
-                effectiveQueue = resolvedQueue.ifEmpty { listOf(resolvedClicked) }
-            )
+            if (resolvedUpcoming.isNotEmpty()) {
+                playbackController.appendTracksToActiveQueue(leadTrackId, resolvedUpcoming)
+            }
         }
     }
 
@@ -3444,27 +3668,9 @@ class AfterLifeViewModel(
         effectiveQueue: List<OnlineTrack>
     ) {
         val localLibrary = allTracks.value
+        val streamFormat = resolveAdaptiveStreamFormat()
         val entities = effectiveQueue.map { item ->
-            val existingLocal = findMatchingLocalTrack(item, localLibrary)
-            if (existingLocal != null) {
-                existingLocal
-            } else {
-                val syntheticId = syntheticStreamId(item)
-                streamingTracksById[syntheticId] = item
-                TrackEntity(
-                    id = syntheticId,
-                    title = item.title,
-                    artist = item.artists,
-                    album = item.albumName,
-                    releaseYear = item.releaseYear,
-                    durationMs = item.durationMs,
-                    audioUri = apiRepository.buildAudioEndpointUrl(item.trackUrl),
-                    coverArtPath = item.coverUrl,
-                    sourceType = TrackSourceType.ONLINE_STREAM,
-                    spotifyTrackId = item.id,
-                    lyrics = streamLyricsCache[syntheticId]
-                )
-            }
+            buildStreamTrackEntity(item, localLibrary, streamFormat)
         }
         val startIndex = effectiveQueue.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
         playbackController.setPlaybackSourceContext("stream")
@@ -3490,9 +3696,11 @@ class AfterLifeViewModel(
 
     /**
      * Hands off a streamed song directly to [SongDownloadManager]'s independent SupervisorJob
-     * scope according to the user's [AutoDownloadMode] setting (default: ALWAYS).
+     * scope according to the user's [AutoDownloadMode] setting (default: WIFI_ONLY).
+     * Deferred by 12 seconds and skipped on slow networks so it never competes with active playback.
      */
     private fun scheduleBackgroundFullDownloadForStream(track: TrackEntity) {
+        if (connectivityObserver.currentNetworkTier() == NetworkQualityTier.SLOW) return
         when (appSettings.value.autoDownloadMode) {
             AutoDownloadMode.OFF -> return
             AutoDownloadMode.WIFI_ONLY -> if (!isOnUnmeteredNetwork()) return
@@ -3504,7 +3712,7 @@ class AfterLifeViewModel(
         downloadManager.enqueueStreamAutoDownload(
             track = online,
             preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
-            initialDelayMs = 1_200L
+            initialDelayMs = 12_000L
         )
     }
 

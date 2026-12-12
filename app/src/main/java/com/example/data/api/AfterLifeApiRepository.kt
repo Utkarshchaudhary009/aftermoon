@@ -3,9 +3,11 @@ package com.example.data.api
 import android.util.Log
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -14,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -132,12 +135,47 @@ class AfterLifeApiRepository(
         .build()
         .create(AfterLifeApiService::class.java)
 
+    private data class TimedCacheEntry<T>(
+        val value: T,
+        val cachedAtMs: Long = System.currentTimeMillis()
+    )
+
     private val artistProfileCache = ConcurrentHashMap<String, ArtistProfileData>()
     private val albumTracksCache = ConcurrentHashMap<String, List<OnlineTrack>>()
+    private val searchSongsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlineTrack>>>()
+    private val searchAlbumsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlineAlbum>>>()
+    private val searchPlaylistsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlinePlaylist>>>()
 
     fun clearMemoryCaches() {
         artistProfileCache.clear()
         albumTracksCache.clear()
+        searchSongsCache.clear()
+        searchAlbumsCache.clear()
+        searchPlaylistsCache.clear()
+    }
+
+    private fun <T> getValidCached(
+        cache: ConcurrentHashMap<String, TimedCacheEntry<T>>,
+        key: String
+    ): T? {
+        val entry = cache[key] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMs > SEARCH_CACHE_TTL_MS) {
+            cache.remove(key)
+            return null
+        }
+        return entry.value
+    }
+
+    private fun <T> putBoundedCache(
+        cache: ConcurrentHashMap<String, TimedCacheEntry<T>>,
+        key: String,
+        value: T
+    ) {
+        if (cache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+            val oldestKey = cache.entries.minByOrNull { it.value.cachedAtMs }?.key
+            if (oldestKey != null) cache.remove(oldestKey)
+        }
+        cache[key] = TimedCacheEntry(value)
     }
 
     suspend fun searchSongs(
@@ -148,38 +186,59 @@ class AfterLifeApiRepository(
         val cleaned = query.trim()
         if (cleaned.isBlank()) return@withContext Result.success(emptyList())
 
-        try {
-            val response = service.search(
-                query = cleaned,
-                kind = "song",
-                source = source,
-                limit = limit.coerceIn(1, 50)
-            )
-            val mapped = response.results.mapNotNull { row ->
-                val title = row.title?.trim().orEmpty()
-                val trackUrl = row.url?.trim().orEmpty()
-                if (title.isBlank() || trackUrl.isBlank()) return@mapNotNull null
-
-                val id = row.id?.trim().takeIf { !it.isNullOrBlank() }
-                    ?: trackUrl.hashCode().toString()
-                OnlineTrack(
-                    id = id,
-                    title = title,
-                    artists = row.artists?.trim().takeIf { !it.isNullOrBlank() } ?: "Unknown Artist",
-                    albumName = row.album?.trim().orEmpty(),
-                    releaseYear = row.year?.toString().orEmpty(),
-                    durationMs = row.durationMs ?: 0L,
-                    explicit = row.isExplicit == true,
-                    coverUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 600),
-                    trackUrl = trackUrl,
-                    source = row.source ?: source
-                )
-            }
-            Result.success(mapped)
-        } catch (e: Exception) {
-            Log.e(TAG, "Afterlife API song search failed for '$cleaned': ${e.message}", e)
-            Result.failure(e)
+        val safeLimit = limit.coerceIn(1, 50)
+        val cacheKey = "${cleaned.lowercase()}|$safeLimit|$source"
+        getValidCached(searchSongsCache, cacheKey)?.let { cached ->
+            return@withContext Result.success(cached)
         }
+
+        var lastError: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val response = service.search(
+                    query = cleaned,
+                    kind = "song",
+                    source = source,
+                    limit = safeLimit
+                )
+                val mapped = response.results.mapNotNull { row ->
+                    val title = row.title?.trim().orEmpty()
+                    val trackUrl = row.url?.trim().orEmpty()
+                    if (title.isBlank() || trackUrl.isBlank()) return@mapNotNull null
+
+                    val id = row.id?.trim().takeIf { !it.isNullOrBlank() }
+                        ?: trackUrl.hashCode().toString()
+                    OnlineTrack(
+                        id = id,
+                        title = title,
+                        artists = row.artists?.trim().takeIf { !it.isNullOrBlank() } ?: "Unknown Artist",
+                        albumName = row.album?.trim().orEmpty(),
+                        releaseYear = row.year?.toString().orEmpty(),
+                        durationMs = row.durationMs ?: 0L,
+                        explicit = row.isExplicit == true,
+                        coverUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 600),
+                        trackUrl = trackUrl,
+                        source = row.source ?: source
+                    )
+                }
+                if (mapped.isNotEmpty()) {
+                    putBoundedCache(searchSongsCache, cacheKey, mapped)
+                }
+                return@withContext Result.success(mapped)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == 0) {
+                    delay(350L)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Afterlife API song search failed for '$cleaned': ${e.message}", e)
+                return@withContext Result.failure(e)
+            }
+        }
+        Log.e(TAG, "Afterlife API song search failed after retry for '$cleaned': ${lastError?.message}", lastError)
+        Result.failure(lastError ?: IOException("Search failed"))
     }
 
     suspend fun searchAlbums(
@@ -189,12 +248,16 @@ class AfterLifeApiRepository(
     ): List<OnlineAlbum> = withContext(Dispatchers.IO) {
         val cleaned = query.trim()
         if (cleaned.isBlank()) return@withContext emptyList()
+        val safeLimit = limit.coerceIn(1, 30)
+        val cacheKey = "${cleaned.lowercase()}|$safeLimit|$source"
+        getValidCached(searchAlbumsCache, cacheKey)?.let { return@withContext it }
+
         runCatching {
             val response = service.search(
                 query = cleaned,
                 kind = "album",
                 source = source,
-                limit = limit.coerceIn(1, 30)
+                limit = safeLimit
             )
             response.results.mapNotNull { row ->
                 val title = row.title?.trim().orEmpty()
@@ -212,6 +275,10 @@ class AfterLifeApiRepository(
                     artworkUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 500),
                     albumUrl = albumUrl
                 )
+            }.also { mapped ->
+                if (mapped.isNotEmpty()) {
+                    putBoundedCache(searchAlbumsCache, cacheKey, mapped)
+                }
             }
         }.getOrDefault(emptyList())
     }
@@ -223,12 +290,16 @@ class AfterLifeApiRepository(
     ): List<OnlinePlaylist> = withContext(Dispatchers.IO) {
         val cleaned = query.trim()
         if (cleaned.isBlank()) return@withContext emptyList()
+        val safeLimit = limit.coerceIn(1, 30)
+        val cacheKey = "${cleaned.lowercase()}|$safeLimit|$source"
+        getValidCached(searchPlaylistsCache, cacheKey)?.let { return@withContext it }
+
         runCatching {
             val response = service.search(
                 query = cleaned,
                 kind = "playlist",
                 source = source,
-                limit = limit.coerceIn(1, 30)
+                limit = safeLimit
             )
             response.results.mapNotNull { row ->
                 val title = row.title?.trim().orEmpty()
@@ -242,6 +313,10 @@ class AfterLifeApiRepository(
                     artworkUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 500),
                     playlistUrl = playlistUrl
                 )
+            }.also { mapped ->
+                if (mapped.isNotEmpty()) {
+                    putBoundedCache(searchPlaylistsCache, cacheKey, mapped)
+                }
             }
         }.getOrDefault(emptyList())
     }
@@ -562,12 +637,24 @@ class AfterLifeApiRepository(
      * Builds the direct audio stream & download endpoint URL for a track.
      * Supports HTTP 206 Partial Content (Accept-Ranges: bytes) for immediate ExoPlayer streaming
      * and scrubbing without downloading the entire file first.
+     *
+     * Defaults to faststart `m4a` with server-side lyrics & album enrichment disabled so the
+     * backend skips extra upstream roundtrips (the app already handles metadata & synced lyrics).
      */
-    fun buildAudioEndpointUrl(trackUrl: String): String {
+    fun buildAudioEndpointUrl(
+        trackUrl: String,
+        format: String = "m4a",
+        fetchLyrics: Boolean = false,
+        enrichAlbumData: Boolean = false
+    ): String {
+        val normalizedFormat = format.trim().lowercase().ifBlank { "m4a" }
         return "${BASE_URL}api/v1/track/download"
             .toHttpUrl()
             .newBuilder()
             .addQueryParameter("url", trackUrl)
+            .addQueryParameter("format", normalizedFormat)
+            .addQueryParameter("fetch_lyrics", fetchLyrics.toString())
+            .addQueryParameter("enrich_album_data", enrichAlbumData.toString())
             .build()
             .toString()
     }
@@ -883,6 +970,8 @@ class AfterLifeApiRepository(
 
     companion object {
         private const val TAG = "AfterLifeApiRepository"
+        private const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val MAX_SEARCH_CACHE_ENTRIES = 60
         const val BASE_URL = "https://tubelens-neon.vercel.app/afterlife/"
         const val DEFAULT_SOURCE = "apple"
         const val USER_AGENT = "AfterLifePlayer/1.0 (Android)"

@@ -223,7 +223,7 @@ class CloudSyncRepository(
             val safeSlot = peakListeningSlot.trim().take(32)
             val safeSpeed = playbackSpeed.toDouble().coerceIn(0.5, 2.0)
             val safeActiveCustomThemeId = activeCustomThemeId?.trim()?.take(80).orEmpty()
-            val safeCustomThemesJson = customThemesJson?.takeIf { it.isNotBlank() && it.length <= 32768 }
+            val safeCustomThemesJson = customThemesJson?.takeIf { it.length <= 32768 }
             val safeDeviceVolumesJson = deviceVolumesJson?.takeIf { it.isNotBlank() && it.length <= 8192 }
             val safeSessionJson = lastPlaybackSessionJson?.takeIf { it.isNotBlank() && it.length <= 49152 }
             val safeEventsJson = listeningEventsJson?.takeIf { it.isNotBlank() && it.length <= 65536 }
@@ -309,6 +309,60 @@ class CloudSyncRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
                 docRef.set(createPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fast, surgical theme-only update to Firestore so switching built-in or custom themes
+     * updates the cloud profile immediately without waiting for the full background sync pass.
+     */
+    suspend fun syncThemePreferencesDirect(
+        userId: String,
+        displayName: String,
+        themeMode: Int,
+        activeCustomThemeId: String?,
+        customThemesJson: String
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
+            val safeThemeMode = themeMode.coerceIn(0, 5)
+            val safeActiveCustomThemeId = activeCustomThemeId?.trim()?.take(80).orEmpty()
+            val safeCustomThemesJson = customThemesJson.takeIf { it.length <= 32768 } ?: "[]"
+
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                docRef.update(
+                    mapOf(
+                        "themeMode" to safeThemeMode,
+                        "activeCustomThemeId" to safeActiveCustomThemeId,
+                        "customThemesJson" to safeCustomThemesJson,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "totalPlays" to 0L,
+                        "themeMode" to safeThemeMode,
+                        "activeCustomThemeId" to safeActiveCustomThemeId,
+                        "customThemesJson" to safeCustomThemesJson,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
