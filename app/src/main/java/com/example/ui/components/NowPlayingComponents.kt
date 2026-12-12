@@ -687,27 +687,6 @@ fun FullScreenNowPlayingSheet(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isJamActive) {
-                                    JamLiveBadgePill(
-                                        listenerCount = jamListenerCount.coerceAtLeast(1),
-                                        onClick = onOpenJam,
-                                        containerColor = dynamicPalette.accent.copy(alpha = 0.24f),
-                                        contentColor = dynamicPalette.onBackground,
-                                        dotColor = dynamicPalette.accent
-                                    )
-                                } else {
-                                    IconButton(
-                                        onClick = onOpenJam,
-                                        modifier = Modifier.testTag("now_playing_jam")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Groups,
-                                            contentDescription = stringResource(R.string.cd_open_jam),
-                                            tint = dynamicPalette.onBackground,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
                                 IconButton(
                                     onClick = { showQueueSheet = true },
                                     modifier = Modifier.testTag("now_playing_queue")
@@ -1359,27 +1338,6 @@ fun FullScreenNowPlayingSheet(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isJamActive) {
-                                    JamLiveBadgePill(
-                                        listenerCount = jamListenerCount.coerceAtLeast(1),
-                                        onClick = onOpenJam,
-                                        containerColor = dynamicPalette.accent.copy(alpha = 0.24f),
-                                        contentColor = dynamicPalette.onBackground,
-                                        dotColor = dynamicPalette.accent
-                                    )
-                                } else {
-                                    IconButton(
-                                        onClick = onOpenJam,
-                                        modifier = Modifier.testTag("now_playing_jam")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Groups,
-                                            contentDescription = stringResource(R.string.cd_open_jam),
-                                            tint = dynamicPalette.onBackground,
-                                            modifier = Modifier.size(23.dp)
-                                        )
-                                    }
-                                }
                                 IconButton(
                                     onClick = { showQueueSheet = true },
                                     modifier = Modifier.testTag("now_playing_queue")
@@ -1868,6 +1826,21 @@ fun FullScreenNowPlayingSheet(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(6.dp))
 
+                MinimalOptionRow(
+                    icon = Icons.Filled.Groups,
+                    title = "Listen Together",
+                    trailing = if (isJamActive) {
+                        "${jamListenerCount.coerceAtLeast(1)} listening"
+                    } else {
+                        "Start a Jam"
+                    },
+                    onClick = {
+                        showMoreOptionsSheet = false
+                        onOpenJam()
+                    },
+                    modifier = Modifier.testTag("now_playing_jam"),
+                    isActive = isJamActive
+                )
                 if (parsedArtists.isNotEmpty()) {
                     MinimalOptionRow(
                         icon = Icons.Filled.Person,
