@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -100,11 +99,7 @@ internal fun SharedMiniPlayer(
                     }
                 )
             }
-            .background(palette.miniPlayerContainer)
-            .then(
-                Modifier
-            )
-            .testTag("mini_player_bar"),
+            ,
         shape = shape,
         color = palette.miniPlayerContainer.copy(alpha = 1f),
         border = if (showBorder) {
