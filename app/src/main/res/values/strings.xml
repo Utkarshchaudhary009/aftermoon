@@ -173,6 +173,11 @@
     <string name="swipe_play_next">Play Next</string>
     <string name="swipe_favorite">Favorite</string>
     <string name="swipe_unfavorite">Unfavorite</string>
+    <string name="swipe_queued_next_done">Queued Next</string>
+    <string name="swipe_favorited_done">Added to Favorites</string>
+    <string name="swipe_unfavorited_done">Removed from Favorites</string>
+    <string name="queue_played_earlier">Earlier in Queue</string>
+    <string name="queue_empty_next">No more songs lined up</string>
     <string name="now_playing_context_jam">Live Jam</string>
     <string name="now_playing_context_listening">Now Playing</string>
     <string name="now_playing_action_output">Output</string>

@@ -1,11 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -29,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Icon
@@ -38,26 +44,32 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -196,6 +208,12 @@ fun FavoriteHeartBurstButton(
  * - Swipe Left  -> Elastic detent -> Toggle Favorite
  * Always springs back smoothly without deleting or dismissing the row.
  */
+private enum class SwipeConfirmationType {
+    PLAY_NEXT,
+    FAVORITED,
+    UNFAVORITED
+}
+
 @Composable
 fun SwipeableTrackContainer(
     isFavorite: Boolean,
@@ -214,11 +232,47 @@ fun SwipeableTrackContainer(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    val latestIsFavorite by rememberUpdatedState(isFavorite)
+    val latestOnPlayNext by rememberUpdatedState(onSwipePlayNext)
+    val latestOnToggleFavorite by rememberUpdatedState(onSwipeToggleFavorite)
+
     val thresholdPx = remember(density) { with(density) { 74.dp.toPx() } }
     val maxOffsetPx = remember(density) { with(density) { 108.dp.toPx() } }
 
     val offsetX = remember { Animatable(0f) }
     var crossedDetent by remember { mutableStateOf(false) }
+
+    // Decoupled visibility vs. frozen confirmation payload so exit animations
+    // ALWAYS keep the exact triggered label, icon, and color while sliding away.
+    var displayedConfirmation by remember { mutableStateOf<SwipeConfirmationType?>(null) }
+    var isConfirmationVisible by remember { mutableStateOf(false) }
+    var confirmationNonce by remember { mutableIntStateOf(0) }
+    var confirmationJob by remember { mutableStateOf<Job?>(null) }
+
+    val badgePopScale = remember { Animatable(1f) }
+    LaunchedEffect(confirmationNonce) {
+        if (confirmationNonce > 0) {
+            badgePopScale.snapTo(0.72f)
+            badgePopScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
+    fun triggerConfirmation(type: SwipeConfirmationType) {
+        confirmationJob?.cancel()
+        displayedConfirmation = type
+        isConfirmationVisible = true
+        confirmationNonce++
+        confirmationJob = scope.launch {
+            delay(950L)
+            isConfirmationVisible = false
+        }
+    }
 
     val draggableState = rememberDraggableState { delta ->
         scope.launch {
@@ -240,26 +294,41 @@ fun SwipeableTrackContainer(
     val currentOffset = offsetX.value
     val progress = (abs(currentOffset) / thresholdPx).coerceIn(0f, 1f)
     val isSwipingRight = currentOffset > 0f
+    val isArmed = abs(currentOffset) >= thresholdPx
 
-    val queueRevealBg = MaterialTheme.colorScheme.primaryContainer
-    val queueRevealFg = MaterialTheme.colorScheme.onPrimaryContainer
-    val favRevealBg = MaterialTheme.colorScheme.tertiaryContainer
-    val favRevealFg = MaterialTheme.colorScheme.tertiary
+    val queueRevealBg = if (isArmed) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f + 0.55f * progress)
+    }
+    val queueRevealFg = if (isArmed) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val favRevealBg = when {
+        isArmed && latestIsFavorite -> MaterialTheme.colorScheme.inverseSurface
+        isArmed -> MaterialTheme.colorScheme.tertiary
+        latestIsFavorite -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f + 0.45f * progress)
+        else -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f + 0.55f * progress)
+    }
+    val favRevealFg = when {
+        isArmed && latestIsFavorite -> MaterialTheme.colorScheme.inverseOnSurface
+        isArmed -> MaterialTheme.colorScheme.onTertiary
+        latestIsFavorite -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.tertiary
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
     ) {
-        // Underlying elastic action reveal layer (only drawn when dragging)
+        // Layer 1 (Back): Underlying elastic action reveal while dragging
         if (abs(currentOffset) > 2f) {
-            val bgColor = if (isSwipingRight) {
-                queueRevealBg.copy(alpha = 0.45f + 0.55f * progress)
-            } else {
-                favRevealBg.copy(alpha = 0.45f + 0.55f * progress)
-            }
+            val bgColor = if (isSwipingRight) queueRevealBg else favRevealBg
             val fgColor = if (isSwipingRight) queueRevealFg else favRevealFg
-            val iconScale = 0.82f + 0.28f * progress
+            val iconScale = if (isArmed) 1.08f else (0.82f + 0.22f * progress)
 
             Box(
                 modifier = Modifier
@@ -279,7 +348,7 @@ fun SwipeableTrackContainer(
                 ) {
                     if (isSwipingRight) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            imageVector = if (isArmed) Icons.Filled.Check else Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = null,
                             tint = fgColor,
                             modifier = Modifier.size(20.dp)
@@ -293,14 +362,18 @@ fun SwipeableTrackContainer(
                     } else {
                         Text(
                             text = stringResource(
-                                if (isFavorite) R.string.swipe_unfavorite else R.string.swipe_favorite
+                                if (latestIsFavorite) R.string.swipe_unfavorite else R.string.swipe_favorite
                             ),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = fgColor
                         )
                         Icon(
-                            imageVector = if (isFavorite) Icons.Filled.FavoriteBorder else Icons.Filled.Favorite,
+                            imageVector = when {
+                                isArmed && !latestIsFavorite -> Icons.Filled.Favorite
+                                latestIsFavorite -> Icons.Filled.FavoriteBorder
+                                else -> Icons.Filled.Favorite
+                            },
                             contentDescription = null,
                             tint = fgColor,
                             modifier = Modifier.size(20.dp)
@@ -310,6 +383,7 @@ fun SwipeableTrackContainer(
             }
         }
 
+        // Layer 2 (Middle): Song row content with elastic horizontal drag & spring-back
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -321,13 +395,19 @@ fun SwipeableTrackContainer(
                         val finalOffset = offsetX.value
                         val triggeredRight = finalOffset >= thresholdPx
                         val triggeredLeft = finalOffset <= -thresholdPx
+                        val wasFavorite = latestIsFavorite
                         crossedDetent = false
                         if (triggeredRight) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSwipePlayNext()
+                            latestOnPlayNext()
+                            triggerConfirmation(SwipeConfirmationType.PLAY_NEXT)
                         } else if (triggeredLeft) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onSwipeToggleFavorite()
+                            latestOnToggleFavorite()
+                            triggerConfirmation(
+                                if (wasFavorite) SwipeConfirmationType.UNFAVORITED
+                                else SwipeConfirmationType.FAVORITED
+                            )
                         }
                         scope.launch {
                             offsetX.animateTo(
@@ -342,6 +422,100 @@ fun SwipeableTrackContainer(
                 )
         ) {
             content()
+        }
+
+        // Layer 3 (Front): Full-row directional colored sweep banner that slides cleanly away
+        val frozenConfirmation = displayedConfirmation
+        val isRightSweep = frozenConfirmation == SwipeConfirmationType.PLAY_NEXT
+
+        AnimatedVisibility(
+            visible = isConfirmationVisible && frozenConfirmation != null,
+            enter = slideInHorizontally(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                initialOffsetX = { fullWidth -> if (isRightSweep) -fullWidth else fullWidth }
+            ) + fadeIn(animationSpec = tween(durationMillis = 140)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                targetOffsetX = { fullWidth -> if (isRightSweep) fullWidth else -fullWidth }
+            ) + fadeOut(animationSpec = tween(durationMillis = 200)),
+            modifier = Modifier
+                .matchParentSize()
+                .testTag("swipe_action_confirmation_overlay")
+        ) {
+            val confirmation = frozenConfirmation ?: return@AnimatedVisibility
+            val bannerStartColor = when (confirmation) {
+                SwipeConfirmationType.PLAY_NEXT -> MaterialTheme.colorScheme.primary
+                SwipeConfirmationType.FAVORITED -> MaterialTheme.colorScheme.tertiary
+                SwipeConfirmationType.UNFAVORITED -> MaterialTheme.colorScheme.inverseSurface
+            }
+            val bannerEndColor = when (confirmation) {
+                SwipeConfirmationType.PLAY_NEXT -> MaterialTheme.colorScheme.primary.copy(alpha = 0.86f)
+                SwipeConfirmationType.FAVORITED -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.86f)
+                SwipeConfirmationType.UNFAVORITED -> MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f)
+            }
+            val bannerFg = when (confirmation) {
+                SwipeConfirmationType.PLAY_NEXT -> MaterialTheme.colorScheme.onPrimary
+                SwipeConfirmationType.FAVORITED -> MaterialTheme.colorScheme.onTertiary
+                SwipeConfirmationType.UNFAVORITED -> MaterialTheme.colorScheme.inverseOnSurface
+            }
+            val badgeIcon = when (confirmation) {
+                SwipeConfirmationType.PLAY_NEXT -> Icons.Filled.Check
+                SwipeConfirmationType.FAVORITED -> Icons.Filled.Favorite
+                SwipeConfirmationType.UNFAVORITED -> Icons.Filled.FavoriteBorder
+            }
+            val badgeText = when (confirmation) {
+                SwipeConfirmationType.PLAY_NEXT -> stringResource(R.string.swipe_queued_next_done)
+                SwipeConfirmationType.FAVORITED -> stringResource(R.string.swipe_favorited_done)
+                SwipeConfirmationType.UNFAVORITED -> stringResource(R.string.swipe_unfavorited_done)
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = if (isRightSweep) {
+                                listOf(bannerStartColor, bannerEndColor)
+                            } else {
+                                listOf(bannerEndColor, bannerStartColor)
+                            }
+                        )
+                    )
+                    .padding(horizontal = 18.dp)
+                    .testTag("swipe_confirm_banner"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .graphicsLayer {
+                                scaleX = badgePopScale.value
+                                scaleY = badgePopScale.value
+                            }
+                            .clip(CircleShape)
+                            .background(bannerFg.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = badgeIcon,
+                            contentDescription = null,
+                            tint = bannerFg,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = bannerFg,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

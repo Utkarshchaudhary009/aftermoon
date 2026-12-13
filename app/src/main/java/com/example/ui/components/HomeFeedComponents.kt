@@ -1382,11 +1382,7 @@ private fun CleanFeedTrackRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clickable(enabled = track.artists.isNotBlank()) {
-                            onOpenArtist(track.artists)
-                        }
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (track.durationMs > 0L) {
                     Text(

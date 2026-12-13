@@ -1852,65 +1852,134 @@ fun FullScreenNowPlayingSheet(
                     )
                 }
 
+                val safeCurrentIndex = playbackState.currentIndex.coerceIn(
+                    0,
+                    (playbackState.queue.lastIndex).coerceAtLeast(0)
+                )
+                val activeQueueTrack = playbackState.queue.getOrNull(safeCurrentIndex)
+                val upcomingEntries = remember(playbackState.queue, safeCurrentIndex) {
+                    if (playbackState.queue.isEmpty()) emptyList()
+                    else ((safeCurrentIndex + 1) until playbackState.queue.size).map { idx ->
+                        idx to playbackState.queue[idx]
+                    }
+                }
+                val earlierEntries = remember(playbackState.queue, safeCurrentIndex) {
+                    if (playbackState.queue.isEmpty() || safeCurrentIndex <= 0) emptyList()
+                    else (0 until safeCurrentIndex).map { idx ->
+                        idx to playbackState.queue[idx]
+                    }
+                }
+
+                if (activeQueueTrack != null) {
+                    Text(
+                        text = stringResource(R.string.now_playing),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .testTag("queue_now_playing_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AlbumArtwork(
+                                localPath = activeQueueTrack.coverArtPath,
+                                size = 44.dp,
+                                cornerRadius = 11.dp,
+                                fallbackSeed = activeQueueTrack.title
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color.Black.copy(alpha = 0.52f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedEqualizerBars(
+                                    isPlaying = playbackState.isPlaying,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeQueueTrack.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = activeQueueTrack.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+
                 LazyColumn(
                     contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.testTag("up_next_queue_list")
                 ) {
-                    itemsIndexed(playbackState.queue) { index, item ->
-                        val isActive = index == playbackState.currentIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isActive) MaterialTheme.colorScheme.surfaceContainer
-                                    else Color.Transparent
-                                )
-                                .clickable { onJumpToQueueIndex(index) }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                    if (upcomingEntries.isNotEmpty()) {
+                        item(key = "queue_header_next") {
+                            Text(
+                                text = stringResource(R.string.up_next_queue),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                            )
+                        }
+                        itemsIndexed(
+                            items = upcomingEntries,
+                            key = { _, pair -> "queue_next_${pair.first}_${pair.second.id}" }
+                        ) { _, (originalIndex, item) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onJumpToQueueIndex(originalIndex) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 AlbumArtwork(
                                     localPath = item.coverArtPath,
                                     size = 44.dp,
                                     cornerRadius = 11.dp,
                                     fallbackSeed = item.title
                                 )
-                                if (isActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(Color.Black.copy(alpha = 0.52f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        AnimatedEqualizerBars(
-                                            isPlaying = playbackState.isPlaying,
-                                            color = Color.White
-                                        )
-                                    }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = item.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (!isActive) {
-                                IconButton(onClick = { onRemoveFromQueue(index) }) {
+                                IconButton(onClick = { onRemoveFromQueue(originalIndex) }) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
                                         contentDescription = "Remove from queue",
@@ -1919,6 +1988,86 @@ fun FullScreenNowPlayingSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    if (earlierEntries.isNotEmpty()) {
+                        item(key = "queue_header_earlier") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (upcomingEntries.isNotEmpty()) 10.dp else 0.dp, bottom = 4.dp)
+                            ) {
+                                if (upcomingEntries.isNotEmpty()) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.padding(bottom = 10.dp)
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(R.string.queue_played_earlier),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                        itemsIndexed(
+                            items = earlierEntries,
+                            key = { _, pair -> "queue_earlier_${pair.first}_${pair.second.id}" }
+                        ) { _, (originalIndex, item) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onJumpToQueueIndex(originalIndex) }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AlbumArtwork(
+                                    localPath = item.coverArtPath,
+                                    size = 44.dp,
+                                    cornerRadius = 11.dp,
+                                    fallbackSeed = item.title
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveFromQueue(originalIndex) }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove from queue",
+                                        tint = SlateMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (upcomingEntries.isEmpty() && earlierEntries.isEmpty()) {
+                        item(key = "queue_empty_next") {
+                            Text(
+                                text = stringResource(R.string.queue_empty_next),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)
+                            )
                         }
                     }
                 }
