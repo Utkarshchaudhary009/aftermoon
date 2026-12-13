@@ -147,7 +147,6 @@ import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.buildCustomColorScheme
 import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
-import com.example.util.NetworkQualityTier
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -287,9 +286,8 @@ fun SettingsScreen(
     syncStatus: LocalSyncStatus = LocalSyncStatus(),
     isOnline: Boolean = true,
     onOpenCloudSyncHub: () -> Unit = {},
-    streamingQualityMode: StreamingQualityMode = StreamingQualityMode.AUTO,
+    streamingQualityMode: StreamingQualityMode = StreamingQualityMode.M4A,
     downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
-    networkQualityTier: NetworkQualityTier = NetworkQualityTier.FAST_WIFI,
     onStreamingQualityModeChange: (StreamingQualityMode) -> Unit = {},
     onDownloadFormatChange: (DownloadFormatOption) -> Unit = {}
 ) {
@@ -1422,9 +1420,6 @@ fun SettingsScreen(
                 // 3. PLAYBACK & AUDIO CATEGORY (Streaming Quality, Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
                 if (activeCategory == SettingsHubCategory.PLAYBACK) {
                 item(key = "settings_streaming_quality") {
-                    val liveStatus = remember(streamingQualityMode, networkQualityTier) {
-                        StreamingQualityMode.describeLiveStatus(streamingQualityMode, networkQualityTier)
-                    }
                     SettingsSectionHeader(title = "Streaming Quality")
                     Spacer(Modifier.height(8.dp))
                     Surface(
@@ -1459,15 +1454,15 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Column {
                                         Text(
-                                            text = "Adaptive Network Streaming",
+                                            text = "Audio Stream Format",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = liveStatus,
+                                            text = "Selected: ${streamingQualityMode.label} • ${streamingQualityMode.subtitle}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -2207,33 +2202,33 @@ fun SettingsScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
-                                        Text(
-                                            text = "Automatically download streamed tracks for offline playback",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AutoDownloadMode.entries.forEach { mode ->
-                                        val selected = autoDownloadMode == mode
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.surface
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(42.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onAutoDownloadModeChange(mode) }
-                                                .testTag("auto_download_mode_${mode.name.lowercase()}")
+                                         Text(
+                                             text = "Automatically download streamed tracks for offline playback (Always by default)",
+                                             style = MaterialTheme.typography.bodySmall,
+                                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                                         )
+                                     }
+                                 }
+                                 Spacer(Modifier.height(12.dp))
+                                 Row(
+                                     modifier = Modifier.fillMaxWidth(),
+                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                 ) {
+                                     AutoDownloadMode.entries.forEach { mode ->
+                                         val selected = autoDownloadMode == mode
+                                         Surface(
+                                             shape = RoundedCornerShape(12.dp),
+                                             color = if (selected) {
+                                                 MaterialTheme.colorScheme.primary
+                                             } else {
+                                                 MaterialTheme.colorScheme.surface
+                                             },
+                                             modifier = Modifier
+                                                 .weight(1f)
+                                                 .heightIn(min = 48.dp)
+                                                 .clip(RoundedCornerShape(12.dp))
+                                                 .clickable { onAutoDownloadModeChange(mode) }
+                                                 .testTag("auto_download_mode_${mode.name.lowercase()}")
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(

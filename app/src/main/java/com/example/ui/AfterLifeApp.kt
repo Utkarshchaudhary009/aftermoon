@@ -161,7 +161,6 @@ fun AfterLifeApp(
     val snackbarHasInternetAction by viewModel.snackbarHasInternetAction.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isUnmeteredWifi by viewModel.isUnmeteredWifi.collectAsStateWithLifecycle()
-    val networkQualityTier by viewModel.networkQualityTier.collectAsStateWithLifecycle()
     val recentlyReconnected by viewModel.recentlyReconnected.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
@@ -862,7 +861,6 @@ fun AfterLifeApp(
                 autoDownloadMode = appSettings.autoDownloadMode,
                 streamingQualityMode = appSettings.streamingQualityMode,
                 downloadFormat = appSettings.downloadFormat,
-                networkQualityTier = networkQualityTier,
                 downloadDirectoryPath = viewModel.downloadDirectoryPath,
                 filterLocalRecordings = appSettings.filterLocalRecordings,
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,

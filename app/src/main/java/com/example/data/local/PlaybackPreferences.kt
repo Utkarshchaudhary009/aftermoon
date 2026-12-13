@@ -165,58 +165,18 @@ enum class AutoDownloadMode(val value: Int, val label: String) {
 
 enum class StreamingQualityMode(
     val value: Int,
+    val apiFormat: String,
     val label: String,
     val subtitle: String
 ) {
-    AUTO(0, "Auto", "Fast M4A/AAC, adapts to network"),
-    WIFI_LOSSLESS(1, "Wi-Fi FLAC", "Lossless on fast Wi-Fi, M4A on mobile"),
-    FAST_M4A(2, "Fast M4A", "Always compact fast-start AAC"),
-    LOSSLESS(3, "Lossless", "Always studio FLAC");
+    M4A(0, "m4a", "M4A", "Fast-start AAC audio (Default)"),
+    AAC(1, "aac", "AAC", "Compact audio stream"),
+    MP3(2, "mp3", "MP3", "Standard MP3 audio"),
+    FLAC(3, "flac", "FLAC", "Studio lossless audio");
 
     companion object {
         fun fromInt(value: Int): StreamingQualityMode =
-            entries.firstOrNull { it.value == value } ?: AUTO
-
-        fun resolveApiFormat(
-            mode: StreamingQualityMode,
-            tier: com.example.util.NetworkQualityTier
-        ): String = when (mode) {
-            AUTO -> when (tier) {
-                com.example.util.NetworkQualityTier.SLOW -> "aac"
-                com.example.util.NetworkQualityTier.CELLULAR -> "m4a"
-                com.example.util.NetworkQualityTier.FAST_WIFI -> "m4a"
-                com.example.util.NetworkQualityTier.OFFLINE -> "m4a"
-            }
-            WIFI_LOSSLESS -> when (tier) {
-                com.example.util.NetworkQualityTier.FAST_WIFI -> "flac"
-                com.example.util.NetworkQualityTier.CELLULAR -> "m4a"
-                com.example.util.NetworkQualityTier.SLOW -> "aac"
-                com.example.util.NetworkQualityTier.OFFLINE -> "m4a"
-            }
-            FAST_M4A -> "m4a"
-            LOSSLESS -> "flac"
-        }
-
-        fun formatDisplayLabel(apiFormat: String): String = when (apiFormat.lowercase()) {
-            "flac", "lossless-16", "lossless-24" -> "Lossless FLAC"
-            "alac", "alac-16", "alac-24" -> "ALAC"
-            "mp3" -> "MP3"
-            "aac" -> "AAC"
-            else -> "M4A"
-        }
-
-        fun describeLiveStatus(
-            mode: StreamingQualityMode,
-            tier: com.example.util.NetworkQualityTier
-        ): String {
-            if (tier == com.example.util.NetworkQualityTier.OFFLINE) return "Offline • Playing local library"
-            val fmt = formatDisplayLabel(resolveApiFormat(mode, tier))
-            return when (mode) {
-                AUTO, WIFI_LOSSLESS -> "Active now: $fmt (${tier.label})"
-                FAST_M4A -> "Locked to fast-start M4A"
-                LOSSLESS -> "Locked to Lossless FLAC"
-            }
-        }
+            entries.firstOrNull { it.value == value } ?: M4A
     }
 }
 
@@ -253,8 +213,8 @@ data class PlaybackSettings(
     val filterLocalRecordings: Boolean = true,
     val minTrackDurationSeconds: Int = 30,
     val recentSearches: List<String> = emptyList(),
-    val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.WIFI_ONLY,
-    val streamingQualityMode: StreamingQualityMode = StreamingQualityMode.AUTO,
+    val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.ALWAYS,
+    val streamingQualityMode: StreamingQualityMode = StreamingQualityMode.M4A,
     val downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
     val recommendationApiBaseUrl: String = "",
     val githubUpdateRepo: String = "",
@@ -360,10 +320,10 @@ class PlaybackPreferences(private val context: Context) {
             minTrackDurationSeconds = (prefs[Keys.MIN_TRACK_DURATION_SECONDS] ?: 30).coerceIn(0, 120),
             recentSearches = parsedRecent,
             autoDownloadMode = AutoDownloadMode.fromInt(
-                prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.WIFI_ONLY.value
+                prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.ALWAYS.value
             ),
             streamingQualityMode = StreamingQualityMode.fromInt(
-                prefs[Keys.STREAMING_QUALITY_MODE] ?: StreamingQualityMode.AUTO.value
+                prefs[Keys.STREAMING_QUALITY_MODE] ?: StreamingQualityMode.M4A.value
             ),
             downloadFormat = DownloadFormatOption.fromInt(
                 prefs[Keys.DOWNLOAD_FORMAT] ?: DownloadFormatOption.M4A.value

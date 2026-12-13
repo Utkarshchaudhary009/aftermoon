@@ -70,7 +70,6 @@ import com.example.ui.theme.ArtworkSwatchCache
 import com.example.util.AppMemorySnapshot
 import com.example.util.ArtistCreditParser
 import com.example.util.MemoryMonitor
-import com.example.util.NetworkQualityTier
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -201,8 +200,6 @@ class AfterLifeViewModel(
     val insightsTimeframe: StateFlow<InsightsTimeframe> = _insightsTimeframe.asStateFlow()
 
     val isOnline: StateFlow<Boolean> = connectivityObserver.isOnline
-    val isSlowNetwork: StateFlow<Boolean> = connectivityObserver.isSlowNetwork
-    val networkQualityTier: StateFlow<NetworkQualityTier> = connectivityObserver.networkTier
 
     private val _isRefreshingHomeFeed = MutableStateFlow(false)
     val isRefreshingHomeFeed: StateFlow<Boolean> = _isRefreshingHomeFeed.asStateFlow()
@@ -210,7 +207,6 @@ class AfterLifeViewModel(
     private var themeCloudSyncJob: Job? = null
     private var onlineQueueResolveJob: Job? = null
     private var nextTrackPrewarmJob: Job? = null
-    private var streamSlowdownMonitorJob: Job? = null
 
     private val _recentlyReconnected = MutableStateFlow(false)
     val recentlyReconnected: StateFlow<Boolean> = _recentlyReconnected.asStateFlow()
@@ -790,39 +786,10 @@ class AfterLifeViewModel(
                     nextTrackPrewarmJob?.cancel()
                     if (!isPlayingSteady || nextStreamUrl.isNullOrBlank()) return@collect
                     if (!connectivityObserver.isCurrentlyOnUnmeteredWifi()) return@collect
-                    if (connectivityObserver.currentNetworkTier() == NetworkQualityTier.SLOW) return@collect
                     nextTrackPrewarmJob = viewModelScope.launch {
                         delay(3_000L)
-                        if (connectivityObserver.isCurrentlyOnUnmeteredWifi() &&
-                            connectivityObserver.currentNetworkTier() != NetworkQualityTier.SLOW
-                        ) {
+                        if (connectivityObserver.isCurrentlyOnUnmeteredWifi()) {
                             StreamCacheManager.prewarmTrackHead(appContext, nextStreamUrl)
-                        }
-                    }
-                }
-        }
-        // Runtime slow-stream step-down: distinguishes ~15s cold server fetches from genuine
-        // network stalls (8s threshold for mid-playback rebuffers, 22s threshold for cold startup).
-        viewModelScope.launch {
-            playbackState
-                .map { state ->
-                    val isOnlineStream = state.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM
-                    Triple(state.currentTrack?.id, isOnlineStream, state.isBuffering)
-                }
-                .distinctUntilChanged()
-                .collect { (_, isOnlineStream, isBuffering) ->
-                    streamSlowdownMonitorJob?.cancel()
-                    if (isOnlineStream && isBuffering) {
-                        val isMidPlaybackRebuffer = playbackState.value.positionMs >= 2_000L
-                        val stallThresholdMs = if (isMidPlaybackRebuffer) 8_000L else 22_000L
-                        streamSlowdownMonitorJob = viewModelScope.launch {
-                            delay(stallThresholdMs)
-                            val latest = playbackState.value
-                            if (latest.currentTrack?.sourceType == TrackSourceType.ONLINE_STREAM &&
-                                latest.isBuffering
-                            ) {
-                                connectivityObserver.reportStreamSlowdown()
-                            }
                         }
                     }
                 }
@@ -1515,7 +1482,6 @@ class AfterLifeViewModel(
             }
             return
         }
-        val slowNetwork = connectivityObserver.isCurrentlySlowNetwork()
         val backendUrl = effectiveRecommendationApiBaseUrl()
         val effectiveTaste = if (onboardingArtists.isNotEmpty() && userTasteProfile.value.topArtists.isEmpty()) {
             UserTasteProfile.build(
@@ -1550,7 +1516,7 @@ class AfterLifeViewModel(
                 tasteProfile = effectiveTaste,
                 backendBaseUrl = backendUrl,
                 countryCode = deviceCountry,
-                slowNetworkMode = slowNetwork
+                slowNetworkMode = false
             ).collect { update ->
                 if (update.shelves.isNotEmpty()) {
                     if (!receivedFreshUpdate) {
@@ -1563,20 +1529,16 @@ class AfterLifeViewModel(
                     }
                     latestShelves = update.shelves
                     _homeDiscoveryShelves.value = update.shelves
-                    if (!slowNetwork) {
-                        prefetchShelvesArtwork(update.shelves)
-                    }
+                    prefetchShelvesArtwork(update.shelves)
                 }
                 if (update.onlineMixes.isNotEmpty()) {
                     latestMixes = update.onlineMixes
                     _onlineMixes.value = update.onlineMixes
-                    if (!slowNetwork) {
-                        prefetchArtworkUrls(
-                            appContext,
-                            update.onlineMixes.flatMap { it.coverUrls }.take(24),
-                            ArtworkTier.MOSAIC_TILE
-                        )
-                    }
+                    prefetchArtworkUrls(
+                        appContext,
+                        update.onlineMixes.flatMap { it.coverUrls }.take(24),
+                        ArtworkTier.MOSAIC_TILE
+                    )
                 }
                 if (update.shelves.isNotEmpty() || update.onlineMixes.isNotEmpty() || _homeDiscoveryShelves.value.isNotEmpty()) {
                     _homeDiscoveryState.value = UiLoadState.Success(update.legacyBundle)
@@ -1589,15 +1551,9 @@ class AfterLifeViewModel(
                         }
                     }
                     if (!receivedFreshUpdate && fromPullGesture) {
-                        showSnackbar(
-                            if (slowNetwork) "Connection is slow — showing cached feed"
-                            else "Couldn't load fresh picks right now"
-                        )
+                        showSnackbar("Couldn't load fresh picks right now")
                     }
-                    // On normal connections, pre-warm Chapter 1 & 2 silently; skip on slow networks to protect bandwidth
-                    if (!slowNetwork) {
-                        ensureChapterBufferWarmed()
-                    }
+                    ensureChapterBufferWarmed()
                 }
             }
         } catch (e: CancellationException) {
@@ -1622,7 +1578,6 @@ class AfterLifeViewModel(
      */
     private fun ensureChapterBufferWarmed() {
         if (!connectivityObserver.isCurrentlyOnline()) return
-        if (connectivityObserver.isCurrentlySlowNetwork()) return
         if (prefetchedChapters.size >= CHAPTER_PREFETCH_BUFFER_DEPTH) return
         if (nextChapterPageToPrefetch > MAX_ENDLESS_FEED_PAGES) return
         if (chapterPrefetchJob?.isActive == true) return
@@ -2215,7 +2170,7 @@ class AfterLifeViewModel(
                     durationMs = resolvedMatch.durationMs.takeIf { it > 0L } ?: snap.durationMs,
                     audioUri = apiRepository.buildAudioEndpointUrl(
                         trackUrl = resolvedMatch.trackUrl,
-                        format = resolveAdaptiveStreamFormat(),
+                        format = selectedStreamFormat(),
                         fetchLyrics = false,
                         enrichAlbumData = false
                     ),
@@ -2315,8 +2270,7 @@ class AfterLifeViewModel(
     fun setStreamingQualityMode(mode: StreamingQualityMode) {
         viewModelScope.launch {
             playbackPreferences.setStreamingQualityMode(mode)
-            val tier = connectivityObserver.currentNetworkTier()
-            showSnackbar("Streaming quality: ${mode.label} (${StreamingQualityMode.describeLiveStatus(mode, tier)})")
+            showSnackbar("Streaming quality set to ${mode.label}")
         }
     }
 
@@ -3543,11 +3497,8 @@ class AfterLifeViewModel(
         }
     }
 
-    private fun resolveAdaptiveStreamFormat(): String =
-        StreamingQualityMode.resolveApiFormat(
-            mode = appSettings.value.streamingQualityMode,
-            tier = connectivityObserver.currentNetworkTier()
-        )
+    private fun selectedStreamFormat(): String =
+        appSettings.value.streamingQualityMode.apiFormat
 
     private fun buildStreamTrackEntity(
         item: OnlineTrack,
@@ -3606,7 +3557,7 @@ class AfterLifeViewModel(
             return
         }
 
-        val streamFormat = resolveAdaptiveStreamFormat()
+        val streamFormat = selectedStreamFormat()
         val targetIdx = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         val upcomingCandidates = effectiveQueue.drop(targetIdx + 1).take(4)
 
@@ -3706,7 +3657,7 @@ class AfterLifeViewModel(
         effectiveQueue: List<OnlineTrack>
     ) {
         val localLibrary = allTracks.value
-        val streamFormat = resolveAdaptiveStreamFormat()
+        val streamFormat = selectedStreamFormat()
         val entities = effectiveQueue.map { item ->
             buildStreamTrackEntity(item, localLibrary, streamFormat)
         }
@@ -3734,11 +3685,9 @@ class AfterLifeViewModel(
 
     /**
      * Hands off a streamed song directly to [SongDownloadManager]'s independent SupervisorJob
-     * scope according to the user's [AutoDownloadMode] setting (default: WIFI_ONLY).
-     * Deferred by 12 seconds and skipped on slow networks so it never competes with active playback.
+     * scope strictly according to the user's [AutoDownloadMode] setting (default: ALWAYS).
      */
     private fun scheduleBackgroundFullDownloadForStream(track: TrackEntity) {
-        if (connectivityObserver.currentNetworkTier() == NetworkQualityTier.SLOW) return
         when (appSettings.value.autoDownloadMode) {
             AutoDownloadMode.OFF -> return
             AutoDownloadMode.WIFI_ONLY -> if (!isOnUnmeteredNetwork()) return
