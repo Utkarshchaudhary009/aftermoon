@@ -62,13 +62,35 @@ internal data class ExtractedSwatches(
 )
 
 internal object ArtworkSwatchCache {
-    private val cache = LruCache<String, ExtractedSwatches>(24)
+    private val cache = LruCache<String, ExtractedSwatches>(500)
+
+    fun configureMaxSize(maxEntries: Int) {
+        synchronized(cache) {
+            cache.resize(maxEntries.coerceAtLeast(32))
+        }
+    }
+
+    fun maxSize(): Int = synchronized(cache) { cache.maxSize() }
+
+    fun size(): Int = synchronized(cache) { cache.size() }
 
     fun get(key: String): ExtractedSwatches? = synchronized(cache) { cache.get(key) }
 
     fun put(key: String, value: ExtractedSwatches) = synchronized(cache) { cache.put(key, value) }
 
     fun clear() = synchronized(cache) { cache.evictAll() }
+}
+
+/**
+ * Pre-extracts and caches dynamic palette swatches for an upcoming track so the atmospheric
+ * Now Playing gradient transitions on frame 1 with zero delay on track skip.
+ */
+suspend fun preloadArtworkPalette(context: Context, coverArtPath: String?) {
+    val normalizedKey = coverArtPath?.trim().orEmpty()
+    if (normalizedKey.isEmpty()) return
+    if (ArtworkSwatchCache.get(normalizedKey) != null) return
+    val swatches = extractSwatchesFromArtwork(context, normalizedKey) ?: return
+    ArtworkSwatchCache.put(normalizedKey, swatches)
 }
 
 private fun defaultDynamicPalette(colorScheme: ColorScheme): ArtworkDynamicPalette {

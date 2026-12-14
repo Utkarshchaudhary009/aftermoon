@@ -876,7 +876,6 @@ class MusicRepository(
             event
         }
         listeningEventDao.insertEvent(toSave)
-        listeningEventDao.pruneOldEvents(1500)
 
         val prevListened = existing?.listenedMs ?: 0L
         val prevCompleted = if (existing?.wasCompleted == true) 1 else 0
@@ -895,7 +894,7 @@ class MusicRepository(
             )
         }
 
-        // Incrementally update permanent monthly rollup so Yearly Wrapped survives raw event pruning
+        // Incrementally update permanent monthly rollup for fast Monthly/Yearly Wrapped & cloud sync
         if (toSave.startedAt > 0L && (existing == null || listenedDelta > 0L || completedDelta > 0 || skipDelta > 0)) {
             val (ym, _, _) = com.example.data.discovery.AfterLifeWrappedEngine.yearMonthFromTimestamp(toSave.startedAt)
             val currentRollup = wrappedRollupDao.getRollupByYearMonth(ym)
@@ -913,6 +912,25 @@ class MusicRepository(
 
     suspend fun getRecentListeningEventsOnce(limit: Int = 1000): List<com.example.data.local.ListeningEventEntity> =
         listeningEventDao.getRecentEventsOnce(limit)
+
+    suspend fun getListeningEventsInRange(
+        startMs: Long,
+        endMs: Long,
+        limit: Int = 5000
+    ): List<com.example.data.local.ListeningEventEntity> =
+        listeningEventDao.getEventsInRange(startMs = startMs, endMs = endMs, limit = limit)
+
+    suspend fun getListeningEventsPage(
+        limit: Int,
+        offset: Int
+    ): List<com.example.data.local.ListeningEventEntity> =
+        listeningEventDao.getEventsPage(limit = limit, offset = offset)
+
+    suspend fun getTotalListeningEventCount(): Int =
+        listeningEventDao.getTotalEventCount()
+
+    suspend fun getEarliestListeningEventTimestamp(): Long? =
+        listeningEventDao.getEarliestEventTimestamp()
 
     suspend fun getWrappedRollupsOnce(): List<com.example.data.local.WrappedMonthlyRollupEntity> =
         wrappedRollupDao.getAllRollupsOnce()
@@ -934,16 +952,50 @@ class MusicRepository(
 
     suspend fun ensureWrappedRollupsBackfilled() = withContext(Dispatchers.IO) {
         if (wrappedRollupDao.getAllRollupsOnce().isNotEmpty()) return@withContext
-        val existingEvents = listeningEventDao.getRecentEventsOnce(2000)
-        if (existingEvents.isEmpty()) return@withContext
-        val backfilled = com.example.data.discovery.AfterLifeWrappedEngine.buildRollupsFromEvents(existingEvents)
-        if (backfilled.isNotEmpty()) {
-            wrappedRollupDao.upsertRollups(backfilled)
+        reconcileRollupsFromAllEvents()
+    }
+
+    /**
+     * Pages through every stored listening event across all years, accumulates monthly rollups
+     * in a single pass, and merges monotonically into `wrapped_monthly_rollups`.
+     */
+    suspend fun reconcileRollupsFromAllEvents() = withContext(Dispatchers.IO) {
+        val pageSize = 1000
+        var offset = 0
+        val nowMs = System.currentTimeMillis()
+        val byMonth = mutableMapOf<String, com.example.data.discovery.AfterLifeWrappedEngine.ParsedRollup>()
+        while (true) {
+            val page = listeningEventDao.getEventsPage(limit = pageSize, offset = offset)
+            if (page.isEmpty()) break
+            for (ev in page) {
+                if (ev.startedAt <= 0L) continue
+                val (ym, year, month) = com.example.data.discovery.AfterLifeWrappedEngine.yearMonthFromTimestamp(ev.startedAt)
+                if (year !in 2000..2100 || month !in 1..12) continue
+                val parsed = byMonth.getOrPut(ym) {
+                    com.example.data.discovery.AfterLifeWrappedEngine.emptyParsedRollup(year, month, nowMs)
+                }
+                com.example.data.discovery.AfterLifeWrappedEngine.applyEventDeltaInPlace(
+                    parsed = parsed,
+                    event = ev,
+                    isNewSession = true,
+                    listenedDeltaMs = ev.listenedMs.coerceAtLeast(0L),
+                    completedDelta = if (ev.wasCompleted) 1 else 0,
+                    skippedDelta = if (ev.wasSkipped) 1 else 0,
+                    nowMs = nowMs
+                )
+            }
+            if (page.size < pageSize) break
+            offset += pageSize
+        }
+        if (byMonth.isNotEmpty()) {
+            val rebuilt = byMonth.values.map { it.toEntity() }.sortedByDescending { it.yearMonth }
+            mergeWrappedRollups(rebuilt)
         }
     }
 
     suspend fun importListeningEvents(
-        events: List<com.example.data.local.ListeningEventEntity>
+        events: List<com.example.data.local.ListeningEventEntity>,
+        updateRollups: Boolean = true
     ): Int = withContext(Dispatchers.IO) {
         if (events.isEmpty()) return@withContext 0
         val existingTracks = trackDao.getAllTracksOnce()
@@ -973,9 +1025,8 @@ class MusicRepository(
         }
         if (normalized.isEmpty()) return@withContext 0
         val inserted = listeningEventDao.insertEventsIgnoreDuplicates(normalized)
-        listeningEventDao.pruneOldEvents(1500)
         val newlyInsertedEvents = normalized.filterIndexed { idx, _ -> inserted.getOrElse(idx) { -1L } > 0L }
-        if (newlyInsertedEvents.isNotEmpty()) {
+        if (updateRollups && newlyInsertedEvents.isNotEmpty()) {
             val rollupsFromImport = com.example.data.discovery.AfterLifeWrappedEngine.buildRollupsFromEvents(newlyInsertedEvents)
             mergeWrappedRollups(rollupsFromImport)
         }

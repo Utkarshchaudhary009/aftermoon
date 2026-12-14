@@ -1,6 +1,9 @@
 package com.example.data.lyrics
 
 import android.util.Log
+import android.util.LruCache
+import com.example.util.MemoryBudget
+import com.example.util.MemoryBudgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -18,11 +21,61 @@ data class FetchedLyricsResult(
 
 /**
  * Keyless synced-lyrics fetcher backed by the open LRCLIB API (https://lrclib.net).
- * Used automatically during song downloads and on-demand from the Now Playing lyrics panel.
+ * Used automatically during song downloads, predictive next-track preloading, and on-demand
+ * from the Now Playing lyrics panel. Backed by an adaptive in-memory LRU cache (with brief
+ * miss caching) so replays and preloaded transitions never stall on network lookups.
  */
 class LyricsRepository(
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    memoryBudget: MemoryBudget = MemoryBudgetProvider.active,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
+    private data class CachedLyricsEntry(
+        val result: FetchedLyricsResult?,
+        val cachedAtMs: Long
+    )
+
+    private val cache = LruCache<String, CachedLyricsEntry>(
+        memoryBudget.lyricsCacheCapacity.coerceAtLeast(64)
+    )
+
+    fun clearMemoryCache() {
+        synchronized(cache) { cache.evictAll() }
+    }
+
+    internal fun maxCacheSize(): Int = synchronized(cache) { cache.maxSize() }
+
+    internal fun cacheSize(): Int = synchronized(cache) { cache.size() }
+
+    internal fun putCachedLyrics(
+        title: String,
+        artist: String,
+        result: FetchedLyricsResult?
+    ) {
+        val key = buildCacheKey(title, artist) ?: return
+        synchronized(cache) {
+            cache.put(key, CachedLyricsEntry(result = result, cachedAtMs = clockMs()))
+        }
+    }
+
+    fun peekCachedLyrics(title: String, artist: String): FetchedLyricsResult? {
+        val key = buildCacheKey(title, artist) ?: return null
+        val entry = synchronized(cache) { cache.get(key) } ?: return null
+        if (entry.result == null && clockMs() - entry.cachedAtMs > MISS_CACHE_TTL_MS) {
+            synchronized(cache) { cache.remove(key) }
+            return null
+        }
+        return entry.result
+    }
+
+    private fun buildCacheKey(title: String, artist: String): String? {
+        val cleanTitle = cleanQuerySegment(title).lowercase()
+        if (cleanTitle.isBlank()) return null
+        val cleanArtist = cleanQuerySegment(artist).lowercase()
+            .takeUnless { it == "unknown artist" }
+            .orEmpty()
+        return "$cleanTitle|$cleanArtist"
+    }
 
     suspend fun fetchBestLyrics(
         title: String,
@@ -34,6 +87,40 @@ class LyricsRepository(
         val cleanArtist = cleanQuerySegment(artist)
         if (cleanTitle.isBlank()) return@withContext null
 
+        val cacheKey = buildCacheKey(title, artist)
+        if (cacheKey != null) {
+            val cached = synchronized(cache) { cache.get(cacheKey) }
+            if (cached != null) {
+                if (cached.result != null) {
+                    return@withContext cached.result
+                }
+                if (clockMs() - cached.cachedAtMs <= MISS_CACHE_TTL_MS) {
+                    return@withContext null
+                }
+                synchronized(cache) { cache.remove(cacheKey) }
+            }
+        }
+
+        val resolved = fetchBestLyricsUncached(
+            cleanTitle = cleanTitle,
+            cleanArtist = cleanArtist,
+            album = album,
+            durationMs = durationMs
+        )
+        if (cacheKey != null) {
+            synchronized(cache) {
+                cache.put(cacheKey, CachedLyricsEntry(result = resolved, cachedAtMs = clockMs()))
+            }
+        }
+        resolved
+    }
+
+    private fun fetchBestLyricsUncached(
+        cleanTitle: String,
+        cleanArtist: String,
+        album: String,
+        durationMs: Long
+    ): FetchedLyricsResult? {
         val durationSec = (durationMs / 1000L).takeIf { it > 0L }
         val hasValidArtist = cleanArtist.isNotBlank() &&
             !cleanArtist.equals("Unknown Artist", ignoreCase = true)
@@ -51,7 +138,7 @@ class LyricsRepository(
                 )
             }.getOrNull()
             if (exact != null) {
-                if (exact.isSynced) return@withContext exact
+                if (exact.isSynced) return exact
                 plainFallback = exact
             }
         }
@@ -70,7 +157,7 @@ class LyricsRepository(
             Log.w(TAG, "LRCLIB search failed for '$searchQuery': ${err.message}")
         }.getOrNull()
         if (searchResult != null) {
-            if (searchResult.isSynced) return@withContext searchResult
+            if (searchResult.isSynced) return searchResult
             if (plainFallback == null) plainFallback = searchResult
         }
 
@@ -85,7 +172,7 @@ class LyricsRepository(
                 )
             }.getOrNull()
             if (primaryResult != null) {
-                if (primaryResult.isSynced) return@withContext primaryResult
+                if (primaryResult.isSynced) return primaryResult
                 if (plainFallback == null) plainFallback = primaryResult
             }
         }
@@ -101,11 +188,11 @@ class LyricsRepository(
                 )
             }.getOrNull()
             if (titleOnlyResult != null && titleOnlyResult.isSynced) {
-                return@withContext titleOnlyResult
+                return titleOnlyResult
             }
         }
 
-        plainFallback
+        return plainFallback
     }
 
     private fun queryLrcLibExact(
@@ -259,5 +346,6 @@ class LyricsRepository(
         private const val TAG = "LyricsRepository"
         private const val USER_AGENT = "AfterLifePlayer/1.0 (Android)"
         private const val MAX_LYRICS_CHARS = 64_000
+        internal const val MISS_CACHE_TTL_MS = 10L * 60L * 1000L
     }
 }

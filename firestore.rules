@@ -130,6 +130,54 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidYearMonth(yearMonth) {
+      return yearMonth is string &&
+             yearMonth.size() == 7 &&
+             yearMonth.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidCloudMonthlyHistory(data, userId, yearMonth) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.yearMonth is string &&
+             data.yearMonth == yearMonth &&
+             data.year is int &&
+             data.year >= 2000 &&
+             data.year <= 2100 &&
+             data.month is int &&
+             data.month >= 1 &&
+             data.month <= 12 &&
+             data.totalListenMs is int &&
+             data.totalListenMs >= 0 &&
+             data.totalListenMs <= 1000000000000 &&
+             data.totalSessions is int &&
+             data.totalSessions >= 0 &&
+             data.totalSessions <= 1000000 &&
+             data.completedSessions is int &&
+             data.completedSessions >= 0 &&
+             data.completedSessions <= 1000000 &&
+             data.skippedSessions is int &&
+             data.skippedSessions >= 0 &&
+             data.skippedSessions <= 1000000 &&
+             data.hourlyMsJson is string &&
+             data.hourlyMsJson.size() <= 2048 &&
+             data.weekdayMsJson is string &&
+             data.weekdayMsJson.size() <= 1024 &&
+             data.dailyMinutesJson is string &&
+             data.dailyMinutesJson.size() <= 2048 &&
+             data.songStatsJson is string &&
+             data.songStatsJson.size() <= 131072 &&
+             data.artistStatsJson is string &&
+             data.artistStatsJson.size() <= 32768 &&
+             data.genreStatsJson is string &&
+             data.genreStatsJson.size() <= 8192 &&
+             (!('clientUpdatedAt' in data) || data.clientUpdatedAt == null || (data.clientUpdatedAt is int && data.clientUpdatedAt >= 0)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
     // Per-user profile, taste profile, custom themes, Bluetooth prefs & listening insights snapshot
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -220,6 +268,47 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(trackId);
+      }
+
+      // Per-month permanent listening history archive (scales cleanly across 10+ years)
+      match /history_months/{yearMonth} {
+        allow get: if isOwner(userId) && isValidYearMonth(yearMonth);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidYearMonth(yearMonth) &&
+                         incoming().keys().hasAll([
+                           'userId', 'yearMonth', 'year', 'month',
+                           'totalListenMs', 'totalSessions', 'completedSessions', 'skippedSessions',
+                           'hourlyMsJson', 'weekdayMsJson', 'dailyMinutesJson',
+                           'songStatsJson', 'artistStatsJson', 'genreStatsJson',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'yearMonth', 'year', 'month',
+                           'totalListenMs', 'totalSessions', 'completedSessions', 'skippedSessions',
+                           'hourlyMsJson', 'weekdayMsJson', 'dailyMinutesJson',
+                           'songStatsJson', 'artistStatsJson', 'genreStatsJson',
+                           'clientUpdatedAt', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudMonthlyHistory(incoming(), userId, yearMonth);
+
+        allow update: if isOwner(userId) &&
+                         isValidYearMonth(yearMonth) &&
+                         isValidCloudMonthlyHistory(incoming(), userId, yearMonth) &&
+                         incoming().userId == existing().userId &&
+                         incoming().yearMonth == existing().yearMonth &&
+                         incoming().year == existing().year &&
+                         incoming().month == existing().month &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'totalListenMs', 'totalSessions', 'completedSessions', 'skippedSessions',
+                           'hourlyMsJson', 'weekdayMsJson', 'dailyMinutesJson',
+                           'songStatsJson', 'artistStatsJson', 'genreStatsJson',
+                           'clientUpdatedAt', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidYearMonth(yearMonth);
       }
     }
 

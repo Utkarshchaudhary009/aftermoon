@@ -78,14 +78,18 @@ class PlaybackService : MediaSessionService() {
         val dataSourceFactory = StreamCacheManager.createPlaybackDataSourceFactory(this)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 
-        // Generous streaming buffer cushion for slow mobile networks with fast initial start.
+        val budget = com.example.util.MemoryBudgetProvider.resolveFromContext(this)
+
+        // Adaptive streaming buffer cushion (up to 90s ahead + 30s in-RAM back-buffer for 0 ms
+        // scrub-back even when mobile reception dips), scaled automatically on low-RAM devices.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                20_000, // minBufferMs
-                60_000, // maxBufferMs
-                1_250,  // bufferForPlaybackMs
-                3_500   // bufferForPlaybackAfterRebufferMs
+                budget.exoMinBufferMs, // minBufferMs (25s std/high, 20s low)
+                budget.exoMaxBufferMs, // maxBufferMs (90s std/high, 60s low)
+                1_250,                 // bufferForPlaybackMs
+                3_500                  // bufferForPlaybackAfterRebufferMs
             )
+            .setBackBuffer(budget.exoBackBufferDurationMs, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
@@ -114,7 +118,8 @@ class PlaybackService : MediaSessionService() {
             BoundedMediaBitmapLoader(
                 context = applicationContext,
                 executor = executor,
-                maxDimensionPx = NOTIFICATION_ARTWORK_MAX_PX
+                maxDimensionPx = budget.notificationArtMaxPx,
+                bitmapConfig = budget.highQualityBitmapConfig
             )
         )
 
@@ -187,7 +192,8 @@ class PlaybackService : MediaSessionService() {
     private class BoundedMediaBitmapLoader(
         private val context: Context,
         private val executor: ListeningExecutorService,
-        private val maxDimensionPx: Int
+        private val maxDimensionPx: Int,
+        private val bitmapConfig: Bitmap.Config
     ) : BitmapLoader {
 
         override fun supportsMimeType(mimeType: String): Boolean {
@@ -268,7 +274,7 @@ class PlaybackService : MediaSessionService() {
             }
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize.coerceAtLeast(1)
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = bitmapConfig
             }
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }
@@ -281,6 +287,6 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val CHANNEL_ID = "afterlife_media_playback"
         const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
-        private const val NOTIFICATION_ARTWORK_MAX_PX = 256
+        private const val NOTIFICATION_ARTWORK_MAX_PX = 512
     }
 }

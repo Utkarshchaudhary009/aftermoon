@@ -238,6 +238,101 @@
       },
       "required": ["userId", "title", "artist", "durationMs", "favorite", "createdAt", "updatedAt"]
     },
+    "CloudMonthlyHistory": {
+      "title": "CloudMonthlyHistory",
+      "description": "Per-month permanent listening history rollup document keyed by YYYY-MM so multi-year (10+ year) listening memories and Wrapped recaps scale without hitting single-document size limits.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching the parent user document."
+        },
+        "yearMonth": {
+          "type": "string",
+          "description": "Month key in YYYY-MM format matching the document ID."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Four-digit calendar year (2000-2100)."
+        },
+        "month": {
+          "type": "integer",
+          "description": "Calendar month number (1-12)."
+        },
+        "totalListenMs": {
+          "type": "integer",
+          "description": "Total milliseconds listened during this month."
+        },
+        "totalSessions": {
+          "type": "integer",
+          "description": "Total play sessions started during this month."
+        },
+        "completedSessions": {
+          "type": "integer",
+          "description": "Total completed play sessions during this month."
+        },
+        "skippedSessions": {
+          "type": "integer",
+          "description": "Total skipped play sessions during this month."
+        },
+        "hourlyMsJson": {
+          "type": "string",
+          "description": "JSON array of 24 hourly listening durations in milliseconds."
+        },
+        "weekdayMsJson": {
+          "type": "string",
+          "description": "JSON array of 7 weekday listening durations in milliseconds."
+        },
+        "dailyMinutesJson": {
+          "type": "string",
+          "description": "JSON object mapping day-of-month (1-31) to listening minutes."
+        },
+        "songStatsJson": {
+          "type": "string",
+          "description": "Bounded JSON array of per-song stats for the month."
+        },
+        "artistStatsJson": {
+          "type": "string",
+          "description": "Bounded JSON array of per-artist stats for the month."
+        },
+        "genreStatsJson": {
+          "type": "string",
+          "description": "Bounded JSON array of per-genre stats for the month."
+        },
+        "clientUpdatedAt": {
+          "type": "integer",
+          "description": "Client epoch milliseconds when this month's rollup was last updated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this month's history document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this month's history document was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "yearMonth",
+        "year",
+        "month",
+        "totalListenMs",
+        "totalSessions",
+        "completedSessions",
+        "skippedSessions",
+        "hourlyMsJson",
+        "weekdayMsJson",
+        "dailyMinutesJson",
+        "songStatsJson",
+        "artistStatsJson",
+        "genreStatsJson",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "JamSession": {
       "title": "JamSession",
       "description": "Real-time collaborative listening room keyed by a 6-character Jam code with timestamp-anchored playback sync, Spotify-style host/guest governance, and a bounded keyed shared queue map.",
@@ -360,6 +455,10 @@
     "/users/{userId}/saved_tracks/{trackId}": {
       "schema": { "$ref": "#/entities/CloudSavedTrack" },
       "description": "Per-user cloud-backed favorites, stats, lyrics, and catalog track metadata for cross-device restore."
+    },
+    "/users/{userId}/history_months/{yearMonth}": {
+      "schema": { "$ref": "#/entities/CloudMonthlyHistory" },
+      "description": "Per-user permanent monthly listening history archive keyed by YYYY-MM for multi-year Wrapped and Memories."
     },
     "/jams/{jamId}": {
       "schema": { "$ref": "#/entities/JamSession" },

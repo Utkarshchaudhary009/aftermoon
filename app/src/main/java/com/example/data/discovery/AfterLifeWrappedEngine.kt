@@ -20,9 +20,12 @@ import kotlin.math.roundToInt
 object AfterLifeWrappedEngine {
 
     const val MIN_SESSIONS_FOR_WRAPPED = 3
-    private const val MAX_STORED_SONGS_PER_MONTH = 60
-    private const val MAX_STORED_ARTISTS_PER_MONTH = 35
-    private const val MAX_STORED_GENRES_PER_MONTH = 15
+    const val MAX_STORED_SONGS_PER_MONTH = 250
+    const val MAX_STORED_ARTISTS_PER_MONTH = 100
+    const val MAX_STORED_GENRES_PER_MONTH = 30
+    const val CLOUD_MONTH_MAX_SONG_JSON_CHARS = 131_072
+    const val CLOUD_MONTH_MAX_ARTIST_JSON_CHARS = 32_768
+    const val CLOUD_MONTH_MAX_GENRE_JSON_CHARS = 8_192
 
     internal data class MutableSongBucket(
         val key: String,
@@ -177,7 +180,27 @@ object AfterLifeWrappedEngine {
     ): WrappedMonthlyRollupEntity {
         val (_, year, month) = yearMonthFromTimestamp(event.startedAt)
         val parsed = existing?.let { parseRollup(it) } ?: emptyParsedRollup(year, month, nowMs)
+        applyEventDeltaInPlace(
+            parsed = parsed,
+            event = event,
+            isNewSession = isNewSession,
+            listenedDeltaMs = listenedDeltaMs,
+            completedDelta = completedDelta,
+            skippedDelta = skippedDelta,
+            nowMs = nowMs
+        )
+        return parsed.toEntity()
+    }
 
+    internal fun applyEventDeltaInPlace(
+        parsed: ParsedRollup,
+        event: ListeningEventEntity,
+        isNewSession: Boolean,
+        listenedDeltaMs: Long,
+        completedDelta: Int,
+        skippedDelta: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         val cal = Calendar.getInstance().apply { timeInMillis = event.startedAt }
         val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH).coerceIn(1, 31)
         val hour = event.hourOfDay.coerceIn(0, 23)
@@ -243,25 +266,25 @@ object AfterLifeWrappedEngine {
             if (isNewSession) bucket.playCount += 1
             bucket.listenMs += safeDeltaMs
         }
-
-        return parsed.toEntity()
     }
 
     /**
      * Reconstructs monthly rollup rows from a list of historical [ListeningEventEntity] rows
-     * (used for one-time historical backfill and batch cloud imports).
+     * in a single in-memory pass (serializing JSON only once per month).
      */
     fun buildRollupsFromEvents(
         events: List<ListeningEventEntity>,
         nowMs: Long = System.currentTimeMillis()
     ): List<WrappedMonthlyRollupEntity> {
         if (events.isEmpty()) return emptyList()
-        val byMonth = mutableMapOf<String, WrappedMonthlyRollupEntity>()
+        val byMonth = mutableMapOf<String, ParsedRollup>()
         events.sortedBy { it.startedAt }.forEach { ev ->
             if (ev.startedAt <= 0L) return@forEach
-            val (ym, _, _) = yearMonthFromTimestamp(ev.startedAt)
-            byMonth[ym] = applyEventDelta(
-                existing = byMonth[ym],
+            val (ym, year, month) = yearMonthFromTimestamp(ev.startedAt)
+            if (year !in 2000..2100 || month !in 1..12) return@forEach
+            val parsed = byMonth.getOrPut(ym) { emptyParsedRollup(year, month, nowMs) }
+            applyEventDeltaInPlace(
+                parsed = parsed,
                 event = ev,
                 isNewSession = true,
                 listenedDeltaMs = ev.listenedMs.coerceAtLeast(0L),
@@ -270,7 +293,100 @@ object AfterLifeWrappedEngine {
                 nowMs = nowMs
             )
         }
-        return byMonth.values.sortedByDescending { it.yearMonth }
+        return byMonth.values.map { it.toEntity() }.sortedByDescending { it.yearMonth }
+    }
+
+    /**
+     * Produces a Firestore-safe copy of a [WrappedMonthlyRollupEntity] guaranteed to satisfy
+     * per-month document string size bounds while preserving top songs, artists, and genres.
+     */
+    fun trimRollupForCloudMonthDoc(rollup: WrappedMonthlyRollupEntity): WrappedMonthlyRollupEntity {
+        val parsed = parseRollup(rollup)
+        val hourlyJson = JSONArray().apply { parsed.hourlyMs.forEach { put(it) } }.toString()
+            .takeIf { it.toByteArray(Charsets.UTF_8).size <= 2048 } ?: "[]"
+        val weekdayJson = JSONArray().apply { parsed.weekdayMs.forEach { put(it) } }.toString()
+            .takeIf { it.toByteArray(Charsets.UTF_8).size <= 1024 } ?: "[]"
+        val dailyJson = JSONObject().apply {
+            parsed.dailyMs.entries.sortedBy { it.key }.forEach { (day, ms) ->
+                val mins = (ms / 60_000L).coerceAtLeast(if (ms > 0L) 1L else 0L)
+                if (mins > 0L) put(day.toString(), mins)
+            }
+        }.toString().takeIf { it.toByteArray(Charsets.UTF_8).size <= 2048 } ?: "{}"
+
+        val songsArr = JSONArray()
+        var songsBytes = 2
+        val topSongs = parsed.songs.values
+            .sortedWith(compareByDescending<MutableSongBucket> { it.playCount }.thenByDescending { it.listenMs })
+            .take(MAX_STORED_SONGS_PER_MONTH)
+        for (s in topSongs) {
+            val bestDayEntry = s.dayPlayCounts.maxByOrNull { it.value }
+            val resolvedPeakDay = if (bestDayEntry != null && bestDayEntry.value >= s.peakDayPlays) {
+                bestDayEntry.key
+            } else s.peakDay
+            val resolvedPeakPlays = maxOf(s.peakDayPlays, bestDayEntry?.value ?: 0)
+            val obj = JSONObject().apply {
+                put("k", s.key.take(120))
+                put("t", s.title.take(120))
+                put("a", s.artist.take(120))
+                if (s.album.isNotBlank()) put("al", s.album.take(90))
+                if (s.genre.isNotBlank()) put("g", s.genre.take(40))
+                if (!s.spotifyTrackId.isNullOrBlank()) put("sid", s.spotifyTrackId!!.take(48))
+                if (s.trackId > 0L) put("tid", s.trackId)
+                put("p", s.playCount)
+                put("lm", s.listenMs)
+                if (s.completions > 0) put("c", s.completions)
+                if (resolvedPeakDay > 0) put("pd", resolvedPeakDay)
+                if (resolvedPeakPlays > 0) put("pdp", resolvedPeakPlays)
+            }
+            val bytes = obj.toString().toByteArray(Charsets.UTF_8).size + 1
+            if (songsBytes + bytes > CLOUD_MONTH_MAX_SONG_JSON_CHARS) break
+            songsArr.put(obj)
+            songsBytes += bytes
+        }
+
+        val artistsArr = JSONArray()
+        var artistsBytes = 2
+        val topArtists = parsed.artists.values
+            .sortedWith(compareByDescending<MutableArtistBucket> { it.listenMs }.thenByDescending { it.playCount })
+            .take(MAX_STORED_ARTISTS_PER_MONTH)
+        for (a in topArtists) {
+            val obj = JSONObject().apply {
+                put("n", a.name.take(90))
+                put("p", a.playCount)
+                put("lm", a.listenMs)
+                if (a.completions > 0) put("c", a.completions)
+            }
+            val bytes = obj.toString().toByteArray(Charsets.UTF_8).size + 1
+            if (artistsBytes + bytes > CLOUD_MONTH_MAX_ARTIST_JSON_CHARS) break
+            artistsArr.put(obj)
+            artistsBytes += bytes
+        }
+
+        val genresArr = JSONArray()
+        var genresBytes = 2
+        val topGenres = parsed.genres.values
+            .sortedWith(compareByDescending<MutableGenreBucket> { it.listenMs }.thenByDescending { it.playCount })
+            .take(MAX_STORED_GENRES_PER_MONTH)
+        for (g in topGenres) {
+            val obj = JSONObject().apply {
+                put("n", g.name.take(48))
+                put("lm", g.listenMs)
+                put("p", g.playCount)
+            }
+            val bytes = obj.toString().toByteArray(Charsets.UTF_8).size + 1
+            if (genresBytes + bytes > CLOUD_MONTH_MAX_GENRE_JSON_CHARS) break
+            genresArr.put(obj)
+            genresBytes += bytes
+        }
+
+        return rollup.copy(
+            hourlyMsJson = hourlyJson,
+            weekdayMsJson = weekdayJson,
+            dailyMinutesJson = dailyJson,
+            songStatsJson = songsArr.toString(),
+            artistStatsJson = artistsArr.toString(),
+            genreStatsJson = genresArr.toString()
+        )
     }
 
     /**
@@ -414,7 +530,7 @@ object AfterLifeWrappedEngine {
                 val obj = arr.optJSONObject(i) ?: continue
                 val year = obj.optInt("y", 0)
                 val month = obj.optInt("m", 0)
-                if (year < 2020 || month !in 1..12) continue
+                if (year !in 2000..2100 || month !in 1..12) continue
                 val parsed = emptyParsedRollup(year, month, System.currentTimeMillis())
                 parsed.totalListenMs = obj.optLong("lm", 0L).coerceAtLeast(0L)
                 parsed.totalSessions = obj.optInt("ts", 0).coerceAtLeast(0)
@@ -1153,7 +1269,7 @@ object AfterLifeWrappedEngine {
         )
     }
 
-    private fun emptyParsedRollup(year: Int, month: Int, nowMs: Long) = ParsedRollup(
+    internal fun emptyParsedRollup(year: Int, month: Int, nowMs: Long) = ParsedRollup(
         year = year,
         month = month,
         totalListenMs = 0L,

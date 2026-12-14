@@ -8,6 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
+import com.example.util.MemoryBudget
+import com.example.util.MemoryBudgetProvider
+
 data class ArtistImageInfo(
     val imageUrl: String?,
     val genres: List<String> = emptyList(),
@@ -19,13 +22,18 @@ data class ArtistImageInfo(
  * (`/api/v1/artists/search`). Results and misses are cached in-memory per session.
  */
 class ArtistImageRepository(
-    private val apiRepository: AfterLifeApiRepository
+    private val apiRepository: AfterLifeApiRepository,
+    memoryBudget: MemoryBudget = MemoryBudgetProvider.active
 ) {
-    private val cache = LruCache<String, ArtistImageInfo>(120)
+    private val cache = LruCache<String, ArtistImageInfo>(
+        memoryBudget.artistAvatarCacheCapacity.coerceAtLeast(120)
+    )
 
     fun clearMemoryCache() {
         synchronized(cache) { cache.evictAll() }
     }
+
+    internal fun maxCacheSize(): Int = synchronized(cache) { cache.maxSize() }
 
     suspend fun lookup(artistName: String): ArtistImageInfo? = withContext(Dispatchers.IO) {
         val cleaned = artistName.trim()

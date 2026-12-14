@@ -1,9 +1,10 @@
 package com.example
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.graphics.Bitmap
+import android.os.Bundle
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -24,10 +25,18 @@ import com.example.data.sync.LocalSyncService
 import com.example.data.update.GitHubAppUpdateChecker
 import com.example.playback.PlaybackController
 import com.example.ui.theme.ArtworkSwatchCache
+import com.example.util.MemoryBudget
+import com.example.util.MemoryBudgetProvider
+import com.example.util.MemoryTrimAction
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -35,7 +44,10 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-class AppContainer(application: Application) {
+class AppContainer(
+    application: Application,
+    val memoryBudget: MemoryBudget = MemoryBudgetProvider.resolveFromContext(application)
+) {
     val appContext: Context = application.applicationContext
     private val context = appContext
 
@@ -135,15 +147,19 @@ class AppContainer(application: Application) {
         moshi = moshi,
         metadataParser = metadataParser,
         coverOkHttpClient = coverOkHttpClient,
-        appContext = context
+        appContext = context,
+        memoryBudget = memoryBudget
     )
     val artistImageRepository: ArtistImageRepository =
-        ArtistImageRepository(afterLifeApiRepository)
+        ArtistImageRepository(afterLifeApiRepository, memoryBudget = memoryBudget)
     val recommendationsBackendClient: RecommendationsBackendClient =
         RecommendationsBackendClient(apiOkHttpClient)
     val recommendationRepository: RecommendationRepository =
         RecommendationRepository(afterLifeApiRepository, recommendationsBackendClient)
-    val lyricsRepository: LyricsRepository = LyricsRepository(apiOkHttpClient)
+    val lyricsRepository: LyricsRepository = LyricsRepository(
+        okHttpClient = apiOkHttpClient,
+        memoryBudget = memoryBudget
+    )
     val downloadManager: SongDownloadManager = SongDownloadManager(
         context = context,
         downloadOkHttpClient = downloadOkHttpClient,
@@ -187,67 +203,135 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
+    lateinit var memoryBudget: MemoryBudget
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var startedActivityCount = 0
+    private var backgroundGraceJob: Job? = null
+
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
+        memoryBudget = MemoryBudgetProvider.resolveFromContext(this)
+        ArtworkSwatchCache.configureMaxSize(memoryBudget.swatchCacheCapacity)
+        container = AppContainer(this, memoryBudget)
         container.localSyncService.start()
         container.localMediaWatcher.ensureWatching(runCatchUpScan = false)
+        registerUiVisibilityGraceCallbacks()
+    }
+
+    /**
+     * Tracks foreground UI visibility independent of Foreground Service priority.
+     * - Quick app switches (< 90s): 100% of Art RAM stays warm for 0 ms resume.
+     * - Extended background listening (>= 90s UI hidden): demotes excess strong UI bitmaps into
+     *   Coil's weak reference pool so Android GC can reclaim them if Camera/games need memory,
+     *   protecting background playback from LMKD kills on Android 14+.
+     */
+    private fun registerUiVisibilityGraceCallbacks() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount += 1
+                if (startedActivityCount == 1) {
+                    backgroundGraceJob?.cancel()
+                    backgroundGraceJob = null
+                }
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                if (activity.isChangingConfigurations) return
+                startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                if (startedActivityCount == 0) {
+                    scheduleBackgroundArtGraceDemotion()
+                }
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+    }
+
+    private fun scheduleBackgroundArtGraceDemotion() {
+        backgroundGraceJob?.cancel()
+        val delayMs = if (::memoryBudget.isInitialized) {
+            memoryBudget.backgroundGraceDelayMs
+        } else {
+            MemoryBudgetProvider.DEFAULT_BACKGROUND_GRACE_MS
+        }
+        backgroundGraceJob = appScope.launch {
+            delay(delayMs)
+            if (startedActivityCount == 0) {
+                softTrimStrongArtRam()
+            }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun newImageLoader(): ImageLoader {
+        val budget = if (::memoryBudget.isInitialized) {
+            memoryBudget
+        } else {
+            MemoryBudgetProvider.resolveFromContext(this)
+        }
         val imageHttpClient = if (::container.isInitialized) {
             container.coverOkHttpClient
         } else {
-            OkHttpClient.Builder()
-                .dispatcher(Dispatcher().apply {
-                    maxRequests = 32
-                    maxRequestsPerHost = 10
-                })
-                .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
-                .retryOnConnectionFailure(true)
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
-                .build()
+            AppContainer.createCoverOkHttpClient()
         }
         return ImageLoader.Builder(this)
             .okHttpClient(imageHttpClient)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.15)
+                    .maxSizeBytes(
+                        MemoryBudgetProvider.resolveCoilMemoryCacheBytes(budget = budget)
+                    )
                     .strongReferencesEnabled(true)
-                    .weakReferencesEnabled(false)
+                    .weakReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, ARTWORK_DISK_CACHE_DIR))
-                    .maxSizeBytes(45L * 1024L * 1024L)
+                    .maxSizeBytes(budget.coilDiskCacheBytes)
                     .build()
             }
-            .bitmapConfig(Bitmap.Config.RGB_565)
+            .bitmapConfig(budget.highQualityBitmapConfig)
             .allowHardware(true)
-            .crossfade(180)
-            .decoderDispatcher(Dispatchers.IO.limitedParallelism(4))
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(5))
+            .crossfade(160)
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(budget.decoderParallelism))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(budget.fetcherParallelism))
             .respectCacheHeaders(false)
             .build()
     }
 
+    /**
+     * Demotes strong UI bitmaps into Coil's weak reference safety net without clearing
+     * lightweight swatches, artist profiles, albums, lyrics, or disk cache.
+     */
+    fun softTrimStrongArtRam() {
+        runCatching {
+            imageLoader.memoryCache?.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        }
+    }
+
     fun trimAllMemoryCaches() {
-        imageLoader.memoryCache?.clear()
+        runCatching { imageLoader.memoryCache?.clear() }
         ArtworkSwatchCache.clear()
         if (::container.isInitialized) {
             container.artistImageRepository.clearMemoryCache()
             container.afterLifeApiRepository.clearMemoryCaches()
+            container.lyricsRepository.clearMemoryCache()
         }
     }
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
-            trimAllMemoryCaches()
+        when (MemoryBudgetProvider.decideTrimAction(level)) {
+            MemoryTrimAction.NONE -> Unit
+            MemoryTrimAction.SOFT_TRIM_STRONG_ART_ONLY -> softTrimStrongArtRam()
+            MemoryTrimAction.FULL_EVICT -> trimAllMemoryCaches()
         }
     }
 

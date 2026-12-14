@@ -598,5 +598,173 @@ test("JamSession: host create, guest join/add/playback governance, aux-cord lock
   );
 });
 
+test("CloudMonthlyHistory: per-month multi-year history archive CRUD, format validation, immutability, and bounds", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  const validMonthPayload = {
+    userId: ALICE_UID,
+    yearMonth: "2024-07",
+    year: 2024,
+    month: 7,
+    totalListenMs: 5400000,
+    totalSessions: 28,
+    completedSessions: 24,
+    skippedSessions: 4,
+    hourlyMsJson: JSON.stringify(Array(24).fill(0)),
+    weekdayMsJson: JSON.stringify(Array(7).fill(0)),
+    dailyMinutesJson: JSON.stringify({ "1": 45, "15": 90 }),
+    songStatsJson: JSON.stringify([{ k: "song|artist", t: "Song", a: "Artist", p: 8, lm: 1800000 }]),
+    artistStatsJson: JSON.stringify([{ n: "Artist", p: 8, lm: 1800000 }]),
+    genreStatsJson: JSON.stringify([{ n: "Indie", p: 8, lm: 1800000 }]),
+    clientUpdatedAt: Date.now(),
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  // 1. Unauthenticated read/list denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("history_months").get()
+  );
+
+  // 2. Empty subcollection list succeeds for owner
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("history_months").get()
+  );
+
+  // 3. Valid create matching Kotlin batchUpsertMonthlyHistory succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .set(validMonthPayload)
+  );
+
+  // 4. Valid partial update (mutable fields only, preserving createdAt/year/month)
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .update({
+        totalListenMs: 6200000,
+        totalSessions: 32,
+        completedSessions: 28,
+        skippedSessions: 4,
+        hourlyMsJson: JSON.stringify(Array(24).fill(0)),
+        weekdayMsJson: JSON.stringify(Array(7).fill(0)),
+        dailyMinutesJson: JSON.stringify({ "1": 45, "15": 103 }),
+        songStatsJson: JSON.stringify([{ k: "song|artist", t: "Song", a: "Artist", p: 10, lm: 2200000 }]),
+        artistStatsJson: JSON.stringify([{ n: "Artist", p: 10, lm: 2200000 }]),
+        genreStatsJson: JSON.stringify([{ n: "Indie", p: 10, lm: 2200000 }]),
+        clientUpdatedAt: Date.now(),
+        updatedAt: new Date(Date.now() - 500),
+      })
+  );
+
+  // 5. Reject invalid yearMonth doc IDs (month 13 or non-YYYY-MM)
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-13")
+      .set({ ...validMonthPayload, yearMonth: "2024-13", month: 13 })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("bad_doc")
+      .set({ ...validMonthPayload, yearMonth: "bad_doc" })
+  );
+
+  // 6. Reject immutable createdAt or year mutation
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .update({
+        createdAt: new Date(Date.now() - 400),
+        updatedAt: new Date(Date.now() - 400),
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .update({
+        year: 2025,
+        updatedAt: new Date(Date.now() - 400),
+      })
+  );
+
+  // 7. Reject oversized songStatsJson (> 131072 bytes) and shadow fields
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .update({
+        songStatsJson: "x".repeat(131100),
+        updatedAt: new Date(Date.now() - 300),
+      })
+  );
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .update({
+        isAdmin: true,
+        updatedAt: new Date(Date.now() - 300),
+      })
+  );
+
+  // 8. Cross-user isolation: Bob cannot read, list, update, or delete Alice's history
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("history_months").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .delete()
+  );
+
+  // 9. Owner delete succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("history_months")
+      .doc("2024-07")
+      .delete()
+  );
+});
+
+
 
 

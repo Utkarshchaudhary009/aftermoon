@@ -2,9 +2,12 @@ package com.example.data.api
 
 import android.content.Context
 import android.util.Log
+import android.util.LruCache
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
 import com.example.data.metadata.LocalAudioMetadataParser
+import com.example.util.MemoryBudget
+import com.example.util.MemoryBudgetProvider
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -131,7 +134,9 @@ class AfterLifeApiRepository(
     moshi: Moshi,
     private val metadataParser: LocalAudioMetadataParser,
     private val coverOkHttpClient: OkHttpClient = okHttpClient,
-    private val appContext: Context? = null
+    private val appContext: Context? = null,
+    private val memoryBudget: MemoryBudget = MemoryBudgetProvider.active,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val service: AfterLifeApiService = Retrofit.Builder()
         .baseUrl(BASE_URL)
@@ -142,45 +147,79 @@ class AfterLifeApiRepository(
 
     private data class TimedCacheEntry<T>(
         val value: T,
-        val cachedAtMs: Long = System.currentTimeMillis()
+        val cachedAtMs: Long
     )
 
-    private val artistProfileCache = ConcurrentHashMap<String, ArtistProfileData>()
-    private val albumTracksCache = ConcurrentHashMap<String, List<OnlineTrack>>()
-    private val searchSongsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlineTrack>>>()
-    private val searchAlbumsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlineAlbum>>>()
-    private val searchPlaylistsCache = ConcurrentHashMap<String, TimedCacheEntry<List<OnlinePlaylist>>>()
+    private val artistProfileCache = LruCache<String, ArtistProfileData>(
+        memoryBudget.artistProfileCacheCapacity.coerceAtLeast(16)
+    )
+    private val albumTracksCache = LruCache<String, List<OnlineTrack>>(
+        memoryBudget.albumTracksCacheCapacity.coerceAtLeast(16)
+    )
+    private val searchSongsCache = LruCache<String, TimedCacheEntry<List<OnlineTrack>>>(
+        memoryBudget.searchCacheCapacity.coerceAtLeast(40)
+    )
+    private val searchAlbumsCache = LruCache<String, TimedCacheEntry<List<OnlineAlbum>>>(
+        memoryBudget.searchCacheCapacity.coerceAtLeast(40)
+    )
+    private val searchPlaylistsCache = LruCache<String, TimedCacheEntry<List<OnlinePlaylist>>>(
+        memoryBudget.searchCacheCapacity.coerceAtLeast(40)
+    )
 
     fun clearMemoryCaches() {
-        artistProfileCache.clear()
-        albumTracksCache.clear()
-        searchSongsCache.clear()
-        searchAlbumsCache.clear()
-        searchPlaylistsCache.clear()
+        synchronized(artistProfileCache) { artistProfileCache.evictAll() }
+        synchronized(albumTracksCache) { albumTracksCache.evictAll() }
+        synchronized(searchSongsCache) { searchSongsCache.evictAll() }
+        synchronized(searchAlbumsCache) { searchAlbumsCache.evictAll() }
+        synchronized(searchPlaylistsCache) { searchPlaylistsCache.evictAll() }
     }
 
+    internal fun getArtistProfileFromCache(key: String): ArtistProfileData? =
+        synchronized(artistProfileCache) { artistProfileCache.get(key) }
+
+    internal fun putArtistProfileInCache(key: String, profile: ArtistProfileData) {
+        synchronized(artistProfileCache) { artistProfileCache.put(key, profile) }
+    }
+
+    internal fun artistProfileCacheSize(): Int =
+        synchronized(artistProfileCache) { artistProfileCache.size() }
+
+    internal fun artistProfileCacheMaxSize(): Int =
+        synchronized(artistProfileCache) { artistProfileCache.maxSize() }
+
+    internal fun getAlbumTracksFromCache(key: String): List<OnlineTrack>? =
+        synchronized(albumTracksCache) { albumTracksCache.get(key) }
+
+    internal fun putAlbumTracksInCache(key: String, tracks: List<OnlineTrack>) {
+        synchronized(albumTracksCache) { albumTracksCache.put(key, tracks) }
+    }
+
+    internal fun albumTracksCacheSize(): Int =
+        synchronized(albumTracksCache) { albumTracksCache.size() }
+
+    internal fun albumTracksCacheMaxSize(): Int =
+        synchronized(albumTracksCache) { albumTracksCache.maxSize() }
+
     private fun <T> getValidCached(
-        cache: ConcurrentHashMap<String, TimedCacheEntry<T>>,
+        cache: LruCache<String, TimedCacheEntry<T>>,
         key: String
     ): T? {
-        val entry = cache[key] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAtMs > SEARCH_CACHE_TTL_MS) {
-            cache.remove(key)
+        val entry = synchronized(cache) { cache.get(key) } ?: return null
+        if (clockMs() - entry.cachedAtMs > memoryBudget.searchCacheTtlMs) {
+            synchronized(cache) { cache.remove(key) }
             return null
         }
         return entry.value
     }
 
     private fun <T> putBoundedCache(
-        cache: ConcurrentHashMap<String, TimedCacheEntry<T>>,
+        cache: LruCache<String, TimedCacheEntry<T>>,
         key: String,
         value: T
     ) {
-        if (cache.size >= MAX_SEARCH_CACHE_ENTRIES) {
-            val oldestKey = cache.entries.minByOrNull { it.value.cachedAtMs }?.key
-            if (oldestKey != null) cache.remove(oldestKey)
+        synchronized(cache) {
+            cache.put(key, TimedCacheEntry(value, clockMs()))
         }
-        cache[key] = TimedCacheEntry(value)
     }
 
     suspend fun searchSongs(
@@ -221,7 +260,7 @@ class AfterLifeApiRepository(
                         releaseYear = row.year?.toString().orEmpty(),
                         durationMs = row.durationMs ?: 0L,
                         explicit = row.isExplicit == true,
-                        coverUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 600),
+                        coverUrl = normalizeArtworkUrl(row.artworkUrl, targetSize = 800),
                         trackUrl = trackUrl,
                         source = row.source ?: source
                     )
@@ -433,7 +472,7 @@ class AfterLifeApiRepository(
         val cleaned = artistName.trim()
         val cacheKey = normalizeArtistName(cleaned)
         if (!forceRefresh && cacheKey.isNotBlank()) {
-            artistProfileCache[cacheKey]?.let { return@withContext it }
+            getArtistProfileFromCache(cacheKey)?.let { return@withContext it }
         }
 
         coroutineScope {
@@ -472,7 +511,7 @@ class AfterLifeApiRepository(
 
             val heroImageUrl = normalizeArtworkUrl(
                 discography?.artworkUrl ?: matchedArtist?.artworkUrl,
-                targetSize = 700
+                targetSize = 800
             ) ?: rawSongs.firstOrNull { isSongByArtist(it, resolvedName) }?.coverUrl
 
             // Rank & deduplicate Best Songs genuinely belonging to this artist
@@ -554,10 +593,7 @@ class AfterLifeApiRepository(
             )
 
             if (cacheKey.isNotBlank()) {
-                if (artistProfileCache.size >= 14) {
-                    artistProfileCache.clear()
-                }
-                artistProfileCache[cacheKey] = profile
+                putArtistProfileInCache(cacheKey, profile)
             }
             profile
         }
@@ -568,11 +604,11 @@ class AfterLifeApiRepository(
      * directly from the Artist Page.
      */
     suspend fun getAlbumTracks(album: OnlineAlbum): Result<List<OnlineTrack>> = withContext(Dispatchers.IO) {
-        albumTracksCache[album.albumUrl]?.let { return@withContext Result.success(it) }
+        getAlbumTracksFromCache(album.albumUrl)?.let { return@withContext Result.success(it) }
 
         try {
             val response = service.getTrackMetadata(url = album.albumUrl, fetchLyrics = false)
-            val fallbackCover = normalizeArtworkUrl(response.coverArtUrl, targetSize = 600) ?: album.artworkUrl
+            val fallbackCover = normalizeArtworkUrl(response.coverArtUrl, targetSize = 800) ?: album.artworkUrl
             val tracks = response.tracks.mapIndexedNotNull { idx, item ->
                 val title = item.title?.trim().orEmpty()
                 if (title.isBlank()) return@mapIndexedNotNull null
@@ -596,14 +632,13 @@ class AfterLifeApiRepository(
                     releaseYear = item.releaseYear?.toString() ?: album.year?.toString().orEmpty(),
                     durationMs = item.durationMs ?: 0L,
                     explicit = item.isExplicit == true,
-                    coverUrl = normalizeArtworkUrl(item.artworkUrl, targetSize = 600) ?: fallbackCover,
+                    coverUrl = normalizeArtworkUrl(item.artworkUrl, targetSize = 800) ?: fallbackCover,
                     trackUrl = trackUrl,
                     source = DEFAULT_SOURCE
                 )
             }
             if (tracks.isNotEmpty()) {
-                if (albumTracksCache.size >= 16) albumTracksCache.clear()
-                albumTracksCache[album.albumUrl] = tracks
+                putAlbumTracksInCache(album.albumUrl, tracks)
             }
             Result.success(tracks)
         } catch (e: Exception) {
@@ -727,7 +762,7 @@ class AfterLifeApiRepository(
             val cleaned = artistName.trim()
             if (cleaned.isBlank()) return@withContext emptyList()
             val cacheKey = normalizeArtistName(cleaned)
-            artistProfileCache[cacheKey]?.similarArtists?.takeIf { it.isNotEmpty() }?.let {
+            getArtistProfileFromCache(cacheKey)?.similarArtists?.takeIf { it.isNotEmpty() }?.let {
                 return@withContext it
             }
 
@@ -1005,8 +1040,6 @@ class AfterLifeApiRepository(
 
     companion object {
         private const val TAG = "AfterLifeApiRepository"
-        private const val SEARCH_CACHE_TTL_MS = 5L * 60L * 1000L
-        private const val MAX_SEARCH_CACHE_ENTRIES = 60
         const val BASE_URL = "https://tubelens-neon.vercel.app/afterlife/"
         const val DEFAULT_SOURCE = "apple"
         const val USER_AGENT = "AfterLifePlayer/1.0 (Android)"

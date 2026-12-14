@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SyncTombstoneEntity::class,
         WrappedMonthlyRollupEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AfterLifeDatabase : RoomDatabase() {
@@ -123,6 +123,14 @@ abstract class AfterLifeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_listening_events_trackId_startedAt ON listening_events(trackId, startedAt)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AfterLifeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -130,7 +138,14 @@ abstract class AfterLifeDatabase : RoomDatabase() {
                     AfterLifeDatabase::class.java,
                     "afterlife_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

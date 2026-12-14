@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.AfterLifeApplication
+import com.example.data.cloud.CloudMonthlyHistory
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudSyncRepository
@@ -119,6 +120,7 @@ class FirestoreSyncWorker(
             val cloudProfileResult = cloudSyncRepository.fetchUserProfileOnce(uid)
             val cloudTracksResult = cloudSyncRepository.fetchCloudSavedTracksOnce(uid)
             val cloudPlaylistsResult = cloudSyncRepository.fetchCloudPlaylistsOnce(uid)
+            val cloudMonthlyHistoryResult = cloudSyncRepository.fetchCloudMonthlyHistoryOnce(uid)
 
             val cloudProfile = cloudProfileResult.getOrNull()
             if (cloudProfileResult.isFailure) failedCount++
@@ -137,6 +139,42 @@ class FirestoreSyncWorker(
             } else {
                 failedCount++
                 emptyList()
+            }
+
+            val cloudMonthlyHistory = if (cloudMonthlyHistoryResult.isSuccess) {
+                cloudMonthlyHistoryResult.getOrDefault(emptyList())
+            } else {
+                failedCount++
+                emptyList()
+            }
+
+            // Merge per-month multi-year listening archive from Firestore -> local Room
+            if (cloudMonthlyHistory.isNotEmpty()) {
+                val incomingRollups = cloudMonthlyHistory.mapNotNull { doc ->
+                    val ym = doc.yearMonth.ifBlank { doc.id }
+                    if (doc.year !in 2000..2100 || doc.month !in 1..12 || ym.length != 7) return@mapNotNull null
+                    WrappedMonthlyRollupEntity(
+                        yearMonth = ym,
+                        year = doc.year,
+                        month = doc.month,
+                        totalListenMs = doc.totalListenMs.coerceAtLeast(0L),
+                        totalSessions = doc.totalSessions.toInt().coerceAtLeast(0),
+                        completedSessions = doc.completedSessions.toInt().coerceAtLeast(0),
+                        skippedSessions = doc.skippedSessions.toInt().coerceAtLeast(0),
+                        hourlyMsJson = doc.hourlyMsJson,
+                        weekdayMsJson = doc.weekdayMsJson,
+                        dailyMinutesJson = doc.dailyMinutesJson,
+                        songStatsJson = doc.songStatsJson,
+                        artistStatsJson = doc.artistStatsJson,
+                        genreStatsJson = doc.genreStatsJson,
+                        updatedAtMs = doc.clientUpdatedAt.takeIf { it > 0L }
+                            ?: doc.updatedAt?.toDate()?.time
+                            ?: System.currentTimeMillis()
+                    )
+                }
+                if (incomingRollups.isNotEmpty()) {
+                    musicRepository.mergeWrappedRollups(incomingRollups)
+                }
             }
 
             // 3. PULL CLOUD PREFERENCES, CUSTOM THEMES, SESSION & LISTENING EVENTS -> LOCAL
@@ -484,7 +522,49 @@ class FirestoreSyncWorker(
             val currentSettings = playbackPreferences.settingsFlow.first()
             val savedSession = playbackPreferences.getSavedPlaybackSessionOnce()
             val recentEvents = musicRepository.getRecentListeningEventsOnce(1000)
+            val totalEventCount = musicRepository.getTotalListeningEventCount().toLong()
             val wrappedRollups = musicRepository.getWrappedRollupsOnce()
+
+            // Sync all permanent monthly history rollups to users/{uid}/history_months/{yearMonth}
+            if (cloudMonthlyHistoryResult.isSuccess && wrappedRollups.isNotEmpty()) {
+                val cloudMonthByYm = cloudMonthlyHistory.associateBy { it.yearMonth.ifBlank { it.id } }
+                val monthWrites = mutableListOf<CloudSyncRepository.BatchMonthlyHistoryWrite>()
+                for (rollup in wrappedRollups) {
+                    val trimmed = AfterLifeWrappedEngine.trimRollupForCloudMonthDoc(rollup)
+                    val cloudDoc = cloudMonthByYm[trimmed.yearMonth]
+                    val isDirty = cloudDoc == null || isMonthlyRollupDirtyComparedToCloud(trimmed, cloudDoc)
+                    if (isDirty) {
+                        monthWrites.add(
+                            CloudSyncRepository.BatchMonthlyHistoryWrite(
+                                yearMonth = trimmed.yearMonth,
+                                existsInCloud = cloudDoc != null,
+                                year = trimmed.year,
+                                month = trimmed.month,
+                                totalListenMs = trimmed.totalListenMs,
+                                totalSessions = trimmed.totalSessions.toLong(),
+                                completedSessions = trimmed.completedSessions.toLong(),
+                                skippedSessions = trimmed.skippedSessions.toLong(),
+                                hourlyMsJson = trimmed.hourlyMsJson,
+                                weekdayMsJson = trimmed.weekdayMsJson,
+                                dailyMinutesJson = trimmed.dailyMinutesJson,
+                                songStatsJson = trimmed.songStatsJson,
+                                artistStatsJson = trimmed.artistStatsJson,
+                                genreStatsJson = trimmed.genreStatsJson,
+                                clientUpdatedAt = trimmed.updatedAtMs.coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                }
+                if (monthWrites.isNotEmpty()) {
+                    val monthsRes = cloudSyncRepository.batchUpsertMonthlyHistory(uid, monthWrites)
+                    if (monthsRes.isSuccess) {
+                        pushedCount += monthsRes.getOrDefault(0)
+                    } else {
+                        failedCount += monthWrites.size
+                    }
+                }
+            }
+
             val tasteProfile = UserTasteProfile.build(
                 tracks = allLocalTracks,
                 events = recentEvents,
@@ -492,7 +572,8 @@ class FirestoreSyncWorker(
             )
             val reconciledTotalPlays = maxOf(
                 allLocalTracks.sumOf { it.playCount.toLong().coerceAtLeast(0L) },
-                recentEvents.size.toLong(),
+                totalEventCount,
+                wrappedRollups.sumOf { it.totalSessions.toLong().coerceAtLeast(0L) },
                 cloudProfile?.totalPlays ?: 0L
             )
 
@@ -652,6 +733,23 @@ class FirestoreSyncWorker(
         if (mergedSkips > cloud.skipCount) return true
         if (mergedListened > cloud.totalListenedMs) return true
         if (!mergedLyrics.isNullOrBlank() && mergedLyrics != cloud.lyrics?.trim()) return true
+        return false
+    }
+
+    private fun isMonthlyRollupDirtyComparedToCloud(
+        local: WrappedMonthlyRollupEntity,
+        cloud: CloudMonthlyHistory
+    ): Boolean {
+        if (local.totalListenMs > cloud.totalListenMs) return true
+        if (local.totalSessions.toLong() > cloud.totalSessions) return true
+        if (local.completedSessions.toLong() > cloud.completedSessions) return true
+        if (local.skippedSessions.toLong() > cloud.skippedSessions) return true
+        if (local.songStatsJson != cloud.songStatsJson) return true
+        if (local.artistStatsJson != cloud.artistStatsJson) return true
+        if (local.genreStatsJson != cloud.genreStatsJson) return true
+        if (local.hourlyMsJson != cloud.hourlyMsJson) return true
+        if (local.weekdayMsJson != cloud.weekdayMsJson) return true
+        if (local.dailyMinutesJson != cloud.dailyMinutesJson) return true
         return false
     }
 

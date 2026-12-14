@@ -137,7 +137,8 @@ data class PlaylistSummary(
     indices = [
         Index(value = ["startedAt"]),
         Index(value = ["artist"]),
-        Index(value = ["sessionKey"], unique = true)
+        Index(value = ["sessionKey"], unique = true),
+        Index(value = ["trackId", "startedAt"])
     ]
 )
 data class ListeningEventEntity(

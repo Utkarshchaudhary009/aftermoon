@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -101,6 +103,7 @@ fun PlaylistsInlineSection(
     onCreatePlaylist: (String, String) -> Unit,
     onRenamePlaylist: (Long, String, String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
+    gridState: LazyGridState = rememberLazyGridState(),
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -194,6 +197,7 @@ fun PlaylistsInlineSection(
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 152.dp),
                 contentPadding = PaddingValues(
                     start = 20.dp,

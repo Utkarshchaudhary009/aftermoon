@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -66,8 +67,10 @@ import com.example.ui.components.SignInMilestonePrompt
 import com.example.ui.components.formatByteSize
 import com.example.ui.components.prefetchArtworkUrls
 import com.example.ui.theme.ArtworkSwatchCache
+import com.example.ui.theme.preloadArtworkPalette
 import com.example.util.AppMemorySnapshot
 import com.example.util.ArtistCreditParser
+import com.example.util.MemoryBudgetProvider
 import com.example.util.MemoryMonitor
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -745,9 +748,22 @@ class AfterLifeViewModel(
 
     // Maps synthetic negative IDs of directly-streamed online tracks back to their OnlineTrack metadata
     private val streamingTracksById = mutableMapOf<Long, OnlineTrack>()
-    private val streamLyricsCache = mutableMapOf<Long, String>()
+    private val streamLyricsCache = LruCache<Long, String>(
+        container.memoryBudget.lyricsCacheCapacity.coerceAtLeast(64)
+    )
     private val attemptedSyncedLyricsKeys = mutableSetOf<String>()
     private var syncedLyricsJob: Job? = null
+
+    private fun getStreamLyrics(trackId: Long): String? =
+        synchronized(streamLyricsCache) { streamLyricsCache.get(trackId) }
+
+    private fun putStreamLyrics(trackId: Long, lyrics: String) {
+        synchronized(streamLyricsCache) { streamLyricsCache.put(trackId, lyrics) }
+    }
+
+    private fun clearStreamLyrics() {
+        synchronized(streamLyricsCache) { streamLyricsCache.evictAll() }
+    }
 
     init {
         playbackController.onResumeOnlineSessionRequested = { session ->
@@ -842,31 +858,82 @@ class AfterLifeViewModel(
                     }
                 }
         }
-        // Predictive next-track pre-warming (Wi-Fi only): once the active song is playing smoothly
-        // on unmetered Wi-Fi, cache the first ~1 MB of the upcoming online track into SimpleCache.
+        // Predictive next-track preloader (Wi-Fi AND cellular):
+        // Once the active track settles cleanly for 2.5 seconds, concurrently warms:
+        // 1. Next 2 tracks' crisp Hero artwork in Art RAM + dynamic palettes in ArtworkSwatchCache.
+        // 2. Next track's synced lyrics in LRU cache so lyrics appear with zero spinner on skip.
+        // 3. Next track's opening audio chunks in Media3 SimpleCache (1.5 MB Wi-Fi / 384 KB cellular).
         viewModelScope.launch {
             playbackState
                 .map { state ->
                     val nextTrack = state.queue.getOrNull(state.currentIndex + 1)
-                    val nextStreamUrl = nextTrack?.audioUri?.takeIf {
-                        it.startsWith("http://", ignoreCase = true) ||
-                            it.startsWith("https://", ignoreCase = true)
-                    }
+                    val secondNextTrack = state.queue.getOrNull(state.currentIndex + 2)
                     Triple(
                         state.currentTrack?.id,
-                        nextStreamUrl,
+                        Pair(nextTrack, secondNextTrack),
                         state.isPlaying && !state.isBuffering
                     )
                 }
-                .distinctUntilChanged()
-                .collect { (_, nextStreamUrl, isPlayingSteady) ->
+                .distinctUntilChangedBy { (currentId, upcoming, isSteady) ->
+                    Triple(
+                        currentId,
+                        Pair(upcoming.first?.id, upcoming.second?.id),
+                        isSteady
+                    )
+                }
+                .collect { (_, upcoming, isPlayingSteady) ->
                     nextTrackPrewarmJob?.cancel()
-                    if (!isPlayingSteady || nextStreamUrl.isNullOrBlank()) return@collect
-                    if (!connectivityObserver.isCurrentlyOnUnmeteredWifi()) return@collect
+                    val nextTrack = upcoming.first
+                    val secondNextTrack = upcoming.second
+                    if (!isPlayingSteady || (nextTrack == null && secondNextTrack == null)) return@collect
+
                     nextTrackPrewarmJob = viewModelScope.launch {
-                        delay(3_000L)
-                        if (connectivityObserver.isCurrentlyOnUnmeteredWifi()) {
-                            StreamCacheManager.prewarmTrackHead(appContext, nextStreamUrl)
+                        delay(2_500L)
+                        val upcomingTracks = listOfNotNull(nextTrack, secondNextTrack)
+                        val upcomingCovers = upcomingTracks.mapNotNull { t ->
+                            t.coverArtPath?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: t.remoteCoverUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+
+                        // 1. Warm Hero covers in Art RAM immediately (works offline for local art & online for remote art)
+                        if (upcomingCovers.isNotEmpty()) {
+                            prefetchArtworkUrls(appContext, upcomingCovers, ArtworkTier.HERO)
+                        }
+
+                        coroutineScope {
+                            // 2. Warm dynamic palettes for next 2 tracks in ArtworkSwatchCache
+                            upcomingCovers.forEach { coverPath ->
+                                launch {
+                                    runCatching { preloadArtworkPalette(appContext, coverPath) }
+                                }
+                            }
+
+                            // 3. Warm next track's synced lyrics (online & local missing lyrics)
+                            if (nextTrack != null && connectivityObserver.isCurrentlyOnline()) {
+                                launch {
+                                    preloadNextTrackLyrics(nextTrack)
+                                }
+                            }
+
+                            // 4. Warm next track's streaming audio head on BOTH Wi-Fi and cellular
+                            val nextStreamUrl = nextTrack?.audioUri?.takeIf {
+                                it.startsWith("http://", ignoreCase = true) ||
+                                    it.startsWith("https://", ignoreCase = true)
+                            }
+                            if (!nextStreamUrl.isNullOrBlank() && connectivityObserver.isCurrentlyOnline()) {
+                                launch {
+                                    val isWifi = connectivityObserver.isCurrentlyOnUnmeteredWifi()
+                                    val prewarmBytes = MemoryBudgetProvider.prewarmBytesForNetwork(
+                                        isUnmeteredWifi = isWifi,
+                                        budget = container.memoryBudget
+                                    )
+                                    StreamCacheManager.prewarmTrackHead(
+                                        context = appContext,
+                                        audioUrl = nextStreamUrl,
+                                        maxBytes = prewarmBytes
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1935,19 +2002,28 @@ class AfterLifeViewModel(
         val portraitUrls = mutableListOf<String>()
         shelves.forEach { shelf ->
             when (shelf) {
-                is HomeDiscoveryShelf.QuickPicks -> thumbUrls += shelf.tracks.take(12).mapNotNull { it.coverUrl }
-                is HomeDiscoveryShelf.TrackDeck -> thumbUrls += shelf.tracks.take(6).mapNotNull { it.coverUrl }
+                is HomeDiscoveryShelf.QuickPicks -> thumbUrls += shelf.tracks.take(16).mapNotNull { it.coverUrl }
+                is HomeDiscoveryShelf.TrackDeck -> thumbUrls += shelf.tracks.take(10).mapNotNull { it.coverUrl }
                 is HomeDiscoveryShelf.HeroSpotlight -> shelf.artworkUrl?.let { portraitUrls += it }
-                is HomeDiscoveryShelf.AlbumRail -> portraitUrls += shelf.albums.take(8).mapNotNull { it.artworkUrl }
-                is HomeDiscoveryShelf.ArtistRail -> portraitUrls += shelf.artists.take(8).mapNotNull { it.imageUrl }
-                is HomeDiscoveryShelf.CuratedPlaylists -> portraitUrls += shelf.playlists.take(8).mapNotNull { it.artworkUrl }
+                is HomeDiscoveryShelf.AlbumRail -> portraitUrls += shelf.albums.take(12).mapNotNull { it.artworkUrl }
+                is HomeDiscoveryShelf.ArtistRail -> portraitUrls += shelf.artists.take(12).mapNotNull { it.imageUrl }
+                is HomeDiscoveryShelf.CuratedPlaylists -> portraitUrls += shelf.playlists.take(12).mapNotNull { it.artworkUrl }
             }
         }
+        val budget = container.memoryBudget
         if (thumbUrls.isNotEmpty()) {
-            prefetchArtworkUrls(appContext, thumbUrls.take(18), ArtworkTier.THUMBNAIL)
+            prefetchArtworkUrls(
+                appContext,
+                thumbUrls.take(budget.homeShelfThumbPrefetchLimit),
+                ArtworkTier.THUMBNAIL
+            )
         }
         if (portraitUrls.isNotEmpty()) {
-            prefetchArtworkUrls(appContext, portraitUrls.take(16), ArtworkTier.PORTRAIT)
+            prefetchArtworkUrls(
+                appContext,
+                portraitUrls.take(budget.homeShelfPortraitPrefetchLimit),
+                ArtworkTier.PORTRAIT
+            )
         }
     }
 
@@ -2504,9 +2580,10 @@ class AfterLifeViewModel(
                         ArtworkSwatchCache.clear()
                         artistImageRepository.clearMemoryCache()
                         apiRepository.clearMemoryCaches()
+                        lyricsRepository.clearMemoryCache()
                     }
             }
-            streamLyricsCache.clear()
+            clearStreamLyrics()
             attemptedSyncedLyricsKeys.clear()
             val remainingBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
             _imageCacheSizeLabel.value = if (remainingBytes <= 0L) "0 KB" else formatByteSize(remainingBytes)
@@ -2955,7 +3032,7 @@ class AfterLifeViewModel(
                     downloadManager.markPendingFavorite(online, newFavorite)
                     downloadManager.enqueueStreamAutoDownload(
                         track = online,
-                        preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+                        preloadedLyrics = getStreamLyrics(track.id) ?: track.lyrics,
                         initialDelayMs = 0L,
                         streamAudioUrl = track.audioUri
                     )
@@ -3672,7 +3749,7 @@ class AfterLifeViewModel(
             coverArtPath = item.coverUrl,
             sourceType = TrackSourceType.ONLINE_STREAM,
             spotifyTrackId = item.id,
-            lyrics = streamLyricsCache[syntheticId]
+            lyrics = getStreamLyrics(syntheticId)
         )
     }
 
@@ -3862,7 +3939,7 @@ class AfterLifeViewModel(
                     downloadManager.enqueueStreamAutoSave(
                         track = online,
                         streamAudioUrl = audioUrl,
-                        preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+                        preloadedLyrics = getStreamLyrics(track.id) ?: track.lyrics,
                         requireCompleteCache = true
                     )
                     return@launch
@@ -3891,7 +3968,7 @@ class AfterLifeViewModel(
         downloadManager.enqueueStreamAutoSave(
             track = online,
             streamAudioUrl = audioUrl,
-            preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+            preloadedLyrics = getStreamLyrics(track.id) ?: track.lyrics,
             requireCompleteCache = false,
             minCacheFraction = StreamCacheManager.AUTO_SAVE_CACHE_THRESHOLD
         )
@@ -3923,7 +4000,7 @@ class AfterLifeViewModel(
 
         val isStream = track.sourceType == TrackSourceType.ONLINE_STREAM || track.id <= 0L
         if (isStream) {
-            val cached = streamLyricsCache[track.id]
+            val cached = getStreamLyrics(track.id)
             if (!cached.isNullOrBlank() && LyricsParser.parse(cached).isSynced) {
                 playbackController.onTrackUpdated(track.copy(lyrics = cached))
                 return
@@ -3985,8 +4062,7 @@ class AfterLifeViewModel(
                 if (bestIsSynced && bestText != null) {
                     // Always add OR replace plain text with synced LRC!
                     if (isStream) {
-                        if (streamLyricsCache.size >= 40) streamLyricsCache.clear()
-                        streamLyricsCache[currentTrack.id] = bestText
+                        putStreamLyrics(currentTrack.id, bestText)
                         playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
                     } else {
                         val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
@@ -4005,8 +4081,7 @@ class AfterLifeViewModel(
                 } else if (bestText != null && currentTrack.lyrics.isNullOrBlank()) {
                     // Only save plain lyrics if the song currently has NO lyrics at all
                     if (isStream) {
-                        if (streamLyricsCache.size >= 40) streamLyricsCache.clear()
-                        streamLyricsCache[currentTrack.id] = bestText
+                        putStreamLyrics(currentTrack.id, bestText)
                         playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
                     } else {
                         val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
@@ -4061,6 +4136,36 @@ class AfterLifeViewModel(
             return@coroutineScope apiLyrics
         }
         lrcLibResult?.lyrics ?: apiLyrics
+    }
+
+    /**
+     * Silently preloads synced lyrics for the upcoming track in the queue so tapping Next
+     * displays lyrics on frame 1 without a loading spinner.
+     */
+    private suspend fun preloadNextTrackLyrics(nextTrack: TrackEntity) {
+        if (LyricsParser.parse(nextTrack.lyrics).isSynced) return
+        val isStream = nextTrack.sourceType == TrackSourceType.ONLINE_STREAM || nextTrack.id <= 0L
+        if (isStream) {
+            val cached = getStreamLyrics(nextTrack.id)
+            if (!cached.isNullOrBlank() && LyricsParser.parse(cached).isSynced) return
+        } else {
+            val hydrated = runCatching { musicRepository.getTrackById(nextTrack.id) }.getOrNull()
+            if (hydrated != null && LyricsParser.parse(hydrated.lyrics).isSynced) return
+        }
+        val fetched = runCatching {
+            lyricsRepository.fetchBestLyrics(
+                title = nextTrack.title,
+                artist = nextTrack.artist,
+                album = nextTrack.album,
+                durationMs = nextTrack.durationMs
+            )
+        }.getOrNull() ?: return
+        val text = fetched.lyrics.trim().takeIf { it.isNotBlank() } ?: return
+        if (isStream) {
+            putStreamLyrics(nextTrack.id, text)
+        } else if (fetched.isSynced) {
+            runCatching { musicRepository.saveTrackLyrics(nextTrack.id, text) }
+        }
     }
 
     private fun syntheticStreamId(track: OnlineTrack): Long {
@@ -4153,7 +4258,7 @@ class AfterLifeViewModel(
             ?.audioUri
         val cachedLyrics = preloadedLyrics ?: playbackState.value.currentTrack
             ?.takeIf { it.audioUri == currentStreamUrl }
-            ?.let { streamLyricsCache[it.id] ?: it.lyrics }
+            ?.let { getStreamLyrics(it.id) ?: it.lyrics }
         downloadManager.enqueueOnlineTrack(
             track = track,
             preloadedLyrics = cachedLyrics,
@@ -4314,7 +4419,7 @@ class AfterLifeViewModel(
                                     playbackController.onTrackUpdated(updated)
                                 }
                             } else {
-                                streamLyricsCache[target.track.id] = fetched.lyrics
+                                putStreamLyrics(target.track.id, fetched.lyrics)
                                 playbackController.onTrackUpdated(target.track.copy(lyrics = fetched.lyrics))
                             }
                             showSnackbar("Saved ${if (fetched.isSynced) "synced " else ""}lyrics for \"${target.title}\"")

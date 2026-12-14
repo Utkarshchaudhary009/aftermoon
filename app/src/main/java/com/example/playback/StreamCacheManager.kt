@@ -44,7 +44,8 @@ object StreamCacheManager {
     private const val CACHE_DIR_NAME = "media_stream_cache"
     private const val MAX_CACHE_BYTES = 250L * 1024L * 1024L
     private const val MIN_WARMED_BYTES = 256L * 1024L
-    const val DEFAULT_PREWARM_BYTES = 1_024L * 1024L
+    const val DEFAULT_PREWARM_BYTES = 1_536L * 1024L
+    const val CELLULAR_PREWARM_BYTES = 384L * 1024L
 
     /** Auto-save threshold: if a user skips a streaming song, complete only if strictly > 40% is cached. */
     const val AUTO_SAVE_CACHE_THRESHOLD = 0.40f

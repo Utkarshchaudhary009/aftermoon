@@ -161,6 +161,28 @@ class CloudSyncRepository(
         }
     }
 
+    suspend fun fetchCloudMonthlyHistoryOnce(userId: String): Result<List<CloudMonthlyHistory>> {
+        val path = "users/$userId/history_months"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val snapshot = db.collection("users").document(uid)
+                .collection("history_months")
+                .get()
+                .await()
+            val list = snapshot.toObjects(
+                CloudMonthlyHistory::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun fetchUserProfileOnce(userId: String): Result<CloudUserProfile?> {
         val path = "users/$userId"
         return try {
@@ -817,6 +839,106 @@ class CloudSyncRepository(
         }
     }
 
+    data class BatchMonthlyHistoryWrite(
+        val yearMonth: String,
+        val existsInCloud: Boolean,
+        val year: Int,
+        val month: Int,
+        val totalListenMs: Long,
+        val totalSessions: Long,
+        val completedSessions: Long,
+        val skippedSessions: Long,
+        val hourlyMsJson: String,
+        val weekdayMsJson: String,
+        val dailyMinutesJson: String,
+        val songStatsJson: String,
+        val artistStatsJson: String,
+        val genreStatsJson: String,
+        val clientUpdatedAt: Long
+    )
+
+    suspend fun batchUpsertMonthlyHistory(
+        userId: String,
+        writes: List<BatchMonthlyHistoryWrite>
+    ): Result<Int> {
+        if (writes.isEmpty()) return Result.success(0)
+        val path = "users/$userId/history_months"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            val col = db.collection("users").document(uid).collection("history_months")
+            val validWrites = writes.filter { YEAR_MONTH_REGEX.matches(it.yearMonth) }
+            if (validWrites.isEmpty()) return Result.success(0)
+            var committed = 0
+            for (chunk in validWrites.chunked(MAX_BATCH_OPS)) {
+                val batch = db.batch()
+                for (item in chunk) {
+                    val docRef = col.document(item.yearMonth)
+                    val safeYear = item.year.coerceIn(2000, 2100)
+                    val safeMonth = item.month.coerceIn(1, 12)
+                    val safeListenMs = item.totalListenMs.coerceIn(0L, 1_000_000_000_000L)
+                    val safeSessions = item.totalSessions.coerceIn(0L, 1_000_000L)
+                    val safeCompleted = item.completedSessions.coerceIn(0L, 1_000_000L)
+                    val safeSkipped = item.skippedSessions.coerceIn(0L, 1_000_000L)
+                    val safeHourly = item.hourlyMsJson.take(2048)
+                    val safeWeekday = item.weekdayMsJson.take(1024)
+                    val safeDaily = item.dailyMinutesJson.take(2048)
+                    val safeSongs = item.songStatsJson.take(131072)
+                    val safeArtists = item.artistStatsJson.take(32768)
+                    val safeGenres = item.genreStatsJson.take(8192)
+                    val safeClientTs = item.clientUpdatedAt.coerceAtLeast(0L)
+
+                    if (item.existsInCloud) {
+                        val updateMap = mapOf<String, Any>(
+                            "totalListenMs" to safeListenMs,
+                            "totalSessions" to safeSessions,
+                            "completedSessions" to safeCompleted,
+                            "skippedSessions" to safeSkipped,
+                            "hourlyMsJson" to safeHourly,
+                            "weekdayMsJson" to safeWeekday,
+                            "dailyMinutesJson" to safeDaily,
+                            "songStatsJson" to safeSongs,
+                            "artistStatsJson" to safeArtists,
+                            "genreStatsJson" to safeGenres,
+                            "clientUpdatedAt" to safeClientTs,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        batch.update(docRef, updateMap)
+                    } else {
+                        val createMap = mapOf<String, Any>(
+                            "userId" to uid,
+                            "yearMonth" to item.yearMonth,
+                            "year" to safeYear,
+                            "month" to safeMonth,
+                            "totalListenMs" to safeListenMs,
+                            "totalSessions" to safeSessions,
+                            "completedSessions" to safeCompleted,
+                            "skippedSessions" to safeSkipped,
+                            "hourlyMsJson" to safeHourly,
+                            "weekdayMsJson" to safeWeekday,
+                            "dailyMinutesJson" to safeDaily,
+                            "songStatsJson" to safeSongs,
+                            "artistStatsJson" to safeArtists,
+                            "genreStatsJson" to safeGenres,
+                            "clientUpdatedAt" to safeClientTs,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        batch.set(docRef, createMap)
+                    }
+                }
+                batch.commit().await()
+                committed += chunk.size
+            }
+            Result.success(committed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun batchDeleteDocs(
         userId: String,
         collectionName: String,
@@ -849,6 +971,7 @@ class CloudSyncRepository(
 
     companion object {
         private const val MAX_BATCH_OPS = 380
+        private val YEAR_MONTH_REGEX = Regex("^[0-9]{4}-(0[1-9]|1[0-2])$")
 
         fun buildTrackDocId(title: String, artist: String, itunesTrackId: String?): String {
             val cleanedItunes = itunesTrackId?.replace(Regex("[^a-zA-Z0-9_\\-]"), "")?.take(40)

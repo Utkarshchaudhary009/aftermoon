@@ -335,13 +335,26 @@ interface ListeningEventDao {
 
     @Query(
         """
-        DELETE FROM listening_events
-        WHERE id NOT IN (
-            SELECT id FROM listening_events ORDER BY startedAt DESC LIMIT :keepCount
-        )
+        SELECT * FROM listening_events
+        WHERE startedAt >= :startMs AND startedAt <= :endMs
+        ORDER BY startedAt DESC
+        LIMIT :limit
         """
     )
-    suspend fun pruneOldEvents(keepCount: Int = 1500)
+    suspend fun getEventsInRange(
+        startMs: Long,
+        endMs: Long,
+        limit: Int = 5000
+    ): List<ListeningEventEntity>
+
+    @Query("SELECT * FROM listening_events ORDER BY startedAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun getEventsPage(limit: Int, offset: Int): List<ListeningEventEntity>
+
+    @Query("SELECT COUNT(*) FROM listening_events")
+    suspend fun getTotalEventCount(): Int
+
+    @Query("SELECT MIN(startedAt) FROM listening_events")
+    suspend fun getEarliestEventTimestamp(): Long?
 
     @Query("DELETE FROM listening_events")
     suspend fun clearAll()

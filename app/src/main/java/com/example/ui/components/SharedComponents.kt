@@ -184,20 +184,37 @@ private fun isUsableArtworkPath(path: String): Boolean {
 }
 
 /**
- * Resolution tiers for the progressive low-memory cover-art engine.
- * Keeps off-screen and list artwork tiny in RGB_565 (~32–50 KB each) while progressively
- * upgrading active hero artwork from the cached thumbnail on demand.
+ * Adaptive resolution & color-depth tiers for cover artwork.
+ * Uses crisp 32-bit ARGB_8888 for Hero, Banners, and Portrait/Discovery Cards while keeping
+ * dense list/mosaic thumbnails fast and memory-conscious.
  */
 enum class ArtworkTier(val maxPx: Int) {
     MOSAIC_TILE(96),
-    THUMBNAIL(128),
-    PORTRAIT(160),
-    HERO(512)
+    THUMBNAIL(192),
+    PORTRAIT(360),
+    HERO(800);
+
+    fun resolvedMaxPx(
+        budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active
+    ): Int = when (this) {
+        MOSAIC_TILE -> 96
+        THUMBNAIL -> budget.thumbnailMaxPx
+        PORTRAIT -> budget.portraitMaxPx
+        HERO -> budget.heroMaxPx
+    }
+
+    fun resolvedBitmapConfig(
+        budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active
+    ): Bitmap.Config = when (this) {
+        MOSAIC_TILE -> Bitmap.Config.RGB_565
+        THUMBNAIL -> budget.thumbnailBitmapConfig
+        PORTRAIT, HERO -> budget.highQualityBitmapConfig
+    }
 }
 
 /**
- * Speculatively pre-warms upcoming remote artwork URLs into Coil's disk + RAM caches
- * with the exact same cache key & RGB_565 dimensions used by [AlbumArtwork].
+ * Speculatively pre-warms upcoming remote or local artwork paths into Coil's disk + Art RAM
+ * caches with the exact same cache key, adaptive size, and color config used by [AlbumArtwork].
  */
 fun prefetchArtworkUrls(
     context: Context,
@@ -207,16 +224,22 @@ fun prefetchArtworkUrls(
     if (urls.isEmpty()) return
     val loader = context.imageLoader
     val memCache = loader.memoryCache
+    val targetPx = tier.resolvedMaxPx()
+    val bitmapConfig = tier.resolvedBitmapConfig()
     for (raw in urls) {
-        val url = raw?.trim().orEmpty()
-        if (url.isEmpty()) continue
-        val cacheKey = "${url}_${tier.name}"
+        val modelKey = raw?.trim().orEmpty()
+        if (modelKey.isEmpty()) continue
+        val cacheKey = "${modelKey}_${tier.name}"
         if (memCache?.get(MemoryCache.Key(cacheKey)) != null) continue
+        val data: Any = resolveArtworkModel(
+            localPath = if (modelKey.startsWith("http://", true) || modelKey.startsWith("https://", true)) null else modelKey,
+            remoteUrl = if (modelKey.startsWith("http://", true) || modelKey.startsWith("https://", true)) modelKey else null
+        ) ?: continue
         val request = ImageRequest.Builder(context)
-            .data(url)
-            .size(tier.maxPx, tier.maxPx)
+            .data(data)
+            .size(targetPx, targetPx)
             .precision(Precision.INEXACT)
-            .bitmapConfig(Bitmap.Config.RGB_565)
+            .bitmapConfig(bitmapConfig)
             .memoryCacheKey(cacheKey)
             .build()
         loader.enqueue(request)
@@ -269,12 +292,14 @@ fun AlbumArtwork(
         isAlreadyInMemoryCache,
         retryAttempt
     ) {
+        val targetPx = tier.resolvedMaxPx()
+        val bitmapConfig = tier.resolvedBitmapConfig()
         model?.let { data ->
             ImageRequest.Builder(context)
                 .data(data)
-                .size(tier.maxPx, tier.maxPx)
+                .size(targetPx, targetPx)
                 .precision(Precision.INEXACT)
-                .bitmapConfig(Bitmap.Config.RGB_565)
+                .bitmapConfig(bitmapConfig)
                 .memoryCacheKey("${modelKey}_${tier.name}")
                 .apply {
                     if (retryAttempt > 0) {
@@ -288,8 +313,8 @@ fun AlbumArtwork(
                                 ArtworkTier.THUMBNAIL
                             }
                             placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
-                            // Stream hero into view without evicting thumbnails from the tiny RAM cache
-                            memoryCachePolicy(CachePolicy.READ_ONLY)
+                            // Keep Hero covers warm in Art RAM for instant Now Playing open & track skips
+                            memoryCachePolicy(CachePolicy.ENABLED)
                             crossfade(if (isAlreadyInMemoryCache) 0 else 160)
                         }
                         ArtworkTier.MOSAIC_TILE -> {
@@ -399,8 +424,8 @@ fun ArtworkBannerImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     isPendingSource: Boolean = false,
-    decodeWidthPx: Int = 700,
-    decodeHeightPx: Int = 700,
+    decodeWidthPx: Int = 800,
+    decodeHeightPx: Int = 800,
     crossfadeMs: Int = 200,
     shape: Shape = RectangleShape
 ) {
@@ -441,7 +466,7 @@ fun ArtworkBannerImage(
                 .data(data)
                 .size(decodeWidthPx, decodeHeightPx)
                 .precision(Precision.INEXACT)
-                .bitmapConfig(Bitmap.Config.RGB_565)
+                .bitmapConfig(com.example.util.MemoryBudgetProvider.active.highQualityBitmapConfig)
                 .memoryCacheKey(cacheKey)
                 .apply {
                     if (retryAttempt > 0) {

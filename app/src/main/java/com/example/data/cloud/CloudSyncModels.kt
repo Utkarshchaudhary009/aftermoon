@@ -75,3 +75,26 @@ data class CloudSavedTrack(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CloudMonthlyHistory(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val yearMonth: String = "",
+    val year: Int = 0,
+    val month: Int = 0,
+    val totalListenMs: Long = 0L,
+    val totalSessions: Long = 0L,
+    val completedSessions: Long = 0L,
+    val skippedSessions: Long = 0L,
+    val hourlyMsJson: String = "",
+    val weekdayMsJson: String = "",
+    val dailyMinutesJson: String = "",
+    val songStatsJson: String = "",
+    val artistStatsJson: String = "",
+    val genreStatsJson: String = "",
+    val clientUpdatedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

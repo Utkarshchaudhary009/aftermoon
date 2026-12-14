@@ -24,8 +24,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -379,6 +381,9 @@ fun LibraryScreen(
             )
 
             val homeListState = rememberLazyListState()
+            val librarySongsListState = rememberLazyListState()
+            val libraryArtistsGridState = rememberLazyGridState()
+            val libraryPlaylistsGridState = rememberLazyGridState()
             val quickResumeItems = remember(allTracks, playlists, recentStreamedTracks) {
                 com.example.ui.components.buildQuickResumeItems(
                     allTracks = allTracks,
@@ -588,6 +593,7 @@ fun LibraryScreen(
                                 onCreatePlaylist = onCreatePlaylist,
                                 onRenamePlaylist = onRenamePlaylist,
                                 onDeletePlaylist = onDeletePlaylist,
+                                gridState = libraryPlaylistsGridState,
                                 bottomInsetPadding = bottomInsetPadding
                             )
                         }
@@ -600,6 +606,7 @@ fun LibraryScreen(
                                 isOnline = isOnline,
                                 onOpenArtist = onOpenArtist,
                                 onResolveArtistAvatar = onResolveArtistAvatar,
+                                gridState = libraryArtistsGridState,
                                 bottomInsetPadding = bottomInsetPadding
                             )
                         }
@@ -725,6 +732,7 @@ fun LibraryScreen(
                                         .testTag("library_pull_to_refresh")
                                 ) {
                                 LazyColumn(
+                                    state = librarySongsListState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(
                                         start = 16.dp,
@@ -926,6 +934,7 @@ private fun ArtistGridSection(
     isOnline: Boolean,
     onOpenArtist: (String) -> Unit,
     onResolveArtistAvatar: (String) -> Unit,
+    gridState: LazyGridState = rememberLazyGridState(),
     bottomInsetPadding: PaddingValues
 ) {
     if (artists.isEmpty()) {
@@ -950,6 +959,7 @@ private fun ArtistGridSection(
     }
 
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 104.dp),
         modifier = Modifier
             .fillMaxSize()
