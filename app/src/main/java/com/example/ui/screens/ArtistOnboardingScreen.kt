@@ -138,9 +138,6 @@ fun ArtistOnboardingScreen(
     }
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    var isReturningSigningIn by remember { mutableStateOf(false) }
     val selectedSlots = remember(slots) { slots.filter { it.isSelected } }
     val selectedCount = selectedSlots.size
     val countryCode = remember(context) { OnboardingArtistCatalog.resolveDeviceCountryCode(context) }
@@ -269,53 +266,6 @@ fun ArtistOnboardingScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             if (!isEditMode) {
-                                if (!isSignedIn && isOnline) {
-                                    TextButton(
-                                        onClick = {
-                                            isReturningSigningIn = true
-                                            onGoogleSignInClicked(
-                                                context = context,
-                                                credentialManager = credentialManager,
-                                                onAuthSuccess = {
-                                                    isReturningSigningIn = false
-                                                    onReturningUserSignedIn()
-                                                },
-                                                onAuthError = {
-                                                    isReturningSigningIn = false
-                                                },
-                                                scope = scope,
-                                                onAuthCancelled = {
-                                                    isReturningSigningIn = false
-                                                }
-                                            )
-                                        },
-                                        enabled = !isReturningSigningIn,
-                                        modifier = Modifier.testTag("onboarding_returning_signin_btn")
-                                    ) {
-                                        if (isReturningSigningIn) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                        } else {
-                                            Text(
-                                                text = stringResource(R.string.signin_returning_cta),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                                TextButton(
-                                    onClick = onScanPhone,
-                                    modifier = Modifier.testTag("onboarding_scan_phone_btn")
-                                ) {
-                                    Text(
-                                        text = "Scan",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
                                 TextButton(
                                     onClick = onSkip,
                                     modifier = Modifier.testTag("onboarding_skip_btn")
@@ -403,7 +353,7 @@ fun ArtistOnboardingScreen(
                         Spacer(Modifier.height(12.dp))
                         OfflineNoticeCard(
                             title = "You're offline",
-                            message = "Turn on internet for artist photos and live suggestions, or tap Scan for local music.",
+                            message = "Turn on internet for artist photos and live suggestions, or tap Skip to continue.",
                             onOpenInternetSettings = onOpenInternetSettings,
                             compact = true
                         )

@@ -143,21 +143,13 @@ internal fun SharedMiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val subtitle = if (
-                        playbackState.isPendingColdResume &&
-                        !playbackState.isPlaying &&
-                        playbackState.positionMs > 0L
-                    ) {
-                        "Resume ${formatDuration(playbackState.positionMs)} · ${track.artist}"
-                    } else {
-                        track.artist
-                    }
                     Text(
-                        text = subtitle,
+                        text = track.artist,
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.miniPlayerMuted,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("mini_player_subtitle")
                     )
                 }
                 IconButton(
