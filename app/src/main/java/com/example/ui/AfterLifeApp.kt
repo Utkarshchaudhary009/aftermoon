@@ -38,8 +38,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,6 +67,7 @@ import com.example.ui.components.FullScreenNowPlayingSheet
 import com.example.ui.components.InAppLyricsBrowserOverlay
 import com.example.ui.components.LandscapeFloatingMiniPlayerBar
 import com.example.ui.components.LandscapeNavigationRail
+import com.example.ui.components.LocalArtworkRetryEpoch
 import com.example.ui.components.MatchCoverSheet
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.NotificationsModalSheet
@@ -155,7 +158,7 @@ fun AfterLifeApp(
     val lyricsBrowserTarget by viewModel.lyricsBrowserTarget.collectAsStateWithLifecycle()
     val isFetchingLyrics by viewModel.isFetchingLyrics.collectAsStateWithLifecycle()
 
-    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val browsingDownloadTasks by viewModel.browsingDownloadTasks.collectAsStateWithLifecycle()
     val imageCacheSizeLabel by viewModel.imageCacheSizeLabel.collectAsStateWithLifecycle()
     val memorySnapshot by viewModel.memorySnapshot.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -364,8 +367,8 @@ fun AfterLifeApp(
         viewModel.playbackController.clearError()
     }
 
-    val activeDownloadCount = remember(downloadTasks) {
-        downloadTasks.count {
+    val activeDownloadCount = remember(browsingDownloadTasks) {
+        browsingDownloadTasks.count {
             it.status in setOf(
                 DownloadStatus.QUEUED,
                 DownloadStatus.RESOLVING,
@@ -374,12 +377,22 @@ fun AfterLifeApp(
             )
         }
     }
-    val failedDownloadCount = remember(downloadTasks) {
-        downloadTasks.count { it.status == DownloadStatus.FAILED }
+    val failedDownloadCount = remember(browsingDownloadTasks) {
+        browsingDownloadTasks.count { it.status == DownloadStatus.FAILED }
+    }
+
+    var artworkRetryEpoch by remember { mutableIntStateOf(0) }
+    var wasOnlinePreviously by remember { mutableStateOf(isOnline) }
+    LaunchedEffect(isOnline, recentlyReconnected) {
+        if ((isOnline && !wasOnlinePreviously) || recentlyReconnected) {
+            artworkRetryEpoch += 1
+        }
+        wasOnlinePreviously = isOnline
     }
 
     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
+    CompositionLocalProvider(LocalArtworkRetryEpoch provides artworkRetryEpoch) {
     ProvideSharedShimmerClock {
     BoxWithConstraints(
         modifier = Modifier
@@ -490,7 +503,7 @@ fun AfterLifeApp(
                         onlineMixes = onlineMixes,
                         extendingShelfIds = extendingShelfIds,
                         pickedArtistNames = appSettings.selectedOnboardingArtists,
-                        downloadTasks = downloadTasks,
+                        downloadTasks = browsingDownloadTasks,
                         filter = libraryFilter,
                         isImporting = isImporting,
                         isSignedIn = isSignedIn,
@@ -696,6 +709,7 @@ fun AfterLifeApp(
                     exit = fadeOut()
                 ) {
                     if (openArtist != null) {
+                        val liveDownloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
                         ArtistDetailScreen(
                             artistName = openArtist,
                             localTracks = selectedArtistTracks,
@@ -703,7 +717,7 @@ fun AfterLifeApp(
                             profileState = artistProfileState,
                             isOnline = isOnline,
                             fallbackCoverPath = artistFallbackCover,
-                            downloadTasks = downloadTasks,
+                            downloadTasks = liveDownloadTasks,
                             activeTrackStatus = activeTrackStatus,
                             onBack = viewModel::closeArtist,
                             onRefreshProfile = viewModel::refreshArtistProfile,
@@ -751,7 +765,7 @@ fun AfterLifeApp(
                         allLibraryTracks = allTracks,
                         onlineState = onlineSearchState,
                         isOnline = isOnline,
-                        downloadTasks = downloadTasks,
+                        downloadTasks = browsingDownloadTasks,
                         activeTrackStatus = activeTrackStatus,
                         tasteProfile = userTasteProfile,
                         onQueryChange = viewModel::setUnifiedSearchQuery,
@@ -820,7 +834,7 @@ fun AfterLifeApp(
                             tracksState = albumTracksState,
                             isOnline = isOnline,
                             allLibraryTracks = allTracks,
-                            downloadTasks = downloadTasks,
+                            downloadTasks = browsingDownloadTasks,
                             activeTrackStatus = activeTrackStatus,
                             onBack = viewModel::closeAlbum,
                             onRetry = viewModel::retrySelectedAlbum,
@@ -874,7 +888,6 @@ fun AfterLifeApp(
                 crossfadeSeconds = playbackState.crossfadeSeconds,
                 autoDownloadMode = appSettings.autoDownloadMode,
                 streamingQualityMode = appSettings.streamingQualityMode,
-                downloadFormat = appSettings.downloadFormat,
                 downloadDirectoryPath = viewModel.downloadDirectoryPath,
                 filterLocalRecordings = appSettings.filterLocalRecordings,
                 minTrackDurationSeconds = appSettings.minTrackDurationSeconds,
@@ -914,7 +927,6 @@ fun AfterLifeApp(
                 onCrossfadeSecondsChange = viewModel::setCrossfadeSeconds,
                 onAutoDownloadModeChange = viewModel::setAutoDownloadMode,
                 onStreamingQualityModeChange = viewModel::setStreamingQualityMode,
-                onDownloadFormatChange = viewModel::setDownloadFormat,
                 onFilterLocalRecordingsChange = viewModel::setFilterLocalRecordings,
                 onMinTrackDurationChange = viewModel::setMinTrackDurationSeconds,
                 onCleanupRecordings = viewModel::cleanupLocalRecordingsNow,
@@ -981,20 +993,21 @@ fun AfterLifeApp(
             enter = slideInHorizontally(initialOffsetX = { it / 3 }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it / 3 }) + fadeOut()
         ) {
-            com.example.ui.screens.CloudSyncHubScreen(
-                isSignedIn = isSignedIn,
-                userDisplayName = userDisplayName,
-                userEmail = userEmail,
-                isOnline = isOnline,
-                isUnmeteredWifi = isUnmeteredWifi,
-                syncStatus = cloudSyncStatus,
-                profileState = cloudProfileState,
-                cloudPlaylistsState = cloudPlaylistsState,
-                cloudTracksState = cloudTracksState,
-                localTracks = allTracks,
-                localPlaylistCount = playlists.size,
-                customThemes = appSettings.customThemes,
-                downloadTasks = downloadTasks,
+                val liveCloudDownloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+                com.example.ui.screens.CloudSyncHubScreen(
+                    isSignedIn = isSignedIn,
+                    userDisplayName = userDisplayName,
+                    userEmail = userEmail,
+                    isOnline = isOnline,
+                    isUnmeteredWifi = isUnmeteredWifi,
+                    syncStatus = cloudSyncStatus,
+                    profileState = cloudProfileState,
+                    cloudPlaylistsState = cloudPlaylistsState,
+                    cloudTracksState = cloudTracksState,
+                    localTracks = allTracks,
+                    localPlaylistCount = playlists.size,
+                    customThemes = appSettings.customThemes,
+                    downloadTasks = liveCloudDownloadTasks,
                 autoRestoreCloudOnWifi = appSettings.autoRestoreCloudOnWifi,
                 isBackupBusy = isBackupBusy,
                 lastBackupStatus = lastBackupStatus,
@@ -1227,10 +1240,11 @@ fun AfterLifeApp(
     }
 
     if (isNotificationsSheetOpen) {
+        val liveSheetDownloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
         NotificationsModalSheet(
             appUpdateState = appUpdateState,
             appUpdateInstallState = appUpdateInstallState,
-            tasks = downloadTasks,
+            tasks = liveSheetDownloadTasks,
             downloadDirectoryPath = viewModel.downloadDirectoryPath,
             onDismiss = { isNotificationsSheetOpen = false },
             onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
@@ -1379,6 +1393,7 @@ fun AfterLifeApp(
             onClearError = viewModel::clearJamError,
             onDismiss = { isJamSheetOpen = false }
         )
+    }
     }
     }
 }

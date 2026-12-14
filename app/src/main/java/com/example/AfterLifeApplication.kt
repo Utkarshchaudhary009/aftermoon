@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -38,15 +39,69 @@ class AppContainer(application: Application) {
     val appContext: Context = application.applicationContext
     private val context = appContext
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .cache(Cache(File(context.cacheDir, "http_cache"), 20L * 1024L * 1024L))
-        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-        .retryOnConnectionFailure(true)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    /**
+     * Dedicated interactive API client (search, Home feed, artist portrait lookups, metadata, lyrics).
+     * Completely isolated Dispatcher & ConnectionPool so background downloads never block API calls.
+     */
+    val apiOkHttpClient: OkHttpClient = createApiOkHttpClient(context.cacheDir)
+
+    /** Backwards-compatible alias pointing to the interactive API client. */
+    val okHttpClient: OkHttpClient
+        get() = apiOkHttpClient
+
+    /**
+     * Dedicated cover artwork client used exclusively by Coil and local cover embedding fallback.
+     * Owns its own Dispatcher & ConnectionPool so artwork never waits behind audio downloads or API calls.
+     */
+    val coverOkHttpClient: OkHttpClient = createCoverOkHttpClient()
+
+    /**
+     * Strictly isolated client for background/manual audio file downloads.
+     * Owns a bounded Dispatcher & ConnectionPool with no shared HTTP cache.
+     */
+    val downloadOkHttpClient: OkHttpClient = createDownloadOkHttpClient()
+
+    companion object {
+        fun createApiOkHttpClient(cacheDir: File): OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 8
+            })
+            .cache(Cache(File(cacheDir, "http_cache"), 20L * 1024L * 1024L))
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        fun createCoverOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 10
+            })
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        fun createDownloadOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 4
+                maxRequestsPerHost = 2
+            })
+            .connectionPool(ConnectionPool(2, 2, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(150, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -75,18 +130,23 @@ class AppContainer(application: Application) {
         metadataParser = metadataParser,
         playbackPreferences = playbackPreferences
     )
-    val afterLifeApiRepository: AfterLifeApiRepository =
-        AfterLifeApiRepository(okHttpClient, moshi, metadataParser)
+    val afterLifeApiRepository: AfterLifeApiRepository = AfterLifeApiRepository(
+        okHttpClient = apiOkHttpClient,
+        moshi = moshi,
+        metadataParser = metadataParser,
+        coverOkHttpClient = coverOkHttpClient,
+        appContext = context
+    )
     val artistImageRepository: ArtistImageRepository =
         ArtistImageRepository(afterLifeApiRepository)
     val recommendationsBackendClient: RecommendationsBackendClient =
-        RecommendationsBackendClient(okHttpClient)
+        RecommendationsBackendClient(apiOkHttpClient)
     val recommendationRepository: RecommendationRepository =
         RecommendationRepository(afterLifeApiRepository, recommendationsBackendClient)
-    val lyricsRepository: LyricsRepository = LyricsRepository(okHttpClient)
+    val lyricsRepository: LyricsRepository = LyricsRepository(apiOkHttpClient)
     val downloadManager: SongDownloadManager = SongDownloadManager(
         context = context,
-        baseOkHttpClient = okHttpClient,
+        downloadOkHttpClient = downloadOkHttpClient,
         musicRepository = musicRepository,
         apiRepository = afterLifeApiRepository,
         lyricsRepository = lyricsRepository,
@@ -137,15 +197,17 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun newImageLoader(): ImageLoader {
         val imageHttpClient = if (::container.isInitialized) {
-            container.okHttpClient.newBuilder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .build()
+            container.coverOkHttpClient
         } else {
             OkHttpClient.Builder()
+                .dispatcher(Dispatcher().apply {
+                    maxRequests = 32
+                    maxRequestsPerHost = 10
+                })
+                .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
                 .retryOnConnectionFailure(true)
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
                 .build()
         }
         return ImageLoader.Builder(this)
@@ -166,8 +228,8 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(true)
             .crossfade(180)
-            .decoderDispatcher(Dispatchers.IO.limitedParallelism(3))
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(3))
+            .decoderDispatcher(Dispatchers.IO.limitedParallelism(4))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(5))
             .respectCacheHeaders(false)
             .build()
     }

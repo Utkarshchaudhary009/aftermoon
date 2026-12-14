@@ -167,32 +167,27 @@ enum class StreamingQualityMode(
     val value: Int,
     val apiFormat: String,
     val label: String,
-    val subtitle: String
+    val subtitle: String,
+    val fallbackExtension: String
 ) {
-    M4A(0, "m4a", "M4A", "Fast-start AAC audio (Default)"),
-    AAC(1, "aac", "AAC", "Compact audio stream"),
-    MP3(2, "mp3", "MP3", "Standard MP3 audio"),
-    FLAC(3, "flac", "FLAC", "Studio lossless audio");
+    M4A(0, "m4a", "M4A", "Fast-start AAC (Default)", "m4a"),
+    AAC(1, "aac", "AAC", "Compact audio", "aac"),
+    MP3(2, "mp3", "MP3", "Standard MP3", "mp3"),
+    FLAC(3, "flac", "FLAC", "Studio lossless", "flac");
 
     companion object {
         fun fromInt(value: Int): StreamingQualityMode =
             entries.firstOrNull { it.value == value } ?: M4A
-    }
-}
 
-enum class DownloadFormatOption(
-    val value: Int,
-    val apiFormat: String,
-    val label: String
-) {
-    M4A(0, "m4a", "M4A"),
-    FLAC(1, "flac", "FLAC"),
-    ALAC(2, "alac", "ALAC"),
-    MP3(3, "mp3", "MP3");
-
-    companion object {
-        fun fromInt(value: Int): DownloadFormatOption =
-            entries.firstOrNull { it.value == value } ?: M4A
+        /**
+         * Migrates legacy separate DownloadFormatOption values (0=M4A, 1=FLAC, 2=ALAC, 3=MP3)
+         * into the unified Audio Quality setting (ALAC maps to FLAC lossless).
+         */
+        fun fromLegacyDownloadFormat(value: Int): StreamingQualityMode = when (value) {
+            1, 2 -> FLAC
+            3 -> MP3
+            else -> M4A
+        }
     }
 }
 
@@ -215,7 +210,6 @@ data class PlaybackSettings(
     val recentSearches: List<String> = emptyList(),
     val autoDownloadMode: AutoDownloadMode = AutoDownloadMode.ALWAYS,
     val streamingQualityMode: StreamingQualityMode = StreamingQualityMode.M4A,
-    val downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
     val recommendationApiBaseUrl: String = "",
     val githubUpdateRepo: String = "",
     val autoCheckAppUpdates: Boolean = true,
@@ -324,11 +318,9 @@ class PlaybackPreferences(private val context: Context) {
             autoDownloadMode = AutoDownloadMode.fromInt(
                 prefs[Keys.AUTO_DOWNLOAD_MODE] ?: AutoDownloadMode.ALWAYS.value
             ),
-            streamingQualityMode = StreamingQualityMode.fromInt(
-                prefs[Keys.STREAMING_QUALITY_MODE] ?: StreamingQualityMode.M4A.value
-            ),
-            downloadFormat = DownloadFormatOption.fromInt(
-                prefs[Keys.DOWNLOAD_FORMAT] ?: DownloadFormatOption.M4A.value
+            streamingQualityMode = resolveUnifiedAudioQuality(
+                streamingRaw = prefs[Keys.STREAMING_QUALITY_MODE],
+                legacyDownloadRaw = prefs[Keys.DOWNLOAD_FORMAT]
             ),
             recommendationApiBaseUrl = prefs[Keys.RECOMMENDATION_API_BASE_URL].orEmpty().trim(),
             githubUpdateRepo = prefs[Keys.GITHUB_UPDATE_REPO].orEmpty().trim(),
@@ -602,17 +594,27 @@ class PlaybackPreferences(private val context: Context) {
     }
 
     suspend fun setStreamingQualityMode(mode: StreamingQualityMode) {
-        context.playbackDataStore.edit { it[Keys.STREAMING_QUALITY_MODE] = mode.value }
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.STREAMING_QUALITY_MODE] = mode.value
+            prefs.remove(Keys.DOWNLOAD_FORMAT)
+        }
     }
 
-    suspend fun setDownloadFormat(format: DownloadFormatOption) {
-        context.playbackDataStore.edit { it[Keys.DOWNLOAD_FORMAT] = format.value }
+    suspend fun getAudioQualityOnce(): StreamingQualityMode {
+        val prefs = context.playbackDataStore.data.first()
+        return resolveUnifiedAudioQuality(
+            streamingRaw = prefs[Keys.STREAMING_QUALITY_MODE],
+            legacyDownloadRaw = prefs[Keys.DOWNLOAD_FORMAT]
+        )
     }
 
-    suspend fun getDownloadFormatOnce(): DownloadFormatOption {
-        val raw = context.playbackDataStore.data.first()[Keys.DOWNLOAD_FORMAT]
-            ?: DownloadFormatOption.M4A.value
-        return DownloadFormatOption.fromInt(raw)
+    private fun resolveUnifiedAudioQuality(
+        streamingRaw: Int?,
+        legacyDownloadRaw: Int?
+    ): StreamingQualityMode {
+        if (streamingRaw != null) return StreamingQualityMode.fromInt(streamingRaw)
+        if (legacyDownloadRaw != null) return StreamingQualityMode.fromLegacyDownloadFormat(legacyDownloadRaw)
+        return StreamingQualityMode.M4A
     }
 
     suspend fun setRecommendationApiBaseUrl(url: String) {

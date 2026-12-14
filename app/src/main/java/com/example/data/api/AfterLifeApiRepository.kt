@@ -1,6 +1,9 @@
 package com.example.data.api
 
+import android.content.Context
 import android.util.Log
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.CancellationException
@@ -126,7 +129,9 @@ data class OnlineTrackDetails(
 class AfterLifeApiRepository(
     private val okHttpClient: OkHttpClient,
     moshi: Moshi,
-    private val metadataParser: LocalAudioMetadataParser
+    private val metadataParser: LocalAudioMetadataParser,
+    private val coverOkHttpClient: OkHttpClient = okHttpClient,
+    private val appContext: Context? = null
 ) {
     private val service: AfterLifeApiService = Retrofit.Builder()
         .baseUrl(BASE_URL)
@@ -659,17 +664,30 @@ class AfterLifeApiRepository(
             .toString()
     }
 
+    @OptIn(ExperimentalCoilApi::class)
     suspend fun downloadCoverArtToLocal(coverUrl: String?, cacheKey: String): String? =
         withContext(Dispatchers.IO) {
             if (coverUrl.isNullOrBlank()) return@withContext null
             try {
                 val safeUrl = normalizeArtworkUrl(coverUrl, targetSize = 600) ?: return@withContext null
+
+                // 1. Zero-bandwidth fast path: reuse bytes already stored in Coil's artwork disk cache.
+                val cachedBytes = readBytesFromCoilDiskCache(
+                    candidateKeys = listOf(safeUrl, coverUrl.trim()).distinct()
+                )
+                if (cachedBytes != null && cachedBytes.isNotEmpty()) {
+                    metadataParser.saveCoverBytes(cachedBytes, key = cacheKey)?.let { saved ->
+                        return@withContext saved
+                    }
+                }
+
+                // 2. Network fallback on the isolated Cover Art OkHttpClient (never blocks API/downloads).
                 val request = Request.Builder()
                     .url(safeUrl)
                     .header("User-Agent", USER_AGENT)
                     .get()
                     .build()
-                okHttpClient.newCall(request).execute().use { response ->
+                coverOkHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext null
                     val bytes = response.body?.bytes() ?: return@withContext null
                     if (bytes.isEmpty()) return@withContext null
@@ -680,6 +698,23 @@ class AfterLifeApiRepository(
                 null
             }
         }
+
+    @OptIn(ExperimentalCoilApi::class)
+    private fun readBytesFromCoilDiskCache(candidateKeys: List<String>): ByteArray? {
+        val diskCache = appContext?.imageLoader?.diskCache ?: return null
+        for (key in candidateKeys) {
+            if (key.isBlank()) continue
+            val bytes = runCatching {
+                diskCache.openSnapshot(key)?.use { snapshot ->
+                    snapshot.data.toFile().takeIf { it.exists() && it.length() > 0L }?.readBytes()
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                return bytes
+            }
+        }
+        return null
+    }
 
     // --- Similar Artists & Artist Biography Helpers ---
 

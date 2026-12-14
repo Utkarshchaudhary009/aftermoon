@@ -21,7 +21,6 @@ import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
-import com.example.data.local.DownloadFormatOption
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackSettings
 import com.example.data.local.PlaylistEntity
@@ -207,6 +206,8 @@ class AfterLifeViewModel(
     private var themeCloudSyncJob: Job? = null
     private var onlineQueueResolveJob: Job? = null
     private var nextTrackPrewarmJob: Job? = null
+    private var streamCacheWatcherJob: Job? = null
+    private var lastActiveOnlineTrack: TrackEntity? = null
 
     private val _recentlyReconnected = MutableStateFlow(false)
     val recentlyReconnected: StateFlow<Boolean> = _recentlyReconnected.asStateFlow()
@@ -237,6 +238,24 @@ class AfterLifeViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val downloadTasks: StateFlow<List<DownloadTaskEntity>> = musicRepository.allDownloadTasks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    /**
+     * Status-only projection of [downloadTasks] that ignores percentage/byte progress ticks.
+     * Passed to Home, Library, Search, and Collection screens so active downloads never trigger
+     * unnecessary recompositions while browsing and decoding cover art.
+     */
+    val browsingDownloadTasks: StateFlow<List<DownloadTaskEntity>> = musicRepository.allDownloadTasks
+        .distinctUntilChanged { old, new ->
+            old.size == new.size && old.indices.all { idx ->
+                val a = old[idx]
+                val b = new[idx]
+                a.id == b.id &&
+                    a.status == b.status &&
+                    a.spotifyTrackId == b.spotifyTrackId &&
+                    a.sourceUrl == b.sourceUrl
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // --- Real-Time Collaborative Jam Session Coordinator ---
@@ -794,17 +813,32 @@ class AfterLifeViewModel(
         }
         // Automatically fetch/upgrade synced lyrics (for missing OR plain-text lyrics on both
         // local & streamed songs), record streamed tracks for Home 2x3 Quick Resume, AND
-        // save streamed songs in full in the background.
+        // save streamed tracks directly from ExoPlayer's SimpleCache without duplicate bandwidth:
+        // • While playing: export with 0 extra bytes as soon as 100% is buffered.
+        // • On track leave/skip: if > 40% is cached, fetch only the missing tail; else ignore.
         viewModelScope.launch {
             playbackState
                 .map { it.currentTrack }
                 .distinctUntilChangedBy { it?.id }
                 .collect { activeTrack ->
-                    if (activeTrack == null) return@collect
+                    val previousOnline = lastActiveOnlineTrack
+                    if (previousOnline != null && previousOnline.id != activeTrack?.id) {
+                        evaluateStreamAutoSaveOnTrackLeave(previousOnline)
+                    }
+                    streamCacheWatcherJob?.cancel()
+                    streamCacheWatcherJob = null
+
+                    if (activeTrack == null) {
+                        lastActiveOnlineTrack = null
+                        return@collect
+                    }
                     ensureSyncedLyricsForTrack(activeTrack, force = false)
                     if (activeTrack.sourceType == TrackSourceType.ONLINE_STREAM) {
+                        lastActiveOnlineTrack = activeTrack
                         recordRecentStreamedTrackForHome(activeTrack)
-                        scheduleBackgroundFullDownloadForStream(activeTrack)
+                        startActiveStreamCacheWatcher(activeTrack)
+                    } else {
+                        lastActiveOnlineTrack = null
                     }
                 }
         }
@@ -2389,14 +2423,7 @@ class AfterLifeViewModel(
     fun setStreamingQualityMode(mode: StreamingQualityMode) {
         viewModelScope.launch {
             playbackPreferences.setStreamingQualityMode(mode)
-            showSnackbar("Streaming quality set to ${mode.label}")
-        }
-    }
-
-    fun setDownloadFormat(format: DownloadFormatOption) {
-        viewModelScope.launch {
-            playbackPreferences.setDownloadFormat(format)
-            showSnackbar("Download format set to ${format.label}")
+            showSnackbar("Audio quality set to ${mode.label} (streaming & saving)")
         }
     }
 
@@ -2929,7 +2956,8 @@ class AfterLifeViewModel(
                     downloadManager.enqueueStreamAutoDownload(
                         track = online,
                         preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
-                        initialDelayMs = 0L
+                        initialDelayMs = 0L,
+                        streamAudioUrl = track.audioUri
                     )
                 }
             }
@@ -3802,23 +3830,70 @@ class AfterLifeViewModel(
     private fun normalizeTrackKey(raw: String): String =
         raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
 
+    private fun isAutoSaveAllowedBySettings(): Boolean = when (appSettings.value.autoDownloadMode) {
+        AutoDownloadMode.OFF -> false
+        AutoDownloadMode.WIFI_ONLY -> isOnUnmeteredNetwork()
+        AutoDownloadMode.ALWAYS -> true
+    }
+
     /**
-     * Hands off a streamed song directly to [SongDownloadManager]'s independent SupervisorJob
-     * scope strictly according to the user's [AutoDownloadMode] setting (default: ALWAYS).
+     * Watches ExoPlayer's local [StreamCacheManager] progress while [track] streams.
+     * Does NOT fire a competing parallel HTTP download — as soon as the track reaches 100%
+     * buffered locally, exports it straight to Library with 0 extra network bytes.
      */
-    private fun scheduleBackgroundFullDownloadForStream(track: TrackEntity) {
-        when (appSettings.value.autoDownloadMode) {
-            AutoDownloadMode.OFF -> return
-            AutoDownloadMode.WIFI_ONLY -> if (!isOnUnmeteredNetwork()) return
-            AutoDownloadMode.ALWAYS -> Unit
-        }
+    private fun startActiveStreamCacheWatcher(track: TrackEntity) {
+        if (!isAutoSaveAllowedBySettings()) return
         val online = streamingTracksById[track.id] ?: return
         if (findMatchingLocalTrack(online, allTracks.value) != null) return
+        val audioUrl = track.audioUri
+        if (!audioUrl.startsWith("http://", ignoreCase = true) &&
+            !audioUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
 
-        downloadManager.enqueueStreamAutoDownload(
+        streamCacheWatcherJob = viewModelScope.launch {
+            while (true) {
+                delay(4_000L)
+                if (!isAutoSaveAllowedBySettings()) return@launch
+                if (findMatchingLocalTrack(online, allTracks.value) != null) return@launch
+                val progress = StreamCacheManager.inspectCacheProgress(appContext, audioUrl)
+                if (progress.isComplete) {
+                    downloadManager.enqueueStreamAutoSave(
+                        track = online,
+                        streamAudioUrl = audioUrl,
+                        preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
+                        requireCompleteCache = true
+                    )
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /**
+     * Evaluated when playback leaves an online streaming track (finish or user skip):
+     * - If 100% cached -> exports from SimpleCache with 0 extra bytes.
+     * - If > 40% cached -> fetches ONLY the missing remaining bytes in background.
+     * - If <= 40% cached -> ignores completely so skipped tracks waste zero bandwidth.
+     */
+    private fun evaluateStreamAutoSaveOnTrackLeave(track: TrackEntity) {
+        if (!isAutoSaveAllowedBySettings()) return
+        val online = streamingTracksById[track.id] ?: return
+        if (findMatchingLocalTrack(online, allTracks.value) != null) return
+        val audioUrl = track.audioUri
+        if (!audioUrl.startsWith("http://", ignoreCase = true) &&
+            !audioUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+
+        downloadManager.enqueueStreamAutoSave(
             track = online,
+            streamAudioUrl = audioUrl,
             preloadedLyrics = streamLyricsCache[track.id] ?: track.lyrics,
-            initialDelayMs = 12_000L
+            requireCompleteCache = false,
+            minCacheFraction = StreamCacheManager.AUTO_SAVE_CACHE_THRESHOLD
         )
     }
 
@@ -4068,7 +4143,22 @@ class AfterLifeViewModel(
             showOfflineNotice("download songs")
             return
         }
-        downloadManager.enqueueOnlineTrack(track, preloadedLyrics = preloadedLyrics)
+        val currentStreamUrl = playbackState.value.currentTrack
+            ?.takeIf {
+                it.sourceType == TrackSourceType.ONLINE_STREAM &&
+                    ((!it.spotifyTrackId.isNullOrBlank() && it.spotifyTrackId == track.id) ||
+                        (normalizeTrackKey(it.title) == normalizeTrackKey(track.title) &&
+                            normalizeTrackKey(it.artist) == normalizeTrackKey(track.artists)))
+            }
+            ?.audioUri
+        val cachedLyrics = preloadedLyrics ?: playbackState.value.currentTrack
+            ?.takeIf { it.audioUri == currentStreamUrl }
+            ?.let { streamLyricsCache[it.id] ?: it.lyrics }
+        downloadManager.enqueueOnlineTrack(
+            track = track,
+            preloadedLyrics = cachedLyrics,
+            knownStreamUrl = currentStreamUrl
+        )
         currentUserId?.let { uid ->
             viewModelScope.launch {
                 val docId = CloudSyncRepository.buildTrackDocId(

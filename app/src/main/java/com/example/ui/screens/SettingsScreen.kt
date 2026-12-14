@@ -118,7 +118,6 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.AppThemeMode
 import com.example.data.local.AutoDownloadMode
 import com.example.data.local.CustomThemePreset
-import com.example.data.local.DownloadFormatOption
 import com.example.data.update.AppUpdateChannel
 import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
@@ -287,9 +286,7 @@ fun SettingsScreen(
     isOnline: Boolean = true,
     onOpenCloudSyncHub: () -> Unit = {},
     streamingQualityMode: StreamingQualityMode = StreamingQualityMode.M4A,
-    downloadFormat: DownloadFormatOption = DownloadFormatOption.M4A,
-    onStreamingQualityModeChange: (StreamingQualityMode) -> Unit = {},
-    onDownloadFormatChange: (DownloadFormatOption) -> Unit = {}
+    onStreamingQualityModeChange: (StreamingQualityMode) -> Unit = {}
 ) {
     var activeCategory by rememberSaveable { mutableStateOf<SettingsHubCategory?>(null) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -450,7 +447,9 @@ fun SettingsScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("settings_list"),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -1212,7 +1211,7 @@ fun SettingsScreen(
                         AutoDownloadMode.WIFI_ONLY -> "Wi-Fi auto-save"
                         AutoDownloadMode.ALWAYS -> "Auto-save all"
                     }
-                    val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel · ${downloadFormat.label}"
+                    val librarySummary = "${localTracks.size} ${if (localTracks.size == 1) "song" else "songs"} · $autoDownloadLabel · ${streamingQualityMode.label}"
                     val isBetaTrackActive = appUpdateChannel == AppUpdateChannel.BETA ||
                         AppUpdateChannel.installedBuildChannel() == AppUpdateChannel.BETA
                     val systemSummary = buildString {
@@ -1420,7 +1419,7 @@ fun SettingsScreen(
                 // 3. PLAYBACK & AUDIO CATEGORY (Streaming Quality, Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
                 if (activeCategory == SettingsHubCategory.PLAYBACK) {
                 item(key = "settings_streaming_quality") {
-                    SettingsSectionHeader(title = "Streaming Quality")
+                    SettingsSectionHeader(title = "Audio Quality")
                     Spacer(Modifier.height(8.dp))
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -1454,13 +1453,13 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Column {
                                         Text(
-                                            text = "Audio Stream Format",
+                                            text = "Audio Quality (Stream & Save)",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Selected: ${streamingQualityMode.label} • ${streamingQualityMode.subtitle}",
+                                            text = "${streamingQualityMode.label} • ${streamingQualityMode.subtitle} · Saved without re-downloading",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -2203,7 +2202,7 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                          Text(
-                                             text = "Automatically download streamed tracks for offline playback (Always by default)",
+                                             text = "Saves directly from your stream cache (at 100% buffered, or finishes the tail if >40% buffered on skip) without downloading twice",
                                              style = MaterialTheme.typography.bodySmall,
                                              color = MaterialTheme.colorScheme.onSurfaceVariant
                                          )
@@ -2252,70 +2251,43 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
 
-                            // Download Format (Default = M4A for fast downloads; FLAC/ALAC for lossless)
-                            Column(
+                            // Unified Audio Quality Summary (replaces duplicate Download Format picker)
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clickable { activeCategory = SettingsHubCategory.PLAYBACK }
                                     .padding(16.dp)
+                                    .testTag("settings_unified_quality_summary_row"),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AudioFile,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp)
+                                Icon(
+                                    imageVector = Icons.Filled.AudioFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Saved Audio Quality",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Download Audio Format",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "M4A downloads fastest & saves storage; FLAC & ALAC are lossless",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        text = "Matches unified Audio Quality (${streamingQualityMode.label} • ${streamingQualityMode.subtitle})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Spacer(Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    DownloadFormatOption.entries.forEach { option ->
-                                        val selected = downloadFormat == option
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.surface
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onDownloadFormatChange(option) }
-                                                .testTag("download_format_${option.name.lowercase()}")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = option.label,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = if (selected) {
-                                                        MaterialTheme.colorScheme.onPrimary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
 
                             HorizontalDivider(

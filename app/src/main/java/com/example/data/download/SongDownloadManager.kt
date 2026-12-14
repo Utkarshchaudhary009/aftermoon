@@ -2,24 +2,24 @@ package com.example.data.download
 
 import android.content.Context
 import android.os.Environment
+import android.os.SystemClock
 import android.util.Log
 import com.example.data.MusicRepository
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.api.OnlineTrack
-import com.example.data.local.DownloadFormatOption
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaybackPreferences
+import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.lyrics.LyricsParser
 import com.example.data.lyrics.LyricsRepository
+import com.example.playback.StreamCacheManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,15 +33,22 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 /**
- * Single-layer download manager powered exclusively by the Afterlife OpenAPI backend:
+ * Single-layer, cache-first download manager powered by the Afterlife OpenAPI backend:
  * https://tubelens-neon.vercel.app/afterlife/api/v1/track/download
+ *
+ * Key optimizations:
+ * - Isolated [downloadOkHttpClient] (never shares Dispatcher/ConnectionPool with Cover Art or API).
+ * - Strictly 1 active download at a time ([MAX_CONCURRENT_DOWNLOADS] = 1) so browsing stays snappy.
+ * - Unified Audio Quality matching ExoPlayer streaming, enabling direct zero-duplicate harvesting
+ *   from [StreamCacheManager] (0 extra network bytes at 100% cached, or missing-range-only completion).
+ * - Full on-device cover art (reusing Coil's disk cache) and synced LRC lyrics embedding before
+ *   publishing to `Music/AfterLife`.
  */
 class SongDownloadManager(
     private val context: Context,
-    baseOkHttpClient: OkHttpClient,
+    private val downloadOkHttpClient: OkHttpClient,
     private val musicRepository: MusicRepository,
     private val apiRepository: AfterLifeApiRepository,
     private val lyricsRepository: LyricsRepository,
@@ -50,20 +57,16 @@ class SongDownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val pendingTaskLyrics = ConcurrentHashMap<Long, String>()
+    private val pendingTaskStreamUrls = ConcurrentHashMap<Long, String>()
     private val pendingFavoriteKeys = ConcurrentHashMap<String, Boolean>()
-    private val downloadSemaphore = Semaphore(permits = 2)
+    private val downloadSemaphore = Semaphore(permits = MAX_CONCURRENT_DOWNLOADS)
     private val inflightTrackKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val _completedTracks = MutableSharedFlow<TrackEntity>(extraBufferCapacity = 16)
     val completedTracks: SharedFlow<TrackEntity> = _completedTracks.asSharedFlow()
 
-    // Long read timeout so the server's first cold-fetch of an uncached lossless track succeeds cleanly.
-    private val downloadClient: OkHttpClient = baseOkHttpClient.newBuilder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(150, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    val maxConcurrentDownloads: Int
+        get() = MAX_CONCURRENT_DOWNLOADS
 
     private val downloadDir: File by lazy {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
@@ -85,15 +88,22 @@ class SongDownloadManager(
         }
     }
 
+    /**
+     * Manual download triggered by user button tap. Always downloads the full song (unaffected by
+     * the 40% stream auto-save threshold), while still reusing any bytes already cached in
+     * [StreamCacheManager] for the same unified audio URL.
+     */
     fun enqueueOnlineTrack(
         track: OnlineTrack,
-        preloadedLyrics: String? = null
+        preloadedLyrics: String? = null,
+        knownStreamUrl: String? = null
     ) {
         scope.launch {
             enqueueOnlineTrackInternal(
                 track = track,
                 preloadedLyrics = preloadedLyrics,
-                skipIfAlreadyInLibrary = false
+                skipIfAlreadyInLibrary = false,
+                knownStreamUrl = knownStreamUrl
             )
         }
     }
@@ -103,31 +113,77 @@ class SongDownloadManager(
     }
 
     /**
-     * Automatically downloads a streamed track in full in the background so it persists offline
-     * with all metadata, cover art, and synced lyrics — even if the user switches songs right away.
-     * Runs entirely inside [SongDownloadManager]'s independent SupervisorJob scope.
+     * Saves a streamed track into the local Library by harvesting bytes already cached in
+     * [StreamCacheManager].
+     *
+     * - When [requireCompleteCache] is true: only runs if 100% of the stream is already on disk
+     *   (0 extra network bytes).
+     * - When [minCacheFraction] is provided (e.g. 0.40f on track skip): only runs if strictly more
+     *   than 40% is already cached, fetching ONLY the missing remaining byte ranges.
+     * - When both are null/false (e.g. user explicitly favorited the playing song): saves in full
+     *   while still reusing all already-cached bytes.
      */
-    fun enqueueStreamAutoDownload(
+    fun enqueueStreamAutoSave(
         track: OnlineTrack,
+        streamAudioUrl: String?,
         preloadedLyrics: String? = null,
-        initialDelayMs: Long = 1_200L
+        requireCompleteCache: Boolean = false,
+        minCacheFraction: Float? = null,
+        initialDelayMs: Long = 0L
     ) {
         scope.launch {
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
             }
+            if (!streamAudioUrl.isNullOrBlank()) {
+                val progress = StreamCacheManager.inspectCacheProgress(context, streamAudioUrl)
+                if (requireCompleteCache && !progress.isComplete) {
+                    return@launch
+                }
+                if (minCacheFraction != null &&
+                    !progress.isComplete &&
+                    !progress.exceedsAutoSaveThreshold(minCacheFraction)
+                ) {
+                    return@launch
+                }
+            } else if (requireCompleteCache || minCacheFraction != null) {
+                return@launch
+            }
+
             enqueueOnlineTrackInternal(
                 track = track,
                 preloadedLyrics = preloadedLyrics,
-                skipIfAlreadyInLibrary = true
+                skipIfAlreadyInLibrary = true,
+                knownStreamUrl = streamAudioUrl
             )
         }
+    }
+
+    /**
+     * Legacy compatibility entry point for immediate favorite-triggered background saves
+     * (reuses any cached bytes in [StreamCacheManager] so nothing is downloaded twice).
+     */
+    fun enqueueStreamAutoDownload(
+        track: OnlineTrack,
+        preloadedLyrics: String? = null,
+        initialDelayMs: Long = 0L,
+        streamAudioUrl: String? = null
+    ) {
+        enqueueStreamAutoSave(
+            track = track,
+            streamAudioUrl = streamAudioUrl,
+            preloadedLyrics = preloadedLyrics,
+            requireCompleteCache = false,
+            minCacheFraction = null,
+            initialDelayMs = initialDelayMs
+        )
     }
 
     private suspend fun enqueueOnlineTrackInternal(
         track: OnlineTrack,
         preloadedLyrics: String?,
-        skipIfAlreadyInLibrary: Boolean
+        skipIfAlreadyInLibrary: Boolean,
+        knownStreamUrl: String? = null
     ) {
         val dedupKey = buildDedupKey(track)
         if (!inflightTrackKeys.add(dedupKey)) return
@@ -167,6 +223,9 @@ class SongDownloadManager(
             )
             preloadedLyrics?.trim()?.takeIf { it.isNotBlank() }?.let {
                 pendingTaskLyrics[taskId] = it
+            }
+            knownStreamUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
+                pendingTaskStreamUrls[taskId] = it
             }
             launchDownloadJob(taskId = taskId, knownTrack = track, dedupKey = dedupKey)
             launched = true
@@ -269,6 +328,7 @@ class SongDownloadManager(
 
     fun cancelDownload(taskId: Long) {
         activeJobs.remove(taskId)?.cancel()
+        pendingTaskStreamUrls.remove(taskId)
         scope.launch {
             musicRepository.downloadTaskDao.updateTaskState(
                 taskId = taskId,
@@ -281,6 +341,7 @@ class SongDownloadManager(
 
     fun deleteTask(taskId: Long) {
         activeJobs.remove(taskId)?.cancel()
+        pendingTaskStreamUrls.remove(taskId)
         scope.launch {
             musicRepository.downloadTaskDao.deleteTask(taskId)
         }
@@ -315,6 +376,7 @@ class SongDownloadManager(
                 )
             } finally {
                 activeJobs.remove(taskId)
+                pendingTaskStreamUrls.remove(taskId)
                 dedupKey?.let { inflightTrackKeys.remove(it) }
             }
         }
@@ -348,93 +410,175 @@ class SongDownloadManager(
         val trackUrl = resolvedTrack?.trackUrl?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Track not found in Afterlife catalog")
 
-        val preferredFormat = playbackPreferences?.getDownloadFormatOnce() ?: DownloadFormatOption.M4A
-        val fallbackExt = when (preferredFormat) {
-            DownloadFormatOption.M4A, DownloadFormatOption.ALAC -> "m4a"
-            DownloadFormatOption.FLAC -> "flac"
-            DownloadFormatOption.MP3 -> "mp3"
-        }
-        val downloadEndpointUrl = apiRepository.buildAudioEndpointUrl(
+        // Single unified Audio Quality shared identically with ExoPlayer streaming.
+        val unifiedQuality = playbackPreferences?.getAudioQualityOnce() ?: StreamingQualityMode.M4A
+        val fallbackExt = unifiedQuality.fallbackExtension
+
+        // Prefer the exact URL streamed into SimpleCache (if any) so cache keys match 100%.
+        val exactStreamUrl = pendingTaskStreamUrls.remove(taskId)
+        val downloadEndpointUrl = exactStreamUrl ?: apiRepository.buildAudioEndpointUrl(
             trackUrl = trackUrl,
-            format = preferredFormat.apiFormat,
+            format = unifiedQuality.apiFormat,
             fetchLyrics = false,
             enrichAlbumData = false
         )
         dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, progressPercent = 10)
 
-        // Step 2: Stream audio directly from /api/v1/track/download?url=<trackUrl>&format=<fmt>
-        val request = Request.Builder()
-            .url(downloadEndpointUrl)
-            .header("User-Agent", AfterLifeApiRepository.USER_AGENT)
-            .get()
-            .build()
-
         val tempFile = File(downloadDir, ".tmp_${taskId}_${System.currentTimeMillis()}.part")
         var detectedExtension = fallbackExt
 
-        try {
-            downloadClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Download server returned HTTP ${response.code}")
-                }
-                val body = response.body ?: throw IllegalStateException("Empty audio stream")
-                val totalBytes = body.contentLength()
-                val headerExt = extractExtensionFromHeaders(
-                    contentDisposition = response.header("Content-Disposition"),
-                    contentType = response.header("Content-Type")
+        var lastReportedPercent = 10
+        var lastReportTimeMs = SystemClock.elapsedRealtime()
+
+        suspend fun reportProgressThrottled(downloaded: Long, totalBytes: Long) {
+            val percent = if (totalBytes > 0L) {
+                10 + ((downloaded * 78L) / totalBytes).toInt().coerceIn(0, 78)
+            } else {
+                (lastReportedPercent + 4).coerceAtMost(85)
+            }
+            val now = SystemClock.elapsedRealtime()
+            val shouldEmit = (percent >= lastReportedPercent + PROGRESS_MIN_PERCENT_DELTA &&
+                now - lastReportTimeMs >= PROGRESS_MIN_INTERVAL_MS) ||
+                (percent >= 88 && percent > lastReportedPercent)
+            if (shouldEmit) {
+                lastReportedPercent = percent
+                lastReportTimeMs = now
+                dao.updateTaskState(
+                    taskId = taskId,
+                    status = DownloadStatus.DOWNLOADING,
+                    progressPercent = percent,
+                    bytesDownloaded = downloaded,
+                    totalBytes = totalBytes.coerceAtLeast(downloaded)
                 )
+            }
+        }
 
-                var downloaded = 0L
-                var lastReportedPercent = 10
-                var sniffedExt: String? = null
-
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var firstChunk = true
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            if (firstChunk) {
-                                sniffedExt = sniffAudioExtension(buffer, read)
-                                firstChunk = false
-                            }
-                            output.write(buffer, 0, read)
-                            downloaded += read
-
+        try {
+            // Step 2A: Cache-first path — reuse bytes already streamed/pre-warmed in SimpleCache.
+            // • 100% cached -> exports directly from disk (0 extra network bytes).
+            // • Partially cached (>0%) -> Media3 CacheWriter fetches ONLY the missing byte ranges.
+            val cacheProgress = StreamCacheManager.inspectCacheProgress(context, downloadEndpointUrl)
+            val exportedFromCache = if (cacheProgress.cachedBytes > 0L) {
+                runCatching {
+                    StreamCacheManager.completeAndExportToFile(
+                        context = context,
+                        audioUrl = downloadEndpointUrl,
+                        destFile = tempFile,
+                        allowNetworkCompletion = true,
+                        onProgress = { cachedBytes, totalBytes ->
+                            // CacheWriter callback is synchronous; emit throttled Room updates safely.
                             val percent = if (totalBytes > 0L) {
-                                10 + ((downloaded * 78L) / totalBytes).toInt().coerceIn(0, 78)
+                                10 + ((cachedBytes * 78L) / totalBytes).toInt().coerceIn(0, 78)
                             } else {
-                                (lastReportedPercent + 2).coerceAtMost(85)
+                                (lastReportedPercent + 4).coerceAtMost(85)
                             }
-                            if (percent >= lastReportedPercent + 3) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (percent >= lastReportedPercent + PROGRESS_MIN_PERCENT_DELTA &&
+                                now - lastReportTimeMs >= PROGRESS_MIN_INTERVAL_MS
+                            ) {
                                 lastReportedPercent = percent
-                                dao.updateTaskState(
-                                    taskId = taskId,
-                                    status = DownloadStatus.DOWNLOADING,
-                                    progressPercent = percent,
-                                    bytesDownloaded = downloaded,
-                                    totalBytes = totalBytes.coerceAtLeast(downloaded)
-                                )
+                                lastReportTimeMs = now
+                                scope.launch {
+                                    runCatching {
+                                        dao.updateTaskState(
+                                            taskId = taskId,
+                                            status = DownloadStatus.DOWNLOADING,
+                                            progressPercent = percent,
+                                            bytesDownloaded = cachedBytes,
+                                            totalBytes = totalBytes.coerceAtLeast(cachedBytes)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    Log.w(TAG, "StreamCache export fallback to direct download: ${e.message}")
+                    runCatching { tempFile.delete() }
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            if (exportedFromCache != null) {
+                detectedExtension = exportedFromCache.sniffedExtension ?: fallbackExt
+                Log.d(
+                    TAG,
+                    "Saved '${task.title}' via StreamCache (zeroNetwork=${exportedFromCache.usedZeroNetworkBytes}, ext=$detectedExtension)"
+                )
+            } else {
+                // Step 2B: Cold manual download (nothing in StreamCache yet) using the isolated
+                // downloadOkHttpClient so cover art and API traffic are never blocked.
+                val request = Request.Builder()
+                    .url(downloadEndpointUrl)
+                    .header("User-Agent", AfterLifeApiRepository.USER_AGENT)
+                    .get()
+                    .build()
+
+                downloadOkHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Download server returned HTTP ${response.code}")
+                    }
+                    val body = response.body ?: throw IllegalStateException("Empty audio stream")
+                    val totalBytes = body.contentLength()
+                    val headerExt = extractExtensionFromHeaders(
+                        contentDisposition = response.header("Content-Disposition"),
+                        contentType = response.header("Content-Type")
+                    )
+
+                    var downloaded = 0L
+                    var sniffedExt: String? = null
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var firstChunk = true
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                if (firstChunk) {
+                                    sniffedExt = StreamCacheManager.sniffAudioExtension(buffer, read)
+                                    firstChunk = false
+                                }
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                reportProgressThrottled(downloaded, totalBytes)
                             }
                         }
                     }
-                }
 
-                if (downloaded < 4_096L) {
-                    throw IllegalStateException("Downloaded audio stream was incomplete")
+                    if (downloaded < 4_096L) {
+                        throw IllegalStateException("Downloaded audio stream was incomplete")
+                    }
+                    // Prefer magic-byte container detection over ambiguous HTTP headers so
+                    // MP4-wrapped AAC stays `.m4a` (full tag embedding) and raw ADTS stays `.aac`.
+                    detectedExtension = sniffedExt ?: headerExt ?: fallbackExt
                 }
-                detectedExtension = headerExt ?: sniffedExt ?: fallbackExt
             }
         } catch (e: Exception) {
             tempFile.delete()
             throw e
         }
 
-        // Step 3: Move to clean filename, fetch metadata/cover/lyrics, embed & register in Room.
+        // Step 3: Move to clean filename, reuse cached cover & synced lyrics when already available,
+        // embed tags/cover/lyrics on-device, publish to Music/AfterLife, and register in Room.
         dao.updateTaskState(taskId, DownloadStatus.TAGGING, progressPercent = 90)
 
-        val metaDetails = apiRepository.getTrackMetadata(trackUrl, fetchLyrics = true)
+        val userQueuedLyrics = pendingTaskLyrics.remove(taskId)?.trim()?.takeIf { it.isNotBlank() }
+        val hasPreloadedSyncedLyrics = userQueuedLyrics != null &&
+            LyricsParser.parse(userQueuedLyrics).isSynced
+        val hasCoreMetadata = resolvedTrack.title.isNotBlank() &&
+            resolvedTrack.artists.isNotBlank() &&
+            !resolvedTrack.coverUrl.isNullOrBlank()
+
+        // Skip redundant metadata API round-trip when streaming already resolved core metadata
+        // AND time-synced LRC lyrics.
+        val metaDetails = if (hasCoreMetadata && hasPreloadedSyncedLyrics) {
+            null
+        } else {
+            apiRepository.getTrackMetadata(trackUrl, fetchLyrics = !hasPreloadedSyncedLyrics)
+        }
 
         val finalTitle = metaDetails?.title ?: resolvedTrack.title.ifBlank { task.title }
         val finalArtist = metaDetails?.artist ?: resolvedTrack.artists.ifBlank { task.artist }
@@ -449,12 +593,13 @@ class SongDownloadManager(
             tempFile.delete()
         }
 
+        // Checks Coil's local disk cache first (0 extra network bytes) before falling back to the
+        // isolated Cover Art OkHttpClient.
         val localCoverPath = apiRepository.downloadCoverArtToLocal(
             coverUrl = finalCoverUrl,
             cacheKey = "dl_${resolvedTrack.id}_$taskId"
         )
 
-        val userQueuedLyrics = pendingTaskLyrics.remove(taskId)
         val finalLyrics = resolveBestDownloadLyrics(
             userQueued = userQueuedLyrics,
             apiLyrics = metaDetails?.lyrics,
@@ -580,37 +725,13 @@ class SongDownloadManager(
         return when {
             "flac" in ct -> "flac"
             "mpeg" in ct || "mp3" in ct -> "mp3"
-            "mp4" in ct || "m4a" in ct || "aac" in ct -> "m4a"
+            "mp4" in ct || "m4a" in ct -> "m4a"
+            "aac" in ct -> "aac"
             "opus" in ct -> "opus"
             "ogg" in ct -> "ogg"
             "wav" in ct -> "wav"
             else -> null
         }
-    }
-
-    private fun sniffAudioExtension(bytes: ByteArray, length: Int): String? {
-        if (length < 4) return null
-        // FLAC: "fLaC"
-        if (bytes[0] == 0x66.toByte() && bytes[1] == 0x4C.toByte() &&
-            bytes[2] == 0x61.toByte() && bytes[3] == 0x43.toByte()
-        ) return "flac"
-        // OGG/OPUS: "OggS"
-        if (bytes[0] == 0x4F.toByte() && bytes[1] == 0x67.toByte() &&
-            bytes[2] == 0x67.toByte() && bytes[3] == 0x53.toByte()
-        ) return "ogg"
-        // MP3: "ID3" or sync word 0xFF 0xFB / 0xFF 0xF3 / 0xFF 0xF2
-        if ((bytes[0] == 0x49.toByte() && bytes[1] == 0x44.toByte() && bytes[2] == 0x33.toByte()) ||
-            (bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xE0) == 0xE0)
-        ) return "mp3"
-        // WAV: "RIFF"
-        if (bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
-            bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte()
-        ) return "wav"
-        // MP4/M4A: "ftyp" at offset 4
-        if (length >= 8 && bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
-            bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
-        ) return "m4a"
-        return null
     }
 
     private fun sanitizeFileName(raw: String): String {
@@ -633,6 +754,9 @@ class SongDownloadManager(
 
     companion object {
         private const val TAG = "SongDownloadManager"
+        const val MAX_CONCURRENT_DOWNLOADS = 1
+        private const val PROGRESS_MIN_PERCENT_DELTA = 8
+        private const val PROGRESS_MIN_INTERVAL_MS = 500L
         private val VALID_AUDIO_EXTENSIONS = setOf("flac", "m4a", "mp3", "ogg", "opus", "wav", "aac", "aiff")
     }
 }

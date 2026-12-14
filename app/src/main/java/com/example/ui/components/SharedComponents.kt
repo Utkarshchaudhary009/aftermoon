@@ -51,10 +51,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +99,21 @@ private enum class ArtworkVisualState {
     LOADING,
     LOADED,
     FALLBACK
+}
+
+/**
+ * Incremented at the app root whenever network connectivity reconnects so any remote covers
+ * that previously settled into [ArtworkVisualState.FALLBACK] automatically retry loading.
+ */
+val LocalArtworkRetryEpoch = compositionLocalOf { 0 }
+
+private const val MAX_ARTWORK_AUTO_RETRIES = 2
+private val ARTWORK_RETRY_DELAYS_MS = longArrayOf(1_500L, 3_500L)
+
+private fun isRemoteHttpArtwork(model: Any?): Boolean {
+    val raw = model as? String ?: return false
+    return raw.startsWith("http://", ignoreCase = true) ||
+        raw.startsWith("https://", ignoreCase = true)
 }
 
 private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any? {
@@ -228,6 +247,12 @@ fun AlbumArtwork(
     val effectiveSeed = remember(fallbackSeed, modelKey) {
         fallbackSeed.ifBlank { modelKey.ifBlank { "album_art" } }
     }
+    val isRemoteModel = remember(model) { isRemoteHttpArtwork(model) }
+    val networkRetryEpoch = LocalArtworkRetryEpoch.current
+    var retryAttempt by remember(modelKey) { mutableIntStateOf(0) }
+    var pendingRetryTrigger by remember(modelKey) { mutableIntStateOf(0) }
+    var lastHandledEpoch by remember(modelKey) { mutableIntStateOf(networkRetryEpoch) }
+
     val isAlreadyInMemoryCache = remember(context, model, modelKey, tier) {
         if (model == null || modelKey.isEmpty()) {
             false
@@ -235,7 +260,15 @@ fun AlbumArtwork(
             context.imageLoader.memoryCache?.get(MemoryCache.Key("${modelKey}_${tier.name}")) != null
         }
     }
-    val request = remember(context, model, modelKey, tier, remoteUrl, isAlreadyInMemoryCache) {
+    val request = remember(
+        context,
+        model,
+        modelKey,
+        tier,
+        remoteUrl,
+        isAlreadyInMemoryCache,
+        retryAttempt
+    ) {
         model?.let { data ->
             ImageRequest.Builder(context)
                 .data(data)
@@ -244,6 +277,9 @@ fun AlbumArtwork(
                 .bitmapConfig(Bitmap.Config.RGB_565)
                 .memoryCacheKey("${modelKey}_${tier.name}")
                 .apply {
+                    if (retryAttempt > 0) {
+                        setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
+                    }
                     when (tier) {
                         ArtworkTier.HERO -> {
                             val previewTier = if (!remoteUrl.isNullOrBlank()) {
@@ -277,6 +313,25 @@ fun AlbumArtwork(
                 else -> ArtworkVisualState.LOADING
             }
         )
+    }
+
+    LaunchedEffect(modelKey, pendingRetryTrigger) {
+        if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
+        val delayMs = ARTWORK_RETRY_DELAYS_MS
+            .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
+        delay(delayMs)
+        retryAttempt = pendingRetryTrigger
+    }
+
+    LaunchedEffect(networkRetryEpoch, modelKey) {
+        if (networkRetryEpoch > lastHandledEpoch) {
+            lastHandledEpoch = networkRetryEpoch
+            if (isRemoteModel && visualState == ArtworkVisualState.FALLBACK) {
+                visualState = ArtworkVisualState.LOADING
+                pendingRetryTrigger = 0
+                retryAttempt += 1
+            }
+        }
     }
 
     Surface(
@@ -316,7 +371,14 @@ fun AlbumArtwork(
                         }
                     },
                     onSuccess = { visualState = ArtworkVisualState.LOADED },
-                    onError = { visualState = ArtworkVisualState.FALLBACK },
+                    onError = {
+                        if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
+                            visualState = ArtworkVisualState.LOADING
+                            pendingRetryTrigger += 1
+                        } else {
+                            visualState = ArtworkVisualState.FALLBACK
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -355,10 +417,25 @@ fun ArtworkBannerImage(
     val cacheKey = remember(modelKey, decodeWidthPx, decodeHeightPx) {
         if (modelKey.isEmpty()) "" else "${modelKey}_BANNER_${decodeWidthPx}x${decodeHeightPx}"
     }
+    val isRemoteModel = remember(model) { isRemoteHttpArtwork(model) }
+    val networkRetryEpoch = LocalArtworkRetryEpoch.current
+    var retryAttempt by remember(modelKey) { mutableIntStateOf(0) }
+    var pendingRetryTrigger by remember(modelKey) { mutableIntStateOf(0) }
+    var lastHandledEpoch by remember(modelKey) { mutableIntStateOf(networkRetryEpoch) }
+
     val isAlreadyInMemoryCache = remember(context, cacheKey) {
         cacheKey.isNotEmpty() && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
     }
-    val request = remember(context, model, cacheKey, decodeWidthPx, decodeHeightPx, crossfadeMs, isAlreadyInMemoryCache) {
+    val request = remember(
+        context,
+        model,
+        cacheKey,
+        decodeWidthPx,
+        decodeHeightPx,
+        crossfadeMs,
+        isAlreadyInMemoryCache,
+        retryAttempt
+    ) {
         model?.let { data ->
             ImageRequest.Builder(context)
                 .data(data)
@@ -366,6 +443,11 @@ fun ArtworkBannerImage(
                 .precision(Precision.INEXACT)
                 .bitmapConfig(Bitmap.Config.RGB_565)
                 .memoryCacheKey(cacheKey)
+                .apply {
+                    if (retryAttempt > 0) {
+                        setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
+                    }
+                }
                 .crossfade(if (isAlreadyInMemoryCache || crossfadeMs <= 0) 0 else crossfadeMs)
                 .build()
         }
@@ -380,6 +462,25 @@ fun ArtworkBannerImage(
                 else -> ArtworkVisualState.LOADING
             }
         )
+    }
+
+    LaunchedEffect(modelKey, pendingRetryTrigger) {
+        if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
+        val delayMs = ARTWORK_RETRY_DELAYS_MS
+            .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
+        delay(delayMs)
+        retryAttempt = pendingRetryTrigger
+    }
+
+    LaunchedEffect(networkRetryEpoch, modelKey) {
+        if (networkRetryEpoch > lastHandledEpoch) {
+            lastHandledEpoch = networkRetryEpoch
+            if (isRemoteModel && visualState == ArtworkVisualState.FALLBACK) {
+                visualState = ArtworkVisualState.LOADING
+                pendingRetryTrigger = 0
+                retryAttempt += 1
+            }
+        }
     }
 
     Box(modifier = modifier.clip(shape)) {
@@ -413,7 +514,14 @@ fun ArtworkBannerImage(
                     }
                 },
                 onSuccess = { visualState = ArtworkVisualState.LOADED },
-                onError = { visualState = ArtworkVisualState.FALLBACK },
+                onError = {
+                    if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
+                        visualState = ArtworkVisualState.LOADING
+                        pendingRetryTrigger += 1
+                    } else {
+                        visualState = ArtworkVisualState.FALLBACK
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }
