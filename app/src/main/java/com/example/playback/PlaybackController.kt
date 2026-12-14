@@ -965,7 +965,8 @@ class PlaybackController(
                         previous.title != updated.title ||
                         previous.artist != updated.artist ||
                         previous.album != updated.album ||
-                        previous.coverArtPath != updated.coverArtPath
+                        previous.coverArtPath != updated.coverArtPath ||
+                        previous.remoteCoverUrl != updated.remoteCoverUrl
                     if (mediaItemChanged && controller != null && i < controller.mediaItemCount) {
                         val item = withContext(Dispatchers.IO) { buildMediaItem(updated) }
                         controller.replaceMediaItem(i, item)
@@ -1180,34 +1181,20 @@ class PlaybackController(
     }
 
     private fun buildMediaItem(track: TrackEntity): MediaItem {
+        val cleanTitle = track.title.trim().ifBlank { "Untitled" }
+        val cleanArtist = track.artist.trim().ifBlank { "Unknown Artist" }
         val metadataBuilder = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setArtist(track.artist)
-            .setAlbumTitle(track.album.ifBlank { null })
+            .setTitle(cleanTitle)
+            .setArtist(cleanArtist)
+            .setAlbumTitle(track.album.trim().ifBlank { null })
 
         // Never embed raw image bytes into MediaItems: queueing hundreds of tracks would copy
         // megabytes of artwork across Binder IPC. Pass only a lightweight URI so PlaybackService's
         // bounded BitmapLoader decodes notification art lazily for the single active track.
-        val coverPath = track.coverArtPath?.trim()
-        if (!coverPath.isNullOrBlank()) {
-            val artworkUri: Uri? = when {
-                coverPath.startsWith("http://", ignoreCase = true) ||
-                    coverPath.startsWith("https://", ignoreCase = true) ||
-                    coverPath.startsWith("content://", ignoreCase = true) -> Uri.parse(coverPath)
-                coverPath.startsWith("file://", ignoreCase = true) -> {
-                    val path = Uri.parse(coverPath).path
-                    val file = path?.let(::File)
-                    if (file != null && file.exists()) Uri.fromFile(file) else null
-                }
-                else -> {
-                    val file = File(coverPath)
-                    if (file.exists()) Uri.fromFile(file) else null
-                }
-            }
-            if (artworkUri != null) {
-                metadataBuilder.setArtworkUri(artworkUri)
-            }
-        }
+        val resolvedArtworkUri: Uri = resolveArtworkUri(track.coverArtPath)
+            ?: resolveArtworkUri(track.remoteCoverUrl)
+            ?: NotificationArtworkFallback.buildFallbackUri(cleanTitle, cleanArtist)
+        metadataBuilder.setArtworkUri(resolvedArtworkUri)
 
         val uri = Uri.parse(track.audioUri)
         val builder = MediaItem.Builder()
@@ -1225,6 +1212,24 @@ class PlaybackController(
         }
 
         return builder.build()
+    }
+
+    private fun resolveArtworkUri(rawPath: String?): Uri? {
+        val candidate = rawPath?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return when {
+            candidate.startsWith("http://", ignoreCase = true) ||
+                candidate.startsWith("https://", ignoreCase = true) ||
+                candidate.startsWith("content://", ignoreCase = true) -> Uri.parse(candidate)
+            candidate.startsWith("file://", ignoreCase = true) -> {
+                val path = Uri.parse(candidate).path
+                val file = path?.let(::File)
+                if (file != null && file.exists()) Uri.fromFile(file) else null
+            }
+            else -> {
+                val file = File(candidate)
+                if (file.exists()) Uri.fromFile(file) else null
+            }
+        }
     }
 
     private fun inferStreamMimeType(uri: Uri): String? {

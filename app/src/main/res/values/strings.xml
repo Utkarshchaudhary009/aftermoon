@@ -47,6 +47,13 @@
     <!-- Playback & Notifications -->
     <string name="notification_channel_name">Audio Playback</string>
     <string name="notification_channel_description">Persistent controls for background music playback</string>
+    <string name="notif_action_add_favorite">Add to Favorites</string>
+    <string name="notif_action_remove_favorite">Remove from Favorites</string>
+    <string name="notif_action_repeat_off">Repeat Off</string>
+    <string name="notif_action_repeat_all">Repeat All</string>
+    <string name="notif_action_repeat_one">Repeat One</string>
+    <string name="notif_action_shuffle_on">Shuffle On</string>
+    <string name="notif_action_shuffle_off">Shuffle Off</string>
     <string name="now_playing">Now Playing</string>
     <string name="up_next_queue">Up Next</string>
     <string name="cd_play">Play</string>

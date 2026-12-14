@@ -9,9 +9,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -19,22 +22,20 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.example.AfterLifeApplication
 import com.example.MainActivity
 import com.example.R
-import com.example.data.api.AfterLifeApiRepository
+import com.example.data.local.RepeatModeState
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.ListeningExecutorService
 import com.google.common.util.concurrent.MoreExecutors
-import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import com.example.AfterLifeApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,20 +43,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import kotlin.math.max
 
 /**
  * Dedicated Android Foreground MediaSessionService backed by Jetpack Media3 ExoPlayer.
  * Ensures smooth background audio playback and direct HTTP 206 byte-range streaming without
- * downloading full files, automatic audio focus & headphone-unplug handling, shuffle/repeat
- * state synchronization, and a persistent MediaStyle notification with low-memory 256px RGB_565
- * artwork loading.
+ * downloading full files, automatic audio focus & headphone-unplug handling, shuffle/repeat/
+ * favorite live synchronization, and a Spotify-inspired Android 13+ Material You MediaStyle
+ * notification card with branded emblem, crisp custom action buttons, and guaranteed full-bleed
+ * artwork.
  */
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var bitmapLoaderExecutor: ListeningExecutorService? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var isCurrentTrackFavorite: Boolean = false
+    private var favoriteByTrackId: Map<Long, Boolean> = emptyMap()
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -123,10 +135,14 @@ class PlaybackService : MediaSessionService() {
             )
         )
 
-        mediaSession = MediaSession.Builder(this, player)
+        val sessionCallback = AfterLifeMediaSessionCallback()
+        val session = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivityPendingIntent)
             .setBitmapLoader(boundedBitmapLoader)
+            .setCallback(sessionCallback)
+            .setMediaButtonPreferences(buildNotificationButtons(player))
             .build()
+        mediaSession = session
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(CHANNEL_ID)
@@ -135,14 +151,59 @@ class PlaybackService : MediaSessionService() {
         notificationProvider.setSmallIcon(R.drawable.ic_notification_music)
         setMediaNotificationProvider(notificationProvider)
 
-        val prefs = (application as? AfterLifeApplication)?.container?.playbackPreferences
-        if (prefs != null) {
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                syncFavoriteForActiveMediaItem(player)
+                refreshNotificationButtons()
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshNotificationButtons()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshNotificationButtons()
+            }
+        })
+
+        val container = (application as? AfterLifeApplication)?.container
+        if (container != null) {
             serviceScope.launch {
-                prefs.settingsFlow
+                container.playbackPreferences.settingsFlow
                     .map { it.pauseOnHeadsetDisconnect }
                     .distinctUntilChanged()
                     .collect { pauseOnDisconnect ->
                         player.setHandleAudioBecomingNoisy(pauseOnDisconnect)
+                    }
+            }
+
+            // Keep the notification Favorite button live-synced with Room DB updates
+            serviceScope.launch {
+                container.musicRepository.allTracks
+                    .map { tracks -> tracks.associate { it.id to it.isFavorite } }
+                    .distinctUntilChanged()
+                    .collect { map ->
+                        favoriteByTrackId = map
+                        val changed = syncFavoriteForActiveMediaItem(player)
+                        if (changed) {
+                            refreshNotificationButtons()
+                        }
+                    }
+            }
+
+            // Also observe PlaybackController state so streaming tracks (negative IDs) stay synced
+            serviceScope.launch {
+                container.playbackController.uiState
+                    .map { state -> state.currentTrack?.id to (state.currentTrack?.isFavorite == true) }
+                    .distinctUntilChanged()
+                    .collect { (trackId, fav) ->
+                        val activeId = player.currentMediaItem?.mediaId?.toLongOrNull()
+                        if (trackId != null && activeId != null && trackId == activeId) {
+                            if (isCurrentTrackFavorite != fav) {
+                                isCurrentTrackFavorite = fav
+                                refreshNotificationButtons()
+                            }
+                        }
                     }
             }
         }
@@ -169,6 +230,194 @@ class PlaybackService : MediaSessionService() {
         bitmapLoaderExecutor = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    @OptIn(UnstableApi::class)
+    private inner class AfterLifeMediaSessionCallback : MediaSession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setMediaButtonPreferences(buildNotificationButtons(session.player))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                ACTION_TOGGLE_FAVORITE -> handleToggleFavorite(session.player)
+                ACTION_CYCLE_REPEAT -> handleCycleRepeat(session.player)
+                ACTION_TOGGLE_SHUFFLE -> handleToggleShuffle(session.player)
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun buildNotificationButtons(player: Player): List<CommandButton> {
+        val favoriteButton = if (isCurrentTrackFavorite) {
+            CommandButton.Builder(CommandButton.ICON_CHECK_CIRCLE_FILLED)
+                .setCustomIconResId(R.drawable.ic_notif_favorite_added)
+                .setDisplayName(getString(R.string.notif_action_remove_favorite))
+                .setSessionCommand(SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+        } else {
+            CommandButton.Builder(CommandButton.ICON_PLUS_CIRCLE_UNFILLED)
+                .setCustomIconResId(R.drawable.ic_notif_favorite_add)
+                .setDisplayName(getString(R.string.notif_action_add_favorite))
+                .setSessionCommand(SessionCommand(ACTION_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+        }
+
+        val repeatButton = when (player.repeatMode) {
+            Player.REPEAT_MODE_ALL -> CommandButton.Builder(CommandButton.ICON_REPEAT_ALL)
+                .setCustomIconResId(R.drawable.ic_notif_repeat_all)
+                .setDisplayName(getString(R.string.notif_action_repeat_all))
+                .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+            Player.REPEAT_MODE_ONE -> CommandButton.Builder(CommandButton.ICON_REPEAT_ONE)
+                .setCustomIconResId(R.drawable.ic_notif_repeat_one)
+                .setDisplayName(getString(R.string.notif_action_repeat_one))
+                .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+            else -> CommandButton.Builder(CommandButton.ICON_REPEAT_OFF)
+                .setCustomIconResId(R.drawable.ic_notif_repeat_off)
+                .setDisplayName(getString(R.string.notif_action_repeat_off))
+                .setSessionCommand(SessionCommand(ACTION_CYCLE_REPEAT, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+        }
+
+        val shuffleButton = if (player.shuffleModeEnabled) {
+            CommandButton.Builder(CommandButton.ICON_SHUFFLE_ON)
+                .setCustomIconResId(R.drawable.ic_notif_shuffle_on)
+                .setDisplayName(getString(R.string.notif_action_shuffle_on))
+                .setSessionCommand(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+        } else {
+            CommandButton.Builder(CommandButton.ICON_SHUFFLE_OFF)
+                .setCustomIconResId(R.drawable.ic_notif_shuffle_off)
+                .setDisplayName(getString(R.string.notif_action_shuffle_off))
+                .setSessionCommand(SessionCommand(ACTION_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setEnabled(true)
+                .build()
+        }
+
+        // Order prioritized for Android 13+ MediaStyle card (Spotify-inspired):
+        // Favorite (⊕ / ✓) + Repeat (↻ / ↻1) sit cleanly beside transport controls, with Shuffle
+        // automatically promoted whenever the backward slot isn't needed or on wider surfaces.
+        return listOf(favoriteButton, repeatButton, shuffleButton)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun refreshNotificationButtons() {
+        val session = mediaSession ?: return
+        session.setMediaButtonPreferences(buildNotificationButtons(session.player))
+    }
+
+    private fun syncFavoriteForActiveMediaItem(player: Player): Boolean {
+        val activeId = player.currentMediaItem?.mediaId?.toLongOrNull()
+        val container = (application as? AfterLifeApplication)?.container
+        val resolved = when {
+            activeId == null -> false
+            activeId > 0L -> favoriteByTrackId[activeId]
+                ?: (container?.playbackController?.uiState?.value?.currentTrack
+                    ?.takeIf { it.id == activeId }?.isFavorite == true)
+            else -> container?.playbackController?.uiState?.value?.currentTrack
+                ?.takeIf { it.id == activeId }?.isFavorite == true
+        }
+        val changed = resolved != isCurrentTrackFavorite
+        isCurrentTrackFavorite = resolved
+        return changed
+    }
+
+    private fun handleToggleFavorite(player: Player) {
+        val activeId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val newFavorite = !isCurrentTrackFavorite
+        isCurrentTrackFavorite = newFavorite
+        refreshNotificationButtons()
+
+        val container = (application as? AfterLifeApplication)?.container ?: return
+        serviceScope.launch {
+            val currentTrack = container.playbackController.uiState.value.currentTrack
+                ?.takeIf { it.id == activeId }
+            if (activeId > 0L) {
+                runCatching { container.musicRepository.setFavorite(activeId, newFavorite) }
+                if (currentTrack != null) {
+                    container.playbackController.onTrackUpdated(
+                        currentTrack.copy(
+                            isFavorite = newFavorite,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            } else if (currentTrack != null) {
+                container.playbackController.onTrackUpdated(
+                    currentTrack.copy(isFavorite = newFavorite)
+                )
+            }
+        }
+    }
+
+    private fun handleCycleRepeat(player: Player) {
+        val nextPlayerMode = when (player.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        player.repeatMode = nextPlayerMode
+        refreshNotificationButtons()
+
+        val nextState = when (nextPlayerMode) {
+            Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
+            Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
+            else -> RepeatModeState.OFF
+        }
+        val prefs = (application as? AfterLifeApplication)?.container?.playbackPreferences
+        if (prefs != null) {
+            serviceScope.launch {
+                runCatching { prefs.setRepeatMode(nextState) }
+            }
+        }
+    }
+
+    private fun handleToggleShuffle(player: Player) {
+        val nextShuffle = !player.shuffleModeEnabled
+        player.shuffleModeEnabled = nextShuffle
+        refreshNotificationButtons()
+
+        val prefs = (application as? AfterLifeApplication)?.container?.playbackPreferences
+        if (prefs != null) {
+            serviceScope.launch {
+                runCatching { prefs.setShuffleEnabled(nextShuffle) }
+            }
+        }
     }
 
     private fun createNotificationChannelIfNeeded() {
@@ -203,16 +452,35 @@ class PlaybackService : MediaSessionService() {
         override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
             return executor.submit(Callable {
                 decodeSampledBytes(data)
-                    ?: throw IOException("Could not decode artwork bytes")
+                    ?: NotificationArtworkFallback.renderAtmosphericBackdrop(
+                        seed = data.size.toString(),
+                        sizePx = maxDimensionPx,
+                        config = bitmapConfig
+                    )
             })
         }
 
         override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
             return executor.submit(Callable {
-                val bytes = readUriBytes(uri)
-                    ?: throw IOException("Could not read artwork URI: $uri")
-                decodeSampledBytes(bytes)
-                    ?: throw IOException("Could not decode artwork URI: $uri")
+                if (NotificationArtworkFallback.isFallbackUri(uri)) {
+                    val seed = uri.getQueryParameter("seed").orEmpty().ifBlank { uri.toString() }
+                    return@Callable NotificationArtworkFallback.renderAtmosphericBackdrop(
+                        seed = seed,
+                        sizePx = maxDimensionPx,
+                        config = bitmapConfig
+                    )
+                }
+                val decoded = runCatching {
+                    val bytes = readUriBytes(uri) ?: return@runCatching null
+                    decodeSampledBytes(bytes)
+                }.getOrNull()
+
+                // Never fail into an empty gray notification card if a remote cover fails offline
+                decoded ?: NotificationArtworkFallback.renderAtmosphericBackdrop(
+                    seed = uri.toString(),
+                    sizePx = maxDimensionPx,
+                    config = bitmapConfig
+                )
             })
         }
 
@@ -287,6 +555,8 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val CHANNEL_ID = "afterlife_media_playback"
         const val EXTRA_OPEN_NOW_PLAYING = "extra_open_now_playing"
-        private const val NOTIFICATION_ARTWORK_MAX_PX = 512
+        const val ACTION_TOGGLE_FAVORITE = "com.example.afterlife.ACTION_TOGGLE_FAVORITE"
+        const val ACTION_CYCLE_REPEAT = "com.example.afterlife.ACTION_CYCLE_REPEAT"
+        const val ACTION_TOGGLE_SHUFFLE = "com.example.afterlife.ACTION_TOGGLE_SHUFFLE"
     }
 }
