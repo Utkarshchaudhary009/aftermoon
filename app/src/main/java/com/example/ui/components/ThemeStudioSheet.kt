@@ -1,6 +1,16 @@
 package com.example.ui.components
 
 import android.graphics.Color as AndroidColor
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -64,6 +74,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -276,24 +287,44 @@ fun ThemeStudioBottomSheet(
                                 ThemeBaseCanvas.MIDNIGHT_SLATE -> MidnightSlateCanvas
                                 ThemeBaseCanvas.AMOLED -> AmoledCanvas
                             }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) {
+                            val tileBg by animateColorAsState(
+                                targetValue = if (selected) {
                                     MaterialTheme.colorScheme.primaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainer
                                 },
+                                animationSpec = tween(220),
+                                label = "canvas_bg_${canvas.id}"
+                            )
+                            val tileBorder by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                                animationSpec = tween(220),
+                                label = "canvas_border_${canvas.id}"
+                            )
+                            val tileFg by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                animationSpec = tween(220),
+                                label = "canvas_fg_${canvas.id}"
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = tileBg,
                                 border = BorderStroke(
                                     width = if (selected) 1.5.dp else 0.75.dp,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    }
+                                    color = tileBorder
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .tactilePressScale(pressedScale = 0.94f)
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -322,11 +353,7 @@ fun ThemeStudioBottomSheet(
                                         text = canvas.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        color = tileFg,
                                         maxLines = 1
                                     )
                                 }
@@ -403,9 +430,22 @@ fun ThemeStudioBottomSheet(
                         ) {
                             ThemeStudioSwatches.forEachIndexed { idx, swatch ->
                                 val isMatch = swatch.toArgb() == currentColor.toArgb()
+                                val swatchScale by animateFloatAsState(
+                                    targetValue = if (isMatch) 1.14f else 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.55f,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "swatch_scale_$idx"
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
+                                        .graphicsLayer {
+                                            scaleX = swatchScale
+                                            scaleY = swatchScale
+                                        }
+                                        .tactilePressScale(pressedScale = 0.88f)
                                         .clip(CircleShape)
                                         .background(swatch)
                                         .border(
@@ -428,7 +468,18 @@ fun ThemeStudioBottomSheet(
                                         .testTag("theme_swatch_$idx"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (isMatch) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = isMatch,
+                                        enter = scaleIn(
+                                            initialScale = 0.4f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.52f,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        ) + fadeIn(tween(120)),
+                                        exit = scaleOut(targetScale = 0.4f, animationSpec = tween(100)) +
+                                            fadeOut(tween(100))
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Filled.Check,
                                             contentDescription = null,
@@ -498,7 +549,16 @@ fun ThemeStudioBottomSheet(
                     )
                 }
 
-                // Save & Apply CTA
+                val saveBg by animateColorAsState(
+                    targetValue = previewScheme.primary,
+                    animationSpec = tween(220),
+                    label = "theme_save_bg"
+                )
+                val saveFg by animateColorAsState(
+                    targetValue = previewScheme.onPrimary,
+                    animationSpec = tween(220),
+                    label = "theme_save_fg"
+                )
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -507,12 +567,13 @@ fun ThemeStudioBottomSheet(
                     },
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = previewScheme.primary,
-                        contentColor = previewScheme.onPrimary
+                        containerColor = saveBg,
+                        contentColor = saveFg
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
+                        .tactilePressScale(pressedScale = 0.965f)
                         .testTag("theme_studio_save_btn")
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -533,10 +594,21 @@ private fun ThemeLivePreviewCard(
     themeLabel: String,
     modifier: Modifier = Modifier
 ) {
+    val bgColor by animateColorAsState(MaterialTheme.colorScheme.background, tween(240), label = "prev_bg")
+    val onBgColor by animateColorAsState(MaterialTheme.colorScheme.onBackground, tween(240), label = "prev_on_bg")
+    val outlineColor by animateColorAsState(MaterialTheme.colorScheme.outlineVariant, tween(240), label = "prev_outline")
+    val primaryColor by animateColorAsState(MaterialTheme.colorScheme.primary, tween(240), label = "prev_primary")
+    val onPrimaryColor by animateColorAsState(MaterialTheme.colorScheme.onPrimary, tween(240), label = "prev_on_primary")
+    val primaryContainerColor by animateColorAsState(MaterialTheme.colorScheme.primaryContainer, tween(240), label = "prev_pc")
+    val onPrimaryContainerColor by animateColorAsState(MaterialTheme.colorScheme.onPrimaryContainer, tween(240), label = "prev_on_pc")
+    val surfaceContainerColor by animateColorAsState(MaterialTheme.colorScheme.surfaceContainer, tween(240), label = "prev_sc")
+    val onSurfaceColor by animateColorAsState(MaterialTheme.colorScheme.onSurface, tween(240), label = "prev_on_s")
+    val onSurfaceVariantColor by animateColorAsState(MaterialTheme.colorScheme.onSurfaceVariant, tween(240), label = "prev_on_sv")
+
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = bgColor,
+        border = BorderStroke(1.dp, outlineColor),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -554,7 +626,7 @@ private fun ThemeLivePreviewCard(
                     text = themeLabel.ifBlank { "Custom Theme" },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = onBgColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -562,13 +634,13 @@ private fun ThemeLivePreviewCard(
                 Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer
+                    color = primaryContainerColor
                 ) {
                     Text(
                         text = "Live Preview",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = onPrimaryContainerColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -576,7 +648,7 @@ private fun ThemeLivePreviewCard(
                 Icon(
                     imageVector = Icons.Filled.Search,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = onSurfaceVariantColor,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -584,7 +656,7 @@ private fun ThemeLivePreviewCard(
             // Mini Now Playing row preview
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = surfaceContainerColor,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -600,8 +672,8 @@ private fun ThemeLivePreviewCard(
                             .background(
                                 Brush.linearGradient(
                                     listOf(
-                                        MaterialTheme.colorScheme.primary,
-                                        MaterialTheme.colorScheme.primaryContainer
+                                        primaryColor,
+                                        primaryContainerColor
                                     )
                                 )
                             )
@@ -612,24 +684,24 @@ private fun ThemeLivePreviewCard(
                             text = "Midnight Drive",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = onSurfaceColor
                         )
                         Text(
                             text = "AfterLife Session · 3:42",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = onSurfaceVariantColor
                         )
                     }
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = primaryColor,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
+                                tint = onPrimaryColor,
                                 modifier = Modifier.size(18.dp)
                             )
                         }

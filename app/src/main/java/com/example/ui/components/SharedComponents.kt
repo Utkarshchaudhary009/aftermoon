@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -686,43 +687,43 @@ fun AnimatedEqualizerBars(
     color: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bar1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bar2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bar3"
-    )
-    val bar4 by transition.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
-        label = "bar4"
-    )
+    val barFractions: List<Float> = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bar1"
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.30f,
+            animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bar2"
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(360, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bar3"
+        )
+        val bar4 by transition.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(460, easing = LinearEasing), RepeatMode.Reverse),
+            label = "bar4"
+        )
+        listOf(bar1, bar2, bar3, bar4)
+    } else {
+        listOf(0.40f, 0.75f, 0.55f, 0.35f)
+    }
 
     Row(
         modifier = modifier.height(14.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        listOf(
-            if (isPlaying) bar1 else 0.40f,
-            if (isPlaying) bar2 else 0.75f,
-            if (isPlaying) bar3 else 0.55f,
-            if (isPlaying) bar4 else 0.35f
-        ).forEach { fraction ->
+        barFractions.forEach { fraction ->
             Box(
                 modifier = Modifier
                     .width(2.5.dp)
@@ -771,6 +772,24 @@ fun TrackRowItem(
         onSwipeToggleFavorite = onToggleFavorite,
         modifier = modifier
     ) {
+        val rowContainerColor by animateColorAsState(
+            targetValue = if (isCurrentTrack) {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+            animationSpec = tween(durationMillis = 220),
+            label = "track_row_bg"
+        )
+        val titleColor by animateColorAsState(
+            targetValue = if (isCurrentTrack) {
+                MaterialTheme.colorScheme.tertiary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            animationSpec = tween(durationMillis = 220),
+            label = "track_row_title"
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -788,11 +807,7 @@ fun TrackRowItem(
                     }
                 ),
             shape = RoundedCornerShape(14.dp),
-            color = if (isCurrentTrack) {
-                MaterialTheme.colorScheme.surfaceContainerLow
-            } else {
-                MaterialTheme.colorScheme.background
-            }
+            color = rowContainerColor
         ) {
             Row(
                 modifier = Modifier
@@ -829,11 +844,7 @@ fun TrackRowItem(
                             text = track.title,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (isCurrentTrack) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
+                            color = titleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -1065,7 +1076,9 @@ private fun TrackQuickActionTile(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.height(68.dp)
+        modifier = modifier
+            .height(68.dp)
+            .tactilePressScale(pressedScale = 0.95f)
     ) {
         Column(
             modifier = Modifier

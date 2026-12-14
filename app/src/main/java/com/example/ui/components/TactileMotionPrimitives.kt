@@ -1,16 +1,27 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -20,9 +31,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +50,13 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,12 +75,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -98,6 +119,305 @@ fun Modifier.tactilePressScale(
         scaleY = scale
     }
 }
+
+/**
+ * Self-contained tactile press scale modifier that observes pointer state on [PointerEventPass.Initial]
+ * without consuming events, so it composes cleanly on any Button, Surface, or clickable element.
+ */
+fun Modifier.tactilePressScale(
+    pressedScale: Float = 0.96f
+): Modifier = composed {
+    var isPressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "tactile_press_scale_auto"
+    )
+    this
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val anyPressed = event.changes.any { it.pressed }
+                    if (isPressed != anyPressed) {
+                        isPressed = anyPressed
+                    }
+                }
+            }
+        }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+}
+
+private enum class PlayControlVisualState { BUFFERING, PLAYING, PAUSED }
+
+/**
+ * Spring-morphed Play / Pause / Buffering icon transition.
+ * Eliminates harsh instant icon swaps across Mini-Player and Now Playing controls.
+ */
+@Composable
+fun AnimatedPlayPauseIcon(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    tint: Color,
+    iconSize: Dp,
+    spinnerSize: Dp = (iconSize - 4.dp).coerceAtLeast(16.dp),
+    strokeWidth: Dp = 2.4.dp,
+    modifier: Modifier = Modifier
+) {
+    val visualState = when {
+        isBuffering -> PlayControlVisualState.BUFFERING
+        isPlaying -> PlayControlVisualState.PLAYING
+        else -> PlayControlVisualState.PAUSED
+    }
+
+    AnimatedContent(
+        targetState = visualState,
+        transitionSpec = {
+            (fadeIn(tween(150)) + scaleIn(
+                initialScale = 0.72f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )) togetherWith (fadeOut(tween(110)) + scaleOut(targetScale = 0.72f))
+        },
+        label = "play_pause_morph",
+        modifier = modifier
+    ) { state ->
+        when (state) {
+            PlayControlVisualState.BUFFERING -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(spinnerSize),
+                    strokeWidth = strokeWidth,
+                    color = tint
+                )
+            }
+            PlayControlVisualState.PLAYING -> {
+                Icon(
+                    imageVector = Icons.Filled.Pause,
+                    contentDescription = stringResource(R.string.cd_pause),
+                    tint = tint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+            PlayControlVisualState.PAUSED -> {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(R.string.cd_play),
+                    tint = tint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Directional micro-nudge transport button for Skip Previous / Skip Next.
+ * Nudges horizontally in the direction of skip with spring recovery + press scale.
+ */
+@Composable
+fun SkipNudgeIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    nudgeDirection: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 30.dp
+) {
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
+    val nudgeOffset = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val nudgePx = remember(density, nudgeDirection) {
+        with(density) { (4.5.dp * nudgeDirection).toPx() }
+    }
+
+    IconButton(
+        onClick = {
+            scope.launch {
+                nudgeOffset.snapTo(nudgePx)
+                nudgeOffset.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier.tactilePressScale(interactionSource, pressedScale = 0.88f)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    translationX = nudgeOffset.value
+                }
+        )
+    }
+}
+
+/**
+ * Subtle radar-pulsing status dot for live sessions (Jam) and active background transfers.
+ * Only instantiates an infinite animation while [isPulsing] is true.
+ */
+@Composable
+fun PulsingLiveDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+    dotSize: Dp = 8.dp,
+    isPulsing: Boolean = true
+) {
+    Box(
+        modifier = modifier.size(dotSize * 1.9f),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isPulsing) {
+            val transition = rememberInfiniteTransition(label = "live_dot_pulse")
+            val pulseScale by transition.animateFloat(
+                initialValue = 0.85f,
+                targetValue = 1.95f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "pulse_scale"
+            )
+            val pulseAlpha by transition.animateFloat(
+                initialValue = 0.65f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "pulse_alpha"
+            )
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                        alpha = pulseAlpha
+                    }
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(color)
+        )
+    }
+}
+
+/**
+ * Sliding spring-thumb segmented pill bar for crisp multi-option tab switches.
+ */
+@Composable
+fun SlidingSegmentedPillBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    testTagForIndex: ((Int) -> String)? = null,
+    height: Dp = 44.dp
+) {
+    if (labels.isEmpty()) return
+    val safeSelected = selectedIndex.coerceIn(0, labels.lastIndex)
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .height(height)
+        ) {
+            val segmentWidth = maxWidth / labels.size
+            val thumbOffset by animateDpAsState(
+                targetValue = segmentWidth * safeSelected,
+                animationSpec = spring(
+                    dampingRatio = 0.80f,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "segmented_thumb_offset"
+            )
+
+            // Sliding spring indicator capsule
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+            ) {}
+
+            // Interactive labels above sliding thumb
+            Row(modifier = Modifier.fillMaxSize()) {
+                labels.forEachIndexed { index, label ->
+                    val selected = index == safeSelected
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val labelColor by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(180),
+                        label = "segmented_label_color"
+                    )
+                    Surface(
+                        onClick = { onSelect(index) },
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        interactionSource = interactionSource,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .tactilePressScale(interactionSource, pressedScale = 0.96f)
+                            .let { base ->
+                                val tag = testTagForIndex?.invoke(index)
+                                if (tag != null) base.testTag(tag) else base
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 /**
  * Peak-End Rule tactile Favorite button with spring bounce + subtle radial micro-sparkle burst

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,13 +124,15 @@ fun LazyListScope.homeEndlessFeedItems(
     // -1. Contextual Monthly / Yearly AfterLife Wrapped Highlight Banner (dismissible)
     if (wrappedHighlight != null) {
         item(key = "home_wrapped_${wrappedHighlight.bannerKey}", contentType = "wrapped_highlight") {
-            Spacer(Modifier.height(6.dp))
-            HomeWrappedHighlightBanner(
-                highlight = wrappedHighlight,
-                onOpenStory = { onOpenWrappedHighlight(wrappedHighlight.period) },
-                onDismiss = { onDismissWrappedHighlight(wrappedHighlight.bannerKey) }
-            )
-            Spacer(Modifier.height(12.dp))
+            Column(modifier = Modifier.animateItem()) {
+                Spacer(Modifier.height(6.dp))
+                HomeWrappedHighlightBanner(
+                    highlight = wrappedHighlight,
+                    onOpenStory = { onOpenWrappedHighlight(wrappedHighlight.period) },
+                    onDismiss = { onDismissWrappedHighlight(wrappedHighlight.bannerKey) }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
         }
     }
 
@@ -871,13 +874,16 @@ private fun EditorialHeroSpotlightCard(
             MaterialTheme.colorScheme.surfaceContainerLow
         )
     )
+    val spotlightInteraction = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(22.dp),
         color = Color.Transparent,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        interactionSource = spotlightInteraction,
         modifier = Modifier
             .fillMaxWidth()
+            .tactilePressScale(spotlightInteraction, pressedScale = 0.97f)
             .testTag("hero_spotlight_${shelf.id}")
     ) {
         Row(
@@ -947,11 +953,13 @@ private fun EditorialAlbumCard(
     album: OnlineAlbum,
     onClick: () -> Unit
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(146.dp)
+            .tactilePressScale(cardInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
             .testTag("discovery_album_${album.id}")
     ) {
         Surface(
@@ -998,11 +1006,13 @@ private fun EditorialOnlinePlaylistCard(
     playlist: OnlinePlaylist,
     onClick: () -> Unit
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(146.dp)
+            .tactilePressScale(cardInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
             .testTag("discovery_playlist_${playlist.id}")
     ) {
         Surface(
@@ -1049,11 +1059,13 @@ private fun ArtistPortraitTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tileInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .width(80.dp)
+            .tactilePressScale(tileInteraction, pressedScale = 0.93f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = tileInteraction, indication = null, onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1099,11 +1111,13 @@ private fun FourCoverMixCard(
     val coverPaths = remember(playlist.id, playlist.tracks) {
         playlist.tracks.mapNotNull { it.coverArtPath }.distinct()
     }
+    val mixInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(148.dp)
+            .tactilePressScale(mixInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = mixInteraction, indication = null, onClick = onClick)
             .testTag("suggested_mix_${playlist.id}")
     ) {
         Surface(
@@ -1145,11 +1159,13 @@ private fun OnlineFourCoverMixCard(
     mix: OnlineMixItem,
     onClick: () -> Unit
 ) {
+    val mixInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(148.dp)
+            .tactilePressScale(mixInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = mixInteraction, indication = null, onClick = onClick)
             .testTag("online_mix_${mix.id}")
     ) {
         Surface(
@@ -1191,11 +1207,13 @@ private fun CleanPlaylistArtworkCard(
     playlist: RecommendedPlaylistItem,
     onClick: () -> Unit
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .width(142.dp)
+            .tactilePressScale(cardInteraction, pressedScale = 0.95f)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
             .testTag("recommended_playlist_${playlist.playlistId}")
     ) {
         Surface(

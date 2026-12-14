@@ -1,6 +1,19 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -89,6 +102,7 @@ import com.example.ui.components.SearchAllSkeleton
 import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.formatDuration
+import com.example.ui.components.tactilePressScale
 import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.UiLoadState
 
@@ -471,7 +485,18 @@ fun UnifiedSearchOverlay(
                         unfocusedBorderColor = Color.Transparent
                     ),
                     trailingIcon = {
-                        if (query.isNotEmpty()) {
+                        AnimatedVisibility(
+                            visible = query.isNotEmpty(),
+                            enter = scaleIn(
+                                initialScale = 0.72f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.65f,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            ) + fadeIn(tween(140)),
+                            exit = scaleOut(targetScale = 0.75f, animationSpec = tween(120)) +
+                                fadeOut(tween(120))
+                        ) {
                             IconButton(
                                 onClick = onClearQuery,
                                 modifier = Modifier.testTag("search_clear_btn")
@@ -494,7 +519,15 @@ fun UnifiedSearchOverlay(
                 )
             }
 
-        if (query.isBlank()) {
+        AnimatedContent(
+            targetState = query.isBlank(),
+            transitionSpec = {
+                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+            },
+            modifier = Modifier.weight(1f),
+            label = "search_idle_vs_results"
+        ) { isQueryBlank ->
+        if (isQueryBlank) {
             val moodChips = remember {
                 listOf(
                     "Chill",
@@ -614,6 +647,7 @@ fun UnifiedSearchOverlay(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.primaryContainer,
                                         modifier = Modifier
+                                            .tactilePressScale(pressedScale = 0.94f)
                                             .clip(CircleShape)
                                             .clickable {
                                                 keyboard?.hide()
@@ -637,6 +671,7 @@ fun UnifiedSearchOverlay(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         modifier = Modifier
+                                            .tactilePressScale(pressedScale = 0.94f)
                                             .clip(CircleShape)
                                             .clickable {
                                                 keyboard?.hide()
@@ -675,6 +710,7 @@ fun UnifiedSearchOverlay(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier
+                                        .tactilePressScale(pressedScale = 0.94f)
                                         .clip(CircleShape)
                                         .clickable {
                                             keyboard?.hide()
@@ -695,6 +731,7 @@ fun UnifiedSearchOverlay(
                 }
             }
         } else {
+            Column(modifier = Modifier.fillMaxSize()) {
             // Category filter pills: All · Songs · Artists · Albums · Playlists
             LazyRow(
                 modifier = Modifier
@@ -705,14 +742,29 @@ fun UnifiedSearchOverlay(
             ) {
                 items(SearchFilterTab.entries, key = { it.name }) { tab ->
                     val selected = selectedTab == tab
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) {
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.surfaceContainer
                         },
+                        animationSpec = tween(200),
+                        label = "search_tab_bg_${tab.name}"
+                    )
+                    val pillFg by animateColorAsState(
+                        targetValue = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(200),
+                        label = "search_tab_fg_${tab.name}"
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = pillBg,
                         modifier = Modifier
+                            .tactilePressScale(pressedScale = 0.94f)
                             .clip(CircleShape)
                             .clickable { selectedTab = tab }
                             .testTag("search_tab_${tab.name.lowercase()}")
@@ -721,17 +773,26 @@ fun UnifiedSearchOverlay(
                             text = tab.label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = pillFg,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
                     }
                 }
             }
 
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val slideDist = 28
+                    (slideInHorizontally(tween(220)) { if (forward) slideDist else -slideDist } + fadeIn(tween(200)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(160)) { if (forward) -slideDist else slideDist } + fadeOut(tween(140))
+                        )
+                },
+                modifier = Modifier.weight(1f),
+                label = "search_tab_content"
+            ) { activeTab ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -742,7 +803,7 @@ fun UnifiedSearchOverlay(
                 ),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                when (selectedTab) {
+                when (activeTab) {
                     SearchFilterTab.ALL -> {
                         if (unifiedArtists.isNotEmpty()) {
                             item(key = "section_artists_carousel", contentType = "search_artists_rail") {
@@ -1069,7 +1130,7 @@ fun UnifiedSearchOverlay(
                     is UiLoadState.Loading -> {
                         item(key = "search_loading") {
                             Box(modifier = Modifier.padding(top = 6.dp)) {
-                                when (selectedTab) {
+                                when (activeTab) {
                                     SearchFilterTab.ALL -> {
                                         if (hasAnyResults) {
                                             TrackListSkeleton(count = 4, horizontalPadding = 6.dp)
@@ -1126,7 +1187,7 @@ fun UnifiedSearchOverlay(
                     }
 
                     is UiLoadState.Success -> {
-                        if (selectedTab == SearchFilterTab.ALL && !hasAnyResults) {
+                        if (activeTab == SearchFilterTab.ALL && !hasAnyResults) {
                             item(key = "search_empty") {
                                 SearchEmptyText("No results found for \"$query\".")
                             }
@@ -1136,6 +1197,9 @@ fun UnifiedSearchOverlay(
                     is UiLoadState.Idle -> Unit
                 }
             }
+            }
+            }
+        }
         }
         }
     }
@@ -1187,6 +1251,7 @@ private fun ArtistSearchCircleCard(
     Column(
         modifier = Modifier
             .width(88.dp)
+            .tactilePressScale(pressedScale = 0.95f)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp)
@@ -1277,6 +1342,7 @@ private fun AlbumSearchSquareCard(
     Column(
         modifier = Modifier
             .width(128.dp)
+            .tactilePressScale(pressedScale = 0.96f)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 2.dp)
@@ -1387,6 +1453,7 @@ private fun PlaylistSearchSquareCard(
     Column(
         modifier = Modifier
             .width(128.dp)
+            .tactilePressScale(pressedScale = 0.96f)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 2.dp)

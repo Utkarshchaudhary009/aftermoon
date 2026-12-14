@@ -1,7 +1,21 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,27 +33,28 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -49,10 +64,13 @@ import com.example.R
 import com.example.data.local.TrackEntity
 import com.example.playback.PlaybackUiState
 import com.example.ui.theme.rememberArtworkDynamicPalette
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Shared mini-player surface used by the Home dock and secondary-screen dock.
- * Only the shell shape/insets differ; content and interactions stay identical.
+ * Features live horizontal swipe-to-skip physics, directional track transitions,
+ * spring Play/Pause morph, Favorite heart burst, and smooth progress interpolation.
  */
 @Composable
 internal fun SharedMiniPlayer(
@@ -70,32 +88,97 @@ internal fun SharedMiniPlayer(
     val track = playbackState.currentTrack ?: return
     val palette = rememberArtworkDynamicPalette(track.coverArtPath)
     val haptic = LocalHapticFeedback.current
-    val progress = if (playbackState.durationMs > 0L) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val rawProgress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
 
+    // Smoothly interpolate ticks while snapping cleanly on track switch
+    var lastProgressTrackId by remember { mutableStateOf(track.id) }
+    val smoothProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = if (lastProgressTrackId != track.id) {
+            tween(durationMillis = 1)
+        } else {
+            tween(durationMillis = 220, easing = LinearEasing)
+        },
+        label = "mini_player_progress"
+    )
+    LaunchedEffect(track.id) {
+        lastProgressTrackId = track.id
+    }
+
+    // Live swipe-to-skip physics + directional slide cue
+    val dragOffsetX = remember { Animatable(0f) }
+    var skipDirection by remember { mutableIntStateOf(1) }
+    val triggerThresholdPx = remember(density) { with(density) { 58.dp.toPx() } }
+    val maxDragPx = remember(density) { with(density) { 88.dp.toPx() } }
+
+    val capsuleInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(capsuleInteraction, pressedScale = 0.985f)
             .testTag("mini_player_bar")
             .clip(shape)
             .pointerInput(track.id) {
-                var totalDragX = 0f
+                var crossedDetent = false
                 detectHorizontalDragGestures(
-                    onDragStart = { totalDragX = 0f },
-                    onHorizontalDrag = { _, delta -> totalDragX += delta },
-                    onDragEnd = {
-                        when {
-                            totalDragX < -64f -> {
+                    onDragStart = { crossedDetent = false },
+                    onHorizontalDrag = { _, delta ->
+                        scope.launch {
+                            val current = dragOffsetX.value
+                            val resistance = if (abs(current) > triggerThresholdPx) 0.30f else 0.72f
+                            val next = (current + delta * resistance).coerceIn(-maxDragPx, maxDragPx)
+                            dragOffsetX.snapTo(next)
+                            val nowCrossed = abs(next) >= triggerThresholdPx
+                            if (nowCrossed && !crossedDetent) {
+                                crossedDetent = true
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            } else if (!nowCrossed && crossedDetent) {
+                                crossedDetent = false
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val finalOffset = dragOffsetX.value
+                        when {
+                            finalOffset <= -triggerThresholdPx -> {
+                                skipDirection = 1
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onSkipNext()
                             }
-                            totalDragX > 64f -> {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            finalOffset >= triggerThresholdPx -> {
+                                skipDirection = -1
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onSkipPrevious()
                             }
+                        }
+                        scope.launch {
+                            dragOffsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            dragOffsetX.animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
                         }
                     }
                 )
@@ -108,6 +191,7 @@ internal fun SharedMiniPlayer(
             null
         },
         shadowElevation = if (showBorder) 12.dp else 10.dp,
+        interactionSource = capsuleInteraction,
         onClick = onExpand
     ) {
         val contentModifier = if (applyNavigationBarsPadding) {
@@ -128,44 +212,69 @@ internal fun SharedMiniPlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                AlbumArtwork(
-                    localPath = track.coverArtPath,
-                    size = 44.dp,
-                    cornerRadius = 12.dp,
-                    fallbackSeed = track.title
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.miniPlayerOnContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.miniPlayerMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("mini_player_subtitle")
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleFavorite(track)
+                val dragRatio = (abs(dragOffsetX.value) / maxDragPx).coerceIn(0f, 1f)
+                // Track identity follows horizontal swipe gesture and slides directionally on track change
+                AnimatedContent(
+                    targetState = track,
+                    contentKey = { it.id },
+                    transitionSpec = {
+                        val dir = skipDirection
+                        (slideInHorizontally(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            initialOffsetX = { (it * 0.28f * dir).toInt() }
+                        ) + fadeIn(tween(200))) togetherWith (slideOutHorizontally(
+                            animationSpec = tween(190, easing = FastOutSlowInEasing),
+                            targetOffsetX = { (-it * 0.24f * dir).toInt() }
+                        ) + fadeOut(tween(150)))
                     },
-                    modifier = Modifier.testTag("mini_player_favorite")
-                ) {
-                    Icon(
-                        imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = stringResource(R.string.cd_favorite),
-                        tint = if (track.isFavorite) MaterialTheme.colorScheme.tertiary else palette.miniPlayerOnContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    label = "mini_player_track_slide",
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            translationX = dragOffsetX.value * 0.65f
+                            alpha = 1f - dragRatio * 0.22f
+                        }
+                ) { activeTrack ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AlbumArtwork(
+                            localPath = activeTrack.coverArtPath,
+                            size = 44.dp,
+                            cornerRadius = 12.dp,
+                            fallbackSeed = activeTrack.title
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeTrack.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.miniPlayerOnContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = activeTrack.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.miniPlayerMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("mini_player_subtitle")
+                            )
+                        }
+                    }
                 }
+
+                FavoriteHeartBurstButton(
+                    isFavorite = track.isFavorite,
+                    onToggle = { onToggleFavorite(track) },
+                    activeTint = MaterialTheme.colorScheme.tertiary,
+                    inactiveTint = palette.miniPlayerOnContainer,
+                    iconSize = 20.dp,
+                    modifier = Modifier.testTag("mini_player_favorite")
+                )
+
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -173,46 +282,40 @@ internal fun SharedMiniPlayer(
                     },
                     shape = CircleShape,
                     color = palette.miniPlayerOnContainer,
+                    interactionSource = playInteraction,
                     modifier = Modifier
                         .size(40.dp)
+                        .tactilePressScale(playInteraction, pressedScale = 0.89f)
                         .testTag("mini_player_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (playbackState.isBuffering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = palette.miniPlayerContainer
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(
-                                    if (playbackState.isPlaying) R.string.cd_pause else R.string.cd_play
-                                ),
-                                tint = palette.miniPlayerContainer,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        AnimatedPlayPauseIcon(
+                            isPlaying = playbackState.isPlaying,
+                            isBuffering = playbackState.isBuffering,
+                            tint = palette.miniPlayerContainer,
+                            iconSize = 22.dp,
+                            spinnerSize = 18.dp,
+                            strokeWidth = 2.dp
+                        )
                     }
                 }
-                IconButton(
+
+                SkipNudgeIconButton(
+                    icon = Icons.Filled.SkipNext,
+                    contentDescription = stringResource(R.string.cd_next),
+                    tint = palette.miniPlayerOnContainer,
+                    nudgeDirection = 1f,
+                    iconSize = 24.dp,
                     onClick = {
+                        skipDirection = 1
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSkipNext()
                     },
                     modifier = Modifier.testTag("mini_player_next")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next),
-                        tint = palette.miniPlayerOnContainer,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+                )
             }
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { smoothProgress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp),

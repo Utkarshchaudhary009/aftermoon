@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +43,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -70,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +101,7 @@ import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.PlaylistMosaicArtwork
 import com.example.ui.components.TrackRowItem
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.SlateMuted
 
 /**
@@ -130,7 +141,9 @@ fun PlaylistsInlineSection(
                 onClick = { showCreateDialog = true },
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("create_playlist_btn")
+                modifier = Modifier
+                    .tactilePressScale(pressedScale = 0.95f)
+                    .testTag("create_playlist_btn")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
@@ -218,7 +231,8 @@ fun PlaylistsInlineSection(
                         summary = summary,
                         onClick = { onOpenPlaylist(summary.playlist.id) },
                         onRename = { editingPlaylist = summary.playlist },
-                        onDelete = { onDeletePlaylist(summary.playlist) }
+                        onDelete = { onDeletePlaylist(summary.playlist) },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
@@ -517,6 +531,13 @@ fun PlaylistDetailScreen(
                 }
             }
         } else {
+            val portraitListState = rememberLazyListState()
+            val showCollapsedTitle by remember(portraitListState) {
+                derivedStateOf {
+                    portraitListState.firstVisibleItemIndex > 0 ||
+                        portraitListState.firstVisibleItemScrollOffset > 220
+                }
+            }
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
@@ -525,11 +546,30 @@ fun PlaylistDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("playlist_back_btn")
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("playlist_back_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                        AnimatedVisibility(
+                            visible = showCollapsedTitle,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+                            exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 3 }
+                        ) {
+                            Text(
+                                text = playlist.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 4.dp, end = 8.dp)
+                            )
+                        }
                     }
                     if (isEditable) {
                         Row {
@@ -550,6 +590,7 @@ fun PlaylistDetailScreen(
                 }
 
                 LazyColumn(
+                    state = portraitListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
@@ -692,36 +733,43 @@ fun PlaylistDetailScreen(
                             }
                         }
 
-                        if (isSmartShuffleActiveHere && tracks.isNotEmpty()) {
-                            Spacer(Modifier.height(10.dp))
-                            Surface(
-                                onClick = { onSmartShuffle(playlist.id, tracks) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp)
-                                    .testTag("playlist_smart_shuffle_info_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        AnimatedVisibility(
+                            visible = isSmartShuffleActiveHere && tracks.isNotEmpty(),
+                            enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(160))
+                        ) {
+                            Column {
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    onClick = { onSmartShuffle(playlist.id, tracks) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                        .tactilePressScale(pressedScale = 0.97f)
+                                        .testTag("playlist_smart_shuffle_info_pill")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Smart Shuffle active  •  Tap to re-mix",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Smart Shuffle active  •  Tap to re-mix",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -797,6 +845,7 @@ fun PlaylistDetailScreen(
                         items(candidates, key = { it.id }) { track ->
                             Row(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
@@ -909,6 +958,7 @@ private fun LazyListScope.playlistTrackItems(
                 onMatchSpotifyCover = { onMatchSpotifyCover(track) },
                 onEditMetadata = {},
                 onDelete = {},
+                modifier = Modifier.animateItem(),
                 extraTrailingContent = if (isEditable) {
                     {
                         Box {
@@ -975,13 +1025,15 @@ private fun PlaylistGridCard(
     summary: PlaylistSummary,
     onClick: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(pressedScale = 0.965f)
             .testTag("playlist_card_${summary.playlist.id}")
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)

@@ -9,12 +9,20 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -401,8 +409,21 @@ fun AfterLifeApp(
     ) {
         val isLandscapeLayout = maxWidth > maxHeight && maxWidth >= 600.dp
 
+        val backgroundDepthScale by animateFloatAsState(
+            targetValue = if (nowPlayingExpanded && playbackState.currentTrack != null) 0.955f else 1f,
+            animationSpec = spring(
+                dampingRatio = 0.88f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "root_now_playing_depth_scale"
+        )
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = backgroundDepthScale
+                    scaleY = backgroundDepthScale
+                },
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = {
                 SnackbarHost(
@@ -629,8 +650,14 @@ fun AfterLifeApp(
                 val openPlaylist = selectedPlaylist
                 AnimatedVisibility(
                     visible = openPlaylist != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = slideInHorizontally(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 }
+                    ) + fadeIn(tween(210)) + scaleIn(initialScale = 0.97f),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 }
+                    ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f)
                 ) {
                     if (openPlaylist != null) {
                         PlaylistDetailScreen(
@@ -662,8 +689,14 @@ fun AfterLifeApp(
                 val openMix = selectedSuggestedPlaylist
                 AnimatedVisibility(
                     visible = openMix != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = slideInHorizontally(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 }
+                    ) + fadeIn(tween(210)) + scaleIn(initialScale = 0.97f),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 }
+                    ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f)
                 ) {
                     if (openMix != null) {
                         val syntheticMixId = -(kotlin.math.abs(openMix.id.hashCode()).toLong().coerceAtLeast(1L))
@@ -705,8 +738,14 @@ fun AfterLifeApp(
                 val openArtist = selectedArtistName
                 AnimatedVisibility(
                     visible = openArtist != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = slideInHorizontally(
+                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 }
+                    ) + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 }
+                    ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f)
                 ) {
                     if (openArtist != null) {
                         val liveDownloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
@@ -751,8 +790,14 @@ fun AfterLifeApp(
 
                 AnimatedVisibility(
                     visible = isSearchOpen,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = slideInVertically(
+                        animationSpec = tween(230, easing = FastOutSlowInEasing),
+                        initialOffsetY = { it / 14 }
+                    ) + fadeIn(tween(190)) + scaleIn(initialScale = 0.98f),
+                    exit = slideOutVertically(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it / 16 }
+                    ) + fadeOut(tween(150)) + scaleOut(targetScale = 0.98f)
                 ) {
                     UnifiedSearchOverlay(
                         query = unifiedSearchQuery,
@@ -825,8 +870,14 @@ fun AfterLifeApp(
                 val openCollection = selectedAlbum
                 AnimatedVisibility(
                     visible = openCollection != null,
-                    enter = fadeIn(),
-                    exit = fadeOut()
+                    enter = slideInHorizontally(
+                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        initialOffsetX = { it / 5 }
+                    ) + fadeIn(tween(220)) + scaleIn(initialScale = 0.97f),
+                    exit = slideOutHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        targetOffsetX = { it / 5 }
+                    ) + fadeOut(tween(170)) + scaleOut(targetScale = 0.97f)
                 ) {
                     if (openCollection != null) {
                         OnlineCollectionDetailScreen(
@@ -1082,8 +1133,11 @@ fun AfterLifeApp(
 
         AnimatedVisibility(
             visible = activeWrappedReport != null,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn(tween(260)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+            ),
+            exit = fadeOut(tween(200)) + scaleOut(targetScale = 0.95f)
         ) {
             activeWrappedReport?.let { report ->
                 com.example.ui.screens.WrappedExperienceHost(
@@ -1129,8 +1183,17 @@ fun AfterLifeApp(
 
         AnimatedVisibility(
             visible = nowPlayingExpanded && playbackState.currentTrack != null,
-            enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it })
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it }
+            ),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            )
         ) {
             FullScreenNowPlayingSheet(
                 playbackState = playbackState,

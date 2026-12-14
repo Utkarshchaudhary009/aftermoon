@@ -3,11 +3,21 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,10 +114,13 @@ import com.example.ui.components.AppSurfaceMode
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.ConnectivityStatusBanner
 import com.example.ui.components.LibraryProtectionCard
+import com.example.ui.components.PulsingLiveDot
 import com.example.ui.components.ShimmerSurface
+import com.example.ui.components.SlidingSegmentedPillBar
 import com.example.ui.components.TrackListSkeleton
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.homeEndlessFeedItems
+import com.example.ui.components.tactilePressScale
 import com.example.ui.viewmodel.ArtistSummary
 import com.example.ui.viewmodel.LibraryFilter
 import com.example.ui.viewmodel.UiLoadState
@@ -252,33 +265,46 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedContent(
+                    targetState = surfaceMode,
+                    transitionSpec = {
+                        val dir = if (targetState == AppSurfaceMode.LIBRARY) 1 else -1
+                        (slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { (it * 0.14f * dir).toInt() } +
+                            fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { (-it * 0.12f * dir).toInt() } +
+                                fadeOut(tween(130)))
+                    },
+                    label = "topbar_brand_title",
                     modifier = Modifier.weight(1f)
-                ) {
-                    if (surfaceMode == AppSurfaceMode.LISTEN) {
-                        Image(
-                            painter = painterResource(R.drawable.afterlife_app_icon),
-                            contentDescription = stringResource(R.string.app_name),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
+                ) { mode ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (mode == AppSurfaceMode.LISTEN) {
+                            Image(
+                                painter = painterResource(R.drawable.afterlife_app_icon),
+                                contentDescription = stringResource(R.string.app_name),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                        Text(
+                            text = if (mode == AppSurfaceMode.LIBRARY) {
+                                stringResource(R.string.nav_library)
+                            } else {
+                                stringResource(R.string.app_name)
+                            },
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = if (surfaceMode == AppSurfaceMode.LIBRARY) {
-                            stringResource(R.string.nav_library)
-                        } else {
-                            stringResource(R.string.app_name)
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 Row(
@@ -297,12 +323,11 @@ fun LibraryScreen(
                                 modifier = Modifier.size(23.dp)
                             )
                             if (isJamActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
+                                PulsingLiveDot(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    dotSize = 7.dp,
+                                    isPulsing = true,
+                                    modifier = Modifier.align(Alignment.TopEnd)
                                 )
                             }
                         }
@@ -324,18 +349,15 @@ fun LibraryScreen(
                                 modifier = Modifier.size(23.dp)
                             )
                             if (hasNotificationBadge) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (failedDownloadCount > 0 && activeDownloadCount == 0 && !hasAppUpdate) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.tertiary
-                                            }
-                                        )
+                                PulsingLiveDot(
+                                    color = if (failedDownloadCount > 0 && activeDownloadCount == 0 && !hasAppUpdate) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    dotSize = 8.dp,
+                                    isPulsing = activeDownloadCount > 0,
+                                    modifier = Modifier.align(Alignment.TopEnd)
                                 )
                             }
                         }
@@ -392,7 +414,24 @@ fun LibraryScreen(
                 )
             }
 
-            when (surfaceMode) {
+            AnimatedContent(
+                targetState = surfaceMode,
+                transitionSpec = {
+                    val dir = if (targetState == AppSurfaceMode.LIBRARY) 1 else -1
+                    (slideInHorizontally(
+                        animationSpec = tween(230, easing = FastOutSlowInEasing),
+                        initialOffsetX = { (it * 0.08f * dir).toInt() }
+                    ) + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(
+                            animationSpec = tween(170, easing = FastOutSlowInEasing),
+                            targetOffsetX = { (-it * 0.06f * dir).toInt() }
+                        ) + fadeOut(tween(150)))
+                },
+                label = "root_surface_switch",
+                modifier = Modifier.weight(1f)
+            ) { currentSurfaceMode ->
+            Column(modifier = Modifier.fillMaxSize()) {
+            when (currentSurfaceMode) {
                 AppSurfaceMode.LISTEN -> {
                     if (allTracksCount == 0 && isImporting) {
                         Column(
@@ -517,60 +556,30 @@ fun LibraryScreen(
                 }
 
                 AppSurfaceMode.LIBRARY -> {
-                    // Borderless Tonal 3-Way Segmented Switcher (44dp Fitts's Law targets)
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    // Sliding spring-thumb 3-Way Segmented Switcher (44dp Fitts's Law targets)
+                    SlidingSegmentedPillBar(
+                        labels = remember { LibraryTab.entries.map { it.label } },
+                        selectedIndex = activeLibraryTab.ordinal,
+                        onSelect = { index ->
+                            when (LibraryTab.entries[index]) {
+                                LibraryTab.SONGS -> {
+                                    if (filter == LibraryFilter.PLAYLISTS || filter == LibraryFilter.ARTISTS) {
+                                        onFilterChange(LibraryFilter.ALL)
+                                    }
+                                }
+                                LibraryTab.PLAYLISTS -> onFilterChange(LibraryFilter.PLAYLISTS)
+                                LibraryTab.ARTISTS -> onFilterChange(LibraryFilter.ARTISTS)
+                            }
+                        },
+                        testTagForIndex = { index ->
+                            "library_tab_${LibraryTab.entries[index].name.lowercase()}"
+                        },
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
                             .widthIn(max = 560.dp)
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            LibraryTab.entries.forEach { tab ->
-                                val selected = activeLibraryTab == tab
-                                Surface(
-                                    onClick = {
-                                        when (tab) {
-                                            LibraryTab.SONGS -> {
-                                                if (filter == LibraryFilter.PLAYLISTS || filter == LibraryFilter.ARTISTS) {
-                                                    onFilterChange(LibraryFilter.ALL)
-                                                }
-                                            }
-                                            LibraryTab.PLAYLISTS -> onFilterChange(LibraryFilter.PLAYLISTS)
-                                            LibraryTab.ARTISTS -> onFilterChange(LibraryFilter.ARTISTS)
-                                        }
-                                    },
-                                    shape = CircleShape,
-                                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
-                                    shadowElevation = if (selected) 2.dp else 0.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("library_tab_${tab.name.lowercase()}")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = tab.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    )
 
                     AnimatedVisibility(visible = showLibraryProtectionCard) {
                         LibraryProtectionCard(
@@ -585,7 +594,24 @@ fun LibraryScreen(
                         )
                     }
 
-                    when (activeLibraryTab) {
+                    AnimatedContent(
+                        targetState = activeLibraryTab,
+                        transitionSpec = {
+                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                            (slideInHorizontally(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                initialOffsetX = { (it * 0.12f * dir).toInt() }
+                            ) + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(170, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { (-it * 0.10f * dir).toInt() }
+                                ) + fadeOut(tween(140)))
+                        },
+                        label = "library_tab_switch",
+                        modifier = Modifier.weight(1f)
+                    ) { currentLibTab ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                    when (currentLibTab) {
                         LibraryTab.PLAYLISTS -> {
                             PlaylistsInlineSection(
                                 playlists = playlists,
@@ -625,16 +651,33 @@ fun LibraryScreen(
                             ) {
                                 items(songFilters) { (itemFilter, labelRes) ->
                                     val selected = filter == itemFilter
-                                    Surface(
-                                        onClick = { onFilterChange(itemFilter) },
-                                        shape = CircleShape,
-                                        color = if (selected) {
+                                    val chipInteraction = remember { MutableInteractionSource() }
+                                    val chipBg by animateColorAsState(
+                                        targetValue = if (selected) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.surfaceContainerLow
                                         },
+                                        animationSpec = tween(180),
+                                        label = "song_filter_chip_bg"
+                                    )
+                                    val chipFg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        animationSpec = tween(180),
+                                        label = "song_filter_chip_fg"
+                                    )
+                                    Surface(
+                                        onClick = { onFilterChange(itemFilter) },
+                                        shape = CircleShape,
+                                        color = chipBg,
+                                        interactionSource = chipInteraction,
                                         modifier = Modifier
                                             .height(40.dp)
+                                            .tactilePressScale(chipInteraction, pressedScale = 0.94f)
                                             .testTag("filter_chip_${itemFilter.name.lowercase()}")
                                     ) {
                                         Box(
@@ -645,11 +688,7 @@ fun LibraryScreen(
                                                 text = stringResource(labelRes),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
+                                                color = chipFg
                                             )
                                         }
                                     }
@@ -823,7 +862,8 @@ fun LibraryScreen(
                                             onGoToArtist = { onOpenArtist(track.artist) },
                                             onEditMetadata = { onEditMetadata(track) },
                                             onExportToPublicMusic = { onExportTrackToPublicMusic(track) },
-                                            onDelete = { onDeleteTrack(track) }
+                                            onDelete = { onDeleteTrack(track) },
+                                            modifier = Modifier.animateItem()
                                         )
                                     }
                                 }
@@ -831,7 +871,11 @@ fun LibraryScreen(
                             }
                         }
                     }
+                    }
+                    }
                 }
+            }
+            }
             }
         }
     }
@@ -988,11 +1032,17 @@ private fun ArtistGridSection(
                 remoteImageUrl.isNullOrBlank() &&
                 artist.fallbackCoverPath.isNullOrBlank() &&
                 artist.name.trim() !in settledArtistAvatars
+            val artistInteraction = remember { MutableInteractionSource() }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateItem()
+                    .tactilePressScale(artistInteraction, pressedScale = 0.94f)
                     .clip(RoundedCornerShape(18.dp))
-                    .clickable { onOpenArtist(artist.name) }
+                    .clickable(
+                        interactionSource = artistInteraction,
+                        indication = null
+                    ) { onOpenArtist(artist.name) }
                     .padding(vertical = 6.dp)
                     .testTag("artist_card_${artist.name}"),
                 horizontalAlignment = Alignment.CenterHorizontally

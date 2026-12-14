@@ -4,7 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -599,6 +608,7 @@ private fun NearbyBeaconCard(
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
         modifier = Modifier
             .fillMaxWidth()
+            .tactilePressScale(pressedScale = 0.965f)
             .testTag("jam_nearby_beacon_${beacon.jamCode}")
     ) {
         Row(
@@ -668,13 +678,12 @@ private fun JamActiveRoomContent(
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                PulsingLiveDot(
+                    isPulsing = true,
+                    color = MaterialTheme.colorScheme.primary,
+                    dotSize = 8.dp
                 )
                 Text(
                     text = if (isHost) "Your Jam" else "${session.hostName}'s Jam",
@@ -685,17 +694,38 @@ private fun JamActiveRoomContent(
                 )
             }
             Spacer(Modifier.height(2.dp))
-            val subtitle = buildString {
-                append("${session.participants.size} listening")
-                append(" • ")
-                append(session.formattedCode())
-                if (isHost && isBroadcastingNearby) append(" • Wi-Fi Nearby")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AnimatedContent(
+                    targetState = session.participants.size,
+                    transitionSpec = {
+                        val up = targetState >= initialState
+                        (slideInVertically(tween(220)) { if (up) it else -it } + fadeIn(tween(180)))
+                            .togetherWith(
+                                slideOutVertically(tween(180)) { if (up) -it else it } + fadeOut(tween(150))
+                            )
+                    },
+                    label = "jam_listener_count"
+                ) { count ->
+                    Text(
+                        text = "$count",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                val suffix = buildString {
+                    append(" listening • ")
+                    append(session.formattedCode())
+                    if (isHost && isBroadcastingNearby) append(" • Wi-Fi Nearby")
+                }
+                Text(
+                    text = suffix,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         FilledTonalButton(
@@ -780,7 +810,11 @@ private fun JamActiveRoomContent(
         )
     }
 
-    AnimatedVisibility(visible = showQrCard) {
+    AnimatedVisibility(
+        visible = showQrCard,
+        enter = expandVertically(tween(240)) + fadeIn(tween(220)),
+        exit = shrinkVertically(tween(200)) + fadeOut(tween(160))
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -881,28 +915,26 @@ private fun JamActiveRoomContent(
                 if (canControl) {
                     IconButton(
                         onClick = onTogglePlayPause,
-                        modifier = Modifier.testTag("jam_play_pause_btn")
+                        modifier = Modifier
+                            .tactilePressScale(pressedScale = 0.88f)
+                            .testTag("jam_play_pause_btn")
                     ) {
-                        Icon(
-                            imageVector = if (session.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = stringResource(
-                                if (session.playing) R.string.cd_pause else R.string.cd_play
-                            ),
+                        AnimatedPlayPauseIcon(
+                            isPlaying = session.playing,
+                            isBuffering = isSyncingAudio,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
+                            iconSize = 28.dp
                         )
                     }
-                    IconButton(
+                    SkipNudgeIconButton(
+                        icon = Icons.Filled.SkipNext,
+                        contentDescription = stringResource(R.string.cd_next),
+                        nudgeDirection = 1f,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        iconSize = 24.dp,
                         onClick = onSkipNext,
                         modifier = Modifier.testTag("jam_skip_next_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = stringResource(R.string.cd_next),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    )
                 } else {
                     Surface(
                         shape = CircleShape,

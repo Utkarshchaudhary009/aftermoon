@@ -1,6 +1,17 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -98,6 +109,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -138,6 +150,7 @@ import com.example.ui.components.formatApkSize
 import com.example.ui.components.formatDuration
 import com.example.ui.components.formatPlaybackSpeed
 import com.example.ui.components.formatSleepCountdown
+import com.example.ui.components.PulsingLiveDot
 import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AvatarGradientEnd
 import com.example.ui.theme.AvatarGradientMid
@@ -429,23 +442,49 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(Modifier.width(4.dp))
-                val topBarTitle = when (activeCategory) {
-                    null -> stringResource(R.string.settings_title)
-                    SettingsHubCategory.PLAYBACK -> stringResource(R.string.settings_hub_playback)
-                    SettingsHubCategory.THEME_STUDIO -> stringResource(R.string.settings_hub_theme_studio)
-                    SettingsHubCategory.LIBRARY -> stringResource(R.string.settings_hub_library)
-                    SettingsHubCategory.SYSTEM -> stringResource(R.string.settings_hub_system)
+                AnimatedContent(
+                    targetState = activeCategory,
+                    transitionSpec = {
+                        val drillingIn = targetState != null && initialState == null
+                        val slideOffset = 28
+                        (slideInHorizontally(tween(220)) { if (drillingIn) slideOffset else -slideOffset } +
+                            fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(160)) { if (drillingIn) -slideOffset else slideOffset } +
+                                fadeOut(tween(140)))
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "settings_topbar_title"
+                ) { category ->
+                    val topBarTitle = when (category) {
+                        null -> stringResource(R.string.settings_title)
+                        SettingsHubCategory.PLAYBACK -> stringResource(R.string.settings_hub_playback)
+                        SettingsHubCategory.THEME_STUDIO -> stringResource(R.string.settings_hub_theme_studio)
+                        SettingsHubCategory.LIBRARY -> stringResource(R.string.settings_hub_library)
+                        SettingsHubCategory.SYSTEM -> stringResource(R.string.settings_hub_system)
+                    }
+                    Text(
+                        text = topBarTitle,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = topBarTitle,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
 
+            AnimatedContent(
+                targetState = activeCategory,
+                transitionSpec = {
+                    val drillingIn = targetState != null && initialState == null
+                    (slideInHorizontally(tween(240)) { if (drillingIn) it / 8 else -it / 8 } +
+                        fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(180)) { if (drillingIn) -it / 10 else it / 10 } +
+                            fadeOut(tween(160)))
+                },
+                modifier = Modifier.weight(1f),
+                label = "settings_hub_content"
+            ) { category ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -454,7 +493,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // 1. TOP ACCOUNT & CLOUD SYNC GATEWAY CARD — Shown on Settings Overview
-                if (activeCategory == null) {
+                if (category == null) {
                 item(key = "settings_account_cloud_card") {
                     Surface(
                         shape = RoundedCornerShape(22.dp),
@@ -1255,7 +1294,7 @@ fun SettingsScreen(
                 }
 
                 // 2. THEME STUDIO HUB (Deep Utility: Custom Palette Creator & Saved Gallery)
-                if (activeCategory == SettingsHubCategory.THEME_STUDIO) {
+                if (category == SettingsHubCategory.THEME_STUDIO) {
                 item(key = "settings_theme_studio_hub") {
                     SettingsSectionHeader(title = stringResource(R.string.settings_hub_theme_studio))
                     Spacer(Modifier.height(8.dp))
@@ -1417,7 +1456,7 @@ fun SettingsScreen(
                 }
 
                 // 3. PLAYBACK & AUDIO CATEGORY (Streaming Quality, Audio Output, Speed, Sleep Timer, Gapless, Crossfade)
-                if (activeCategory == SettingsHubCategory.PLAYBACK) {
+                if (category == SettingsHubCategory.PLAYBACK) {
                 item(key = "settings_streaming_quality") {
                     SettingsSectionHeader(title = "Audio Quality")
                     Spacer(Modifier.height(8.dp))
@@ -2167,7 +2206,7 @@ fun SettingsScreen(
                 }
 
                 // 4. LIBRARY & DOWNLOADS CATEGORY (Auto-Save, Scan, Import, Recordings Filter)
-                if (activeCategory == SettingsHubCategory.LIBRARY) {
+                if (category == SettingsHubCategory.LIBRARY) {
                 item(key = "settings_downloads_discovery") {
                     SettingsSectionHeader(title = "Downloads & Discovery")
                     Spacer(Modifier.height(8.dp))
@@ -2381,6 +2420,11 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
 
+                            val advancedChevronRotation by animateFloatAsState(
+                                targetValue = if (showAdvancedLibraryTools) 180f else 0f,
+                                animationSpec = tween(220),
+                                label = "advanced_library_chevron"
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2396,17 +2440,19 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Icon(
-                                    imageVector = if (showAdvancedLibraryTools) {
-                                        Icons.Filled.KeyboardArrowUp
-                                    } else {
-                                        Icons.Filled.KeyboardArrowDown
-                                    },
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.graphicsLayer { rotationZ = advancedChevronRotation }
                                 )
                             }
 
-                            if (showAdvancedLibraryTools) {
+                            AnimatedVisibility(
+                                visible = showAdvancedLibraryTools,
+                                enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                                exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                            ) {
+                                Column {
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant,
                                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -2583,6 +2629,7 @@ fun SettingsScreen(
                                     onClick = onImportFolder,
                                     modifier = Modifier.testTag("settings_import_folder")
                                 )
+                                }
                             }
                         }
                     }
@@ -2591,7 +2638,7 @@ fun SettingsScreen(
                 }
 
                 // 5. BACKUP, STORAGE & SYSTEM CATEGORY (App Updates + Progressive Device Diagnostics)
-                if (activeCategory == SettingsHubCategory.SYSTEM) {
+                if (category == SettingsHubCategory.SYSTEM) {
                 item(key = "app_updates") {
                     SettingsSectionHeader(stringResource(R.string.settings_app_updates))
                     Spacer(Modifier.height(8.dp))
@@ -2924,10 +2971,16 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            val diagChevronRotation by animateFloatAsState(
+                                targetValue = if (showDiagnostics) 180f else 0f,
+                                animationSpec = tween(220),
+                                label = "diagnostics_chevron"
+                            )
                             Icon(
-                                imageVector = if (showDiagnostics) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                                imageVector = Icons.Filled.KeyboardArrowDown,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.graphicsLayer { rotationZ = diagChevronRotation }
                             )
                         }
                     }
@@ -2935,6 +2988,7 @@ fun SettingsScreen(
 
                 if (showDiagnostics) {
                 item(key = "memory_usage") {
+                    Column(modifier = Modifier.animateItem()) {
                     SettingsSectionHeader("Memory Usage")
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -3049,9 +3103,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    }
                 }
                 }
                 }
+            }
             }
         }
     }
@@ -3230,13 +3286,13 @@ private fun SettingsHubTile(
                 )
             }
             if (badgeVisible) {
-                Box(
-                    modifier = Modifier
-                        .padding(end = 8.dp)
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.tertiary)
-                )
+                Box(modifier = Modifier.padding(end = 8.dp)) {
+                    PulsingLiveDot(
+                        isPulsing = true,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        dotSize = 8.dp
+                    )
+                }
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

@@ -1,6 +1,21 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,8 +75,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -93,7 +112,9 @@ fun ArtistHeroHeader(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onPlayPrimary: () -> Unit,
-    onShufflePrimary: () -> Unit
+    onShufflePrimary: () -> Unit,
+    scrollOffsetProvider: () -> Float = { 0f },
+    showTopBarControls: Boolean = true
 ) {
     val bgColor = MaterialTheme.colorScheme.background
 
@@ -102,6 +123,7 @@ fun ArtistHeroHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(310.dp)
+                .clipToBounds()
                 .testTag("artist_hero_image")
         ) {
             ArtworkBannerImage(
@@ -113,7 +135,13 @@ fun ArtistHeroHeader(
                 decodeWidthPx = 700,
                 decodeHeightPx = 700,
                 crossfadeMs = 200,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val scrollPx = scrollOffsetProvider().coerceAtLeast(0f)
+                        translationY = scrollPx * 0.42f
+                        alpha = (1f - (scrollPx / 920f)).coerceIn(0.45f, 1f)
+                    }
             )
 
             // Top scrim for back & refresh controls
@@ -150,56 +178,66 @@ fun ArtistHeroHeader(
                     )
             )
 
-            // Top Floating Navigation Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.42f),
+            // Top Floating Navigation Bar (rendered inline only when parent doesn't supply sticky overlay)
+            if (showTopBarControls) {
+                Row(
                     modifier = Modifier
-                        .size(42.dp)
-                        .testTag("artist_back_btn")
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = onRefresh,
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.42f),
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("artist_refresh_btn")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isLoadingProfile) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                        } else {
+                    Surface(
+                        onClick = onBack,
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.42f),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .tactilePressScale(pressedScale = 0.92f)
+                            .testTag("artist_back_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Refresh artist profile",
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(22.dp)
                             )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onRefresh,
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.42f),
+                        modifier = Modifier
+                            .size(42.dp)
+                            .tactilePressScale(pressedScale = 0.92f)
+                            .testTag("artist_refresh_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Crossfade(
+                                targetState = isLoadingProfile,
+                                animationSpec = tween(200),
+                                label = "artist_refresh_icon"
+                            ) { loading ->
+                                if (loading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh artist profile",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -275,6 +313,7 @@ fun ArtistHeroHeader(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .tactilePressScale(pressedScale = 0.965f)
                     .testTag("artist_play_all_btn")
             ) {
                 Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
@@ -292,6 +331,7 @@ fun ArtistHeroHeader(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .tactilePressScale(pressedScale = 0.965f)
                     .testTag("artist_shuffle_btn")
             ) {
                 Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
@@ -533,16 +573,24 @@ fun ArtistTopSongRow(
     isBuffering: Boolean,
     onTapRow: () -> Unit,
     onDownload: () -> Unit,
-    onOpenDownloads: () -> Unit
+    onOpenDownloads: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val rowBgColor by animateColorAsState(
+        targetValue = if (isCurrentTrack) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+        animationSpec = tween(220),
+        label = "artist_song_bg"
+    )
+    val rowTitleColor by animateColorAsState(
+        targetValue = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(220),
+        label = "artist_song_title"
+    )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (isCurrentTrack) MaterialTheme.colorScheme.surfaceContainer
-                else Color.Transparent
-            )
+            .background(rowBgColor)
             .clickable(onClick = onTapRow)
             .padding(horizontal = 10.dp, vertical = 10.dp)
             .testTag("artist_top_song_${song.id}"),
@@ -584,8 +632,7 @@ fun ArtistTopSongRow(
                 text = song.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (isCurrentTrack) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
+                color = rowTitleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -620,62 +667,82 @@ fun ArtistTopSongRow(
             DownloadStatus.DOWNLOADING,
             DownloadStatus.TAGGING
         )
+        val actionState = when {
+            savedTrack != null -> 2
+            isDownloading -> 1
+            else -> 0
+        }
 
-        when {
-            savedTrack != null -> {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("song_saved_${song.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "Saved offline",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            isDownloading -> {
-                IconButton(
-                    onClick = onOpenDownloads,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("song_downloading_${song.id}")
-                ) {
-                    val progress = downloadTask!!.progressPercent
-                    if (progress in 1..99) {
-                        CircularProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.2.dp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.2.dp,
-                            color = MaterialTheme.colorScheme.primary
+        AnimatedContent(
+            targetState = actionState,
+            transitionSpec = {
+                (scaleIn(
+                    initialScale = 0.72f,
+                    animationSpec = spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMedium)
+                ) + fadeIn(tween(150))) togetherWith (scaleOut(
+                    targetScale = 0.78f,
+                    animationSpec = tween(120)
+                ) + fadeOut(tween(120)))
+            },
+            label = "song_download_status_${song.id}"
+        ) { state ->
+            when (state) {
+                2 -> {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("song_saved_${song.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "Saved offline",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-            }
 
-            else -> {
-                IconButton(
-                    onClick = onDownload,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("song_download_${song.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Download,
-                        contentDescription = "Download ${song.title}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
+                1 -> {
+                    IconButton(
+                        onClick = onOpenDownloads,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("song_downloading_${song.id}")
+                    ) {
+                        val progress = downloadTask?.progressPercent ?: 0
+                        if (progress in 1..99) {
+                            CircularProgressIndicator(
+                                progress = { progress / 100f },
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    IconButton(
+                        onClick = onDownload,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .tactilePressScale(pressedScale = 0.90f)
+                            .testTag("song_download_${song.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = "Download ${song.title}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
@@ -685,11 +752,13 @@ fun ArtistTopSongRow(
 @Composable
 fun ArtistAlbumCard(
     album: OnlineAlbum,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(148.dp)
+            .tactilePressScale(pressedScale = 0.96f)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(2.dp)
@@ -808,7 +877,16 @@ fun ArtistAboutCard(
                 }
             }
 
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+            ) {
                 // Quick Career & Release Stats Pills
                 val statChips = buildList {
                     if (!careerSpan.isNullOrBlank()) add("Active $careerSpan")
@@ -872,11 +950,13 @@ fun ArtistAboutCard(
 @Composable
 fun SimilarArtistCard(
     artist: SimilarArtistItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(106.dp)
+            .tactilePressScale(pressedScale = 0.95f)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp)
@@ -1168,13 +1248,19 @@ fun OnlineCollectionDetailScreen(
                 }
             }
         } else {
+            val portraitCollectionState = rememberLazyListState()
+            val showCollapsedCollectionTitle by remember(portraitCollectionState) {
+                derivedStateOf {
+                    portraitCollectionState.firstVisibleItemIndex > 0 ||
+                        portraitCollectionState.firstVisibleItemScrollOffset > 220
+                }
+            }
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = onBack,
@@ -1185,9 +1271,24 @@ fun OnlineCollectionDetailScreen(
                             contentDescription = stringResource(R.string.cd_back)
                         )
                     }
+                    AnimatedVisibility(
+                        visible = showCollapsedCollectionTitle,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+                        exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 3 }
+                    ) {
+                        Text(
+                            text = album.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 4.dp, end = 12.dp)
+                        )
+                    }
                 }
 
                 LazyColumn(
+                    state = portraitCollectionState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
@@ -1274,6 +1375,7 @@ fun OnlineCollectionDetailScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp)
+                                    .tactilePressScale(pressedScale = 0.965f)
                                     .testTag("collection_play_all_btn")
                             ) {
                                 Icon(Icons.Outlined.PlayCircle, null, Modifier.size(19.dp))
@@ -1300,6 +1402,7 @@ fun OnlineCollectionDetailScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp)
+                                    .tactilePressScale(pressedScale = 0.965f)
                                     .testTag("collection_shuffle_btn")
                             ) {
                                 Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
@@ -1442,7 +1545,8 @@ private fun LazyListScope.onlineCollectionTrackContent(
                             else onStreamOnlineTrack(track, albumTracks)
                         },
                         onDownload = { onDownloadOnlineTrack(track) },
-                        onOpenDownloads = onOpenDownloadsSheet
+                        onOpenDownloads = onOpenDownloadsSheet,
+                        modifier = Modifier.animateItem()
                     )
                 }
             }

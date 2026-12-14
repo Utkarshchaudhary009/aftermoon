@@ -3,6 +3,8 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,17 +12,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -34,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -44,10 +49,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,8 +80,8 @@ enum class AppSurfaceMode {
  * Unified thumb-zone floating dock combining:
  *  1. An artwork-tinted floating Now Playing capsule (when a track is loaded) with
  *     horizontal swipe-to-skip, hairline progress, and tactile Play/Pause puck.
- *  2. A minimal 3-action thumb capsule (Listen · Library · Find) ergonomically anchored
- *     at the bottom safe area so primary navigation never requires reaching to the top.
+ *  2. A minimal 3-action thumb capsule (Listen · Library · Find) with a sliding spring
+ *     indicator pill and tactile press bounce.
  */
 @Composable
 fun FloatingAcousticDock(
@@ -116,7 +123,13 @@ fun FloatingAcousticDock(
         ) {
             AnimatedVisibility(
                 visible = playbackState.currentTrack != null,
-                enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                enter = fadeIn() + expandVertically(
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    expandFrom = Alignment.Bottom
+                ),
                 exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
             ) {
                 FloatingMiniPlayerCapsule(
@@ -129,7 +142,7 @@ fun FloatingAcousticDock(
                 )
             }
 
-            // 3-Action Thumb Navigation Capsule (Listen • Vault • Find)
+            // 3-Action Thumb Navigation Capsule (Listen • Library • Find) with sliding spring indicator
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -146,24 +159,61 @@ fun FloatingAcousticDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    DockModePill(
-                        label = "Listen",
-                        icon = if (activeMode == AppSurfaceMode.LISTEN) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq,
-                        selected = activeMode == AppSurfaceMode.LISTEN,
-                        onClick = { onSelectMode(AppSurfaceMode.LISTEN) },
+                    // Sliding spring pill track for Listen <-> Library
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_mode_listen")
-                    )
-                    DockModePill(
-                        label = stringResource(R.string.nav_library),
-                        icon = if (activeMode == AppSurfaceMode.LIBRARY) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
-                        selected = activeMode == AppSurfaceMode.LIBRARY,
-                        onClick = { onSelectMode(AppSurfaceMode.LIBRARY) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("dock_mode_library")
-                    )
+                            .weight(2f)
+                            .height(48.dp)
+                    ) {
+                        val gap = 4.dp
+                        val pillWidth = ((maxWidth - gap) / 2f).coerceAtLeast(0.dp)
+                        val activeOffset by animateDpAsState(
+                            targetValue = if (activeMode == AppSurfaceMode.LISTEN) 0.dp else pillWidth + gap,
+                            animationSpec = spring(
+                                dampingRatio = 0.78f,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "dock_sliding_pill"
+                        )
+
+                        // Sliding primary background pill
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .offset(x = activeOffset)
+                                .width(pillWidth)
+                                .fillMaxHeight()
+                        ) {}
+
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(gap)
+                        ) {
+                            DockModePill(
+                                label = "Listen",
+                                icon = if (activeMode == AppSurfaceMode.LISTEN) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq,
+                                selected = activeMode == AppSurfaceMode.LISTEN,
+                                usesSharedSlidingBg = true,
+                                onClick = { onSelectMode(AppSurfaceMode.LISTEN) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dock_mode_listen")
+                            )
+                            DockModePill(
+                                label = stringResource(R.string.nav_library),
+                                icon = if (activeMode == AppSurfaceMode.LIBRARY) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic,
+                                selected = activeMode == AppSurfaceMode.LIBRARY,
+                                usesSharedSlidingBg = true,
+                                onClick = { onSelectMode(AppSurfaceMode.LIBRARY) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dock_mode_library")
+                            )
+                        }
+                    }
+
                     DockModePill(
                         label = "Find",
                         icon = Icons.Filled.Search,
@@ -183,7 +233,7 @@ fun FloatingAcousticDock(
 /**
  * Compact side Navigation Rail for landscape / wide screens.
  * Moves Listen · Library · Find to the left edge (respecting display cutouts & system bars)
- * so vertical browsing space is maximized while keeping primary navigation within thumb reach.
+ * with spring icon pop and tactile press feedback.
  */
 @Composable
 fun LandscapeNavigationRail(
@@ -245,6 +295,7 @@ private fun RailModeItem(
     modifier: Modifier = Modifier,
     isAccentAction: Boolean = false
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val containerColor by animateColorAsState(
         targetValue = when {
             selected -> MaterialTheme.colorScheme.primary
@@ -263,14 +314,24 @@ private fun RailModeItem(
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "rail_pill_fg"
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "rail_icon_pop"
+    )
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
+        interactionSource = interactionSource,
         modifier = modifier
             .fillMaxWidth()
             .height(58.dp)
+            .tactilePressScale(interactionSource, pressedScale = 0.93f)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -281,7 +342,12 @@ private fun RailModeItem(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
             )
             Spacer(Modifier.height(3.dp))
             Text(
@@ -348,10 +414,13 @@ private fun DockModePill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isAccentAction: Boolean = false
+    isAccentAction: Boolean = false,
+    usesSharedSlidingBg: Boolean = false
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     val containerColor by animateColorAsState(
         targetValue = when {
+            usesSharedSlidingBg -> Color.Transparent
             selected -> MaterialTheme.colorScheme.primary
             isAccentAction -> MaterialTheme.colorScheme.secondaryContainer
             else -> Color.Transparent
@@ -368,12 +437,23 @@ private fun DockModePill(
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "dock_pill_fg"
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "dock_icon_pop"
+    )
 
     Surface(
         onClick = onClick,
         shape = CircleShape,
         color = containerColor,
-        modifier = modifier.height(48.dp)
+        interactionSource = interactionSource,
+        modifier = modifier
+            .height(48.dp)
+            .tactilePressScale(interactionSource, pressedScale = 0.94f)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -384,7 +464,12 @@ private fun DockModePill(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier
+                    .size(19.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
             )
             Spacer(Modifier.width(7.dp))
             Text(

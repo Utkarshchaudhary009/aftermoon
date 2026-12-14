@@ -273,7 +273,8 @@ fun NotificationsModalSheet(
                                 { onExportCompletedTask(task) }
                             } else {
                                 null
-                            }
+                            },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }

@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,12 +39,20 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,9 +61,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.api.ArtistProfileData
@@ -64,6 +83,7 @@ import com.example.ui.components.ArtistTopSongRow
 import com.example.ui.components.OfflineNoticeCard
 import com.example.ui.components.SimilarArtistCard
 import com.example.ui.components.TrackRowItem
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.rememberArtworkDynamicPalette
 import com.example.ui.viewmodel.UiLoadState
 
@@ -254,68 +274,196 @@ fun ArtistDetailScreen(
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    bottom = bottomInsetPadding.calculateBottomPadding() + 28.dp
-                )
-            ) {
-                item(key = "hero") {
-                    ArtistHeroHeader(
-                        artistName = displayName,
+            val portraitListState = rememberLazyListState()
+            val isHeroCollapsed by remember(portraitListState) {
+                derivedStateOf {
+                    portraitListState.firstVisibleItemIndex > 0 ||
+                        portraitListState.firstVisibleItemScrollOffset > 520
+                }
+            }
+            val topBarScrimAlpha by animateFloatAsState(
+                targetValue = if (isHeroCollapsed) 0.96f else 0f,
+                animationSpec = tween(durationMillis = 220),
+                label = "artist_topbar_scrim"
+            )
+            val buttonContainerColor by animateColorAsState(
+                targetValue = if (isHeroCollapsed) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    Color.Black.copy(alpha = 0.42f)
+                },
+                animationSpec = tween(220),
+                label = "artist_topbar_btn_bg"
+            )
+            val buttonContentColor by animateColorAsState(
+                targetValue = if (isHeroCollapsed) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    Color.White
+                },
+                animationSpec = tween(220),
+                label = "artist_topbar_btn_fg"
+            )
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = portraitListState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        bottom = bottomInsetPadding.calculateBottomPadding() + 28.dp
+                    )
+                ) {
+                    item(key = "hero") {
+                        ArtistHeroHeader(
+                            artistName = displayName,
+                            heroImageUrl = heroImageUrl,
+                            fallbackCoverPath = fallbackCoverPath,
+                            genres = profile?.genres.orEmpty(),
+                            statsLine = statsLine,
+                            dynamicPalette = dynamicPalette,
+                            isLoadingProfile = isLoadingProfile,
+                            canPlay = canPlay,
+                            playButtonLabel = playButtonLabel,
+                            onBack = onBack,
+                            onRefresh = onRefreshProfile,
+                            onPlayPrimary = onPlayPrimary,
+                            onShufflePrimary = onShufflePrimary,
+                            scrollOffsetProvider = {
+                                if (portraitListState.firstVisibleItemIndex == 0) {
+                                    portraitListState.firstVisibleItemScrollOffset.toFloat()
+                                } else {
+                                    900f
+                                }
+                            },
+                            showTopBarControls = false
+                        )
+                    }
+
+                    artistDetailBodySections(
+                        displayName = displayName,
                         heroImageUrl = heroImageUrl,
                         fallbackCoverPath = fallbackCoverPath,
-                        genres = profile?.genres.orEmpty(),
-                        statsLine = statsLine,
-                        dynamicPalette = dynamicPalette,
+                        profile = profile,
+                        isOnline = isOnline,
                         isLoadingProfile = isLoadingProfile,
-                        canPlay = canPlay,
-                        playButtonLabel = playButtonLabel,
-                        onBack = onBack,
-                        onRefresh = onRefreshProfile,
-                        onPlayPrimary = onPlayPrimary,
-                        onShufflePrimary = onShufflePrimary
+                        topSongs = topSongs,
+                        showAllTopSongs = showAllTopSongs,
+                        onToggleShowAllTopSongs = { showAllTopSongs = !showAllTopSongs },
+                        albums = albums,
+                        singles = singles,
+                        allReleases = allReleases,
+                        filteredReleases = filteredReleases,
+                        discographyFilter = discographyFilter,
+                        onSelectDiscographyFilter = { discographyFilterName = it.name },
+                        localTracks = localTracks,
+                        allLibraryTracks = allLibraryTracks,
+                        libraryByCatalogId = libraryByCatalogId,
+                        libraryByKey = libraryByKey,
+                        latestTaskByCatalogId = latestTaskByCatalogId,
+                        activeTrackStatus = activeTrackStatus,
+                        onOpenInternetSettings = onOpenInternetSettings,
+                        onPlayLocalTracks = onPlayLocalTracks,
+                        onStreamOnlineTrack = onStreamOnlineTrack,
+                        onDownloadOnlineTrack = onDownloadOnlineTrack,
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenSimilarArtist = onOpenSimilarArtist,
+                        onOpenDownloadsSheet = onOpenDownloadsSheet,
+                        onToggleFavorite = onToggleFavorite,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onAddToPlaylist = onAddToPlaylist,
+                        onMatchSpotifyCover = onMatchSpotifyCover,
+                        onSearchLyrics = onSearchLyrics,
+                        onEditMetadata = onEditMetadata,
+                        onDeleteTrack = onDeleteTrack
                     )
                 }
 
-                artistDetailBodySections(
-                    displayName = displayName,
-                    heroImageUrl = heroImageUrl,
-                    fallbackCoverPath = fallbackCoverPath,
-                    profile = profile,
-                    isOnline = isOnline,
-                    isLoadingProfile = isLoadingProfile,
-                    topSongs = topSongs,
-                    showAllTopSongs = showAllTopSongs,
-                    onToggleShowAllTopSongs = { showAllTopSongs = !showAllTopSongs },
-                    albums = albums,
-                    singles = singles,
-                    allReleases = allReleases,
-                    filteredReleases = filteredReleases,
-                    discographyFilter = discographyFilter,
-                    onSelectDiscographyFilter = { discographyFilterName = it.name },
-                    localTracks = localTracks,
-                    allLibraryTracks = allLibraryTracks,
-                    libraryByCatalogId = libraryByCatalogId,
-                    libraryByKey = libraryByKey,
-                    latestTaskByCatalogId = latestTaskByCatalogId,
-                    activeTrackStatus = activeTrackStatus,
-                    onOpenInternetSettings = onOpenInternetSettings,
-                    onPlayLocalTracks = onPlayLocalTracks,
-                    onStreamOnlineTrack = onStreamOnlineTrack,
-                    onDownloadOnlineTrack = onDownloadOnlineTrack,
-                    onOpenAlbum = onOpenAlbum,
-                    onOpenSimilarArtist = onOpenSimilarArtist,
-                    onOpenDownloadsSheet = onOpenDownloadsSheet,
-                    onToggleFavorite = onToggleFavorite,
-                    onPlayNext = onPlayNext,
-                    onAddToQueue = onAddToQueue,
-                    onAddToPlaylist = onAddToPlaylist,
-                    onMatchSpotifyCover = onMatchSpotifyCover,
-                    onSearchLyrics = onSearchLyrics,
-                    onEditMetadata = onEditMetadata,
-                    onDeleteTrack = onDeleteTrack
-                )
+                // Pinned Collapsing Top Bar Overlay
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = topBarScrimAlpha))
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onBack,
+                        shape = CircleShape,
+                        color = buttonContainerColor,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .tactilePressScale(pressedScale = 0.92f)
+                            .testTag("artist_back_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = buttonContentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isHeroCollapsed,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+                            exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 3 }
+                        ) {
+                            Text(
+                                text = displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onRefreshProfile,
+                        shape = CircleShape,
+                        color = buttonContainerColor,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .tactilePressScale(pressedScale = 0.92f)
+                            .testTag("artist_refresh_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Crossfade(
+                                targetState = isLoadingProfile,
+                                animationSpec = tween(200),
+                                label = "artist_sticky_refresh"
+                            ) { loading ->
+                                if (loading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = buttonContentColor
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh artist profile",
+                                        tint = buttonContentColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -417,7 +565,11 @@ private fun LazyListScope.artistDetailBodySections(
             val isCurrent = (savedTrack != null && activeTrackStatus.matchesLocalTrack(savedTrack.id)) ||
                 activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
 
-            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+            Box(
+                modifier = Modifier
+                    .animateItem()
+                    .padding(horizontal = 14.dp)
+            ) {
                 ArtistTopSongRow(
                     song = song,
                     savedTrack = savedTrack,
@@ -471,19 +623,30 @@ private fun LazyListScope.artistDetailBodySections(
                             DiscographyFilter.SINGLES to "Singles & EPs (${singles.size})"
                         ).forEach { (tab, label) ->
                             val selected = discographyFilter == tab
+                            val chipBg by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                                animationSpec = tween(200),
+                                label = "discog_chip_bg_${tab.name}"
+                            )
+                            val chipFg by animateColorAsState(
+                                targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                animationSpec = tween(200),
+                                label = "discog_chip_fg_${tab.name}"
+                            )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainer,
+                                color = chipBg,
                                 modifier = Modifier
+                                    .tactilePressScale(pressedScale = 0.94f)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onSelectDiscographyFilter(tab) }
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = chipFg,
                                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                                 )
                             }
@@ -512,7 +675,8 @@ private fun LazyListScope.artistDetailBodySections(
                     ) { album ->
                         ArtistAlbumCard(
                             album = album,
-                            onClick = { onOpenAlbum(album) }
+                            onClick = { onOpenAlbum(album) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -546,7 +710,11 @@ private fun LazyListScope.artistDetailBodySections(
             key = { _, track -> "lib_${track.id}" },
             contentType = { _, _ -> "artist_local_track" }
         ) { index, track ->
-            Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+            Box(
+                modifier = Modifier
+                    .animateItem()
+                    .padding(horizontal = 14.dp)
+            ) {
                 TrackRowItem(
                     track = track,
                     isCurrentTrack = activeTrackStatus.matchesLocalTrack(track.id),
@@ -628,7 +796,8 @@ private fun LazyListScope.artistDetailBodySections(
                     ) { similar ->
                         SimilarArtistCard(
                             artist = similar,
-                            onClick = { onOpenSimilarArtist(similar.name) }
+                            onClick = { onOpenSimilarArtist(similar.name) },
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }

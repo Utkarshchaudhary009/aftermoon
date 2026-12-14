@@ -14,10 +14,15 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +88,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -123,6 +130,12 @@ fun SyncedLyricsView(
         LyricsParser.parse(track.lyrics)
     }
 
+    val lyricsViewPhase = when {
+        parsed.isEmpty && isFetchingLyrics -> 0
+        parsed.isEmpty -> 1
+        else -> 2
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -130,9 +143,14 @@ fun SyncedLyricsView(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainer
     ) {
-        if (parsed.isEmpty && isFetchingLyrics) {
+        Crossfade(
+            targetState = lyricsViewPhase,
+            animationSpec = tween(260),
+            label = "lyrics_state_crossfade"
+        ) { phase ->
+        if (phase == 0) {
             LyricsSkeleton(modifier = Modifier.fillMaxSize())
-        } else if (parsed.isEmpty) {
+        } else if (phase == 1) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -329,28 +347,50 @@ fun SyncedLyricsView(
                         if (parsed.isSynced) {
                             val isActive = index == activeIndex
                             val isPast = activeIndex >= 0 && index < activeIndex
+                            val distance = if (activeIndex >= 0) kotlin.math.abs(index - activeIndex) else 1
+                            val targetAlpha = when {
+                                isActive -> 1f
+                                isPast -> 0.42f
+                                distance == 1 -> 0.72f
+                                distance == 2 -> 0.56f
+                                else -> 0.42f
+                            }
                             val textColor by animateColorAsState(
-                                targetValue = when {
-                                    isActive -> MaterialTheme.colorScheme.onSurface
-                                    isPast -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
-                                    else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
-                                },
-                                animationSpec = tween(durationMillis = 220),
+                                targetValue = MaterialTheme.colorScheme.onSurface.copy(alpha = targetAlpha),
+                                animationSpec = tween(durationMillis = 240),
                                 label = "lyric_line_color"
                             )
+                            val lineScale by animateFloatAsState(
+                                targetValue = if (isActive) 1.075f else 0.96f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                label = "lyric_line_scale"
+                            )
+                            val lineInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = line.text,
                                 style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = if (isActive) 21.sp else 17.sp,
-                                    lineHeight = if (isActive) 29.sp else 24.sp,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                                    fontSize = 19.sp,
+                                    lineHeight = 27.sp,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold
                                 ),
                                 color = textColor,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tactilePressScale(lineInteraction, pressedScale = 0.96f)
+                                    .graphicsLayer {
+                                        scaleX = lineScale
+                                        scaleY = lineScale
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onSeekTo(line.timeMs) }
-                                    .padding(vertical = 3.dp, horizontal = 4.dp)
+                                    .clickable(
+                                        interactionSource = lineInteraction,
+                                        indication = null
+                                    ) { onSeekTo(line.timeMs) }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp)
                             )
                         } else {
                             if (line.text.isEmpty()) {
@@ -370,6 +410,7 @@ fun SyncedLyricsView(
                     }
                 }
             }
+        }
         }
     }
 }
