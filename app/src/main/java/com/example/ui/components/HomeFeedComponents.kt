@@ -59,6 +59,8 @@ import com.example.data.discovery.HomeDiscoveryShelf
 import com.example.data.discovery.OnlineMixItem
 import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
+import com.example.data.discovery.WrappedBannerHighlight
+import com.example.data.discovery.WrappedPeriod
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.playback.ActiveTrackStatus
@@ -113,8 +115,24 @@ fun LazyListScope.homeEndlessFeedItems(
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit,
     onExtendShelf: (String) -> Unit,
     onStreamTrack: (OnlineTrack, List<OnlineTrack>) -> Unit,
-    onDownloadTrack: (OnlineTrack) -> Unit
+    onDownloadTrack: (OnlineTrack) -> Unit,
+    wrappedHighlight: WrappedBannerHighlight? = null,
+    onOpenWrappedHighlight: (WrappedPeriod) -> Unit = {},
+    onDismissWrappedHighlight: (String) -> Unit = {}
 ) {
+    // -1. Contextual Monthly / Yearly AfterLife Wrapped Highlight Banner (dismissible)
+    if (wrappedHighlight != null) {
+        item(key = "home_wrapped_${wrappedHighlight.bannerKey}", contentType = "wrapped_highlight") {
+            Spacer(Modifier.height(6.dp))
+            HomeWrappedHighlightBanner(
+                highlight = wrappedHighlight,
+                onOpenStory = { onOpenWrappedHighlight(wrappedHighlight.period) },
+                onDismiss = { onDismissWrappedHighlight(wrappedHighlight.bannerKey) }
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
     // 0. Personal 2x3 Quick Resume Grid (Liked Songs, Playlists, Recent Local + Streamed Tracks)
     if (quickResumeItems.isNotEmpty()) {
         item(key = "home_quick_resume", contentType = "quick_resume_grid") {

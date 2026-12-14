@@ -435,6 +435,46 @@ class AfterLifeViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ListeningInsightsSnapshot())
 
+    private val _activeWrappedPeriod = MutableStateFlow<com.example.data.discovery.WrappedPeriod?>(null)
+    private val _activeWrappedInitialMode = MutableStateFlow(com.example.ui.screens.WrappedDisplayMode.STORY)
+    val activeWrappedInitialMode: StateFlow<com.example.ui.screens.WrappedDisplayMode> =
+        _activeWrappedInitialMode.asStateFlow()
+
+    val wrappedArchiveState: StateFlow<com.example.data.discovery.WrappedArchiveState> = combine(
+        musicRepository.wrappedMonthlyRollups,
+        allTracks,
+        appSettings.map { it.dismissedWrappedBannerKey }.distinctUntilChanged()
+    ) { rollups, tracks, dismissedKey ->
+        com.example.data.discovery.AfterLifeWrappedEngine.buildArchiveState(
+            rollups = rollups,
+            tracks = tracks,
+            dismissedBannerKey = dismissedKey
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        com.example.data.discovery.WrappedArchiveState()
+    )
+
+    val activeWrappedReport: StateFlow<com.example.data.discovery.WrappedReport?> = combine(
+        _activeWrappedPeriod,
+        musicRepository.wrappedMonthlyRollups,
+        allTracks
+    ) { period, rollups, tracks ->
+        when (period) {
+            null -> null
+            is com.example.data.discovery.WrappedPeriod.Monthly -> {
+                val rollup = rollups.firstOrNull { it.yearMonth == period.yearMonth } ?: return@combine null
+                com.example.data.discovery.AfterLifeWrappedEngine.buildMonthlyReport(rollup, tracks)
+            }
+            is com.example.data.discovery.WrappedPeriod.Yearly -> {
+                val yearRollups = rollups.filter { it.year == period.year }
+                if (yearRollups.isEmpty()) return@combine null
+                com.example.data.discovery.AfterLifeWrappedEngine.buildYearlyReport(period.year, yearRollups, tracks)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
     val suggestedPlaylists: StateFlow<List<SuggestedPlaylist>> = combine(
         allTracks,
         userTasteProfile
@@ -696,6 +736,9 @@ class AfterLifeViewModel(
         }
         viewModelScope.launch {
             runCatching { musicRepository.repairMissingLocalCovers() }
+        }
+        viewModelScope.launch {
+            runCatching { musicRepository.ensureWrappedRollupsBackfilled() }
         }
         // Stale-While-Revalidate (0ms startup): instantly paint the last cached Home feed & Online Mixes
         viewModelScope.launch {
@@ -1906,7 +1949,7 @@ class AfterLifeViewModel(
         _snackbarHasInternetAction.value = false
     }
 
-    private fun showSnackbar(message: String) {
+    fun showSnackbar(message: String) {
         _snackbarHasInternetAction.value = false
         _snackbarMessage.value = message
     }
@@ -2072,6 +2115,82 @@ class AfterLifeViewModel(
 
     fun setInsightsTimeframe(timeframe: InsightsTimeframe) {
         _insightsTimeframe.value = timeframe
+    }
+
+    fun openWrapped(
+        period: com.example.data.discovery.WrappedPeriod,
+        initialMode: com.example.ui.screens.WrappedDisplayMode = com.example.ui.screens.WrappedDisplayMode.STORY
+    ) {
+        if (playbackState.value.isPlaying) {
+            playbackController.togglePlayPause()
+        }
+        _activeWrappedInitialMode.value = initialMode
+        _activeWrappedPeriod.value = period
+    }
+
+    fun selectWrappedPeriod(period: com.example.data.discovery.WrappedPeriod) {
+        _activeWrappedPeriod.value = period
+    }
+
+    fun closeWrapped() {
+        _activeWrappedPeriod.value = null
+    }
+
+    fun dismissWrappedHomeBanner(bannerKey: String) {
+        viewModelScope.launch {
+            playbackPreferences.setDismissedWrappedBannerKey(bannerKey)
+        }
+    }
+
+    fun saveWrappedTopSongsPlaylist(report: com.example.data.discovery.WrappedReport) {
+        viewModelScope.launch {
+            val localTracks = allTracks.value
+            val matchedIds = report.topSongs.take(25).mapNotNull { song ->
+                song.trackEntity?.id?.takeIf { it > 0L }
+                    ?: localTracks.firstOrNull { local ->
+                        (!song.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == song.spotifyTrackId) ||
+                            (normalizeTrackKey(local.title) == normalizeTrackKey(song.title) &&
+                                normalizeTrackKey(local.artist) == normalizeTrackKey(song.artist))
+                    }?.id
+            }.distinct()
+            if (matchedIds.isEmpty()) {
+                showSnackbar("Import or download your top songs to save this Wrapped playlist")
+                return@launch
+            }
+            val description = "Your top songs from ${report.title} • ${report.archetype.title}"
+            val (_, totalCount) = musicRepository.saveWrappedTopSongsPlaylist(
+                playlistName = report.period.playlistTitle,
+                description = description,
+                trackIds = matchedIds
+            )
+            if (!currentUserId.isNullOrBlank()) {
+                localSyncService.scheduleSyncAfterLocalChange()
+            }
+            showSnackbar("Saved \"${report.period.playlistTitle}\" ($totalCount song${if (totalCount == 1) "" else "s"})")
+        }
+    }
+
+    suspend fun resolveWrappedPreviewUrl(song: com.example.data.discovery.WrappedSongStat): String? {
+        song.trackEntity?.audioUri?.takeIf { it.isNotBlank() }?.let { return it }
+        val localMatch = allTracks.value.firstOrNull { local ->
+            (!song.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == song.spotifyTrackId) ||
+                (normalizeTrackKey(local.title) == normalizeTrackKey(song.title) &&
+                    normalizeTrackKey(local.artist) == normalizeTrackKey(song.artist))
+        }
+        if (localMatch != null && localMatch.audioUri.isNotBlank()) {
+            return localMatch.audioUri
+        }
+        if (!connectivityObserver.isCurrentlyOnline()) return null
+        val matched = runCatching {
+            apiRepository.findBestTrackMatch(song.title, song.artist)
+        }.getOrNull() ?: return null
+        if (matched.trackUrl.isBlank()) return null
+        return apiRepository.buildAudioEndpointUrl(
+            trackUrl = matched.trackUrl,
+            format = selectedStreamFormat(),
+            fetchLyrics = false,
+            enrichAlbumData = false
+        )
     }
 
     fun setRememberBluetoothVolume(enabled: Boolean) {

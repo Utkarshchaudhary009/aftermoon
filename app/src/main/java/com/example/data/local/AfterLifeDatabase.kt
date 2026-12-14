@@ -14,9 +14,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistTrackCrossRef::class,
         DownloadTaskEntity::class,
         ListeningEventEntity::class,
-        SyncTombstoneEntity::class
+        SyncTombstoneEntity::class,
+        WrappedMonthlyRollupEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AfterLifeDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun listeningEventDao(): ListeningEventDao
     abstract fun syncTombstoneDao(): SyncTombstoneDao
+    abstract fun wrappedRollupDao(): WrappedRollupDao
 
     companion object {
         @Volatile
@@ -94,6 +96,33 @@ abstract class AfterLifeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS wrapped_monthly_rollups (
+                        yearMonth TEXT NOT NULL PRIMARY KEY,
+                        year INTEGER NOT NULL,
+                        month INTEGER NOT NULL,
+                        totalListenMs INTEGER NOT NULL DEFAULT 0,
+                        totalSessions INTEGER NOT NULL DEFAULT 0,
+                        completedSessions INTEGER NOT NULL DEFAULT 0,
+                        skippedSessions INTEGER NOT NULL DEFAULT 0,
+                        hourlyMsJson TEXT NOT NULL DEFAULT '',
+                        weekdayMsJson TEXT NOT NULL DEFAULT '',
+                        dailyMinutesJson TEXT NOT NULL DEFAULT '',
+                        songStatsJson TEXT NOT NULL DEFAULT '',
+                        artistStatsJson TEXT NOT NULL DEFAULT '',
+                        genreStatsJson TEXT NOT NULL DEFAULT '',
+                        updatedAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_wrapped_monthly_rollups_year ON wrapped_monthly_rollups(year)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_wrapped_monthly_rollups_year_month ON wrapped_monthly_rollups(year, month)")
+            }
+        }
+
         fun getInstance(context: Context): AfterLifeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -101,7 +130,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
                     AfterLifeDatabase::class.java,
                     "afterlife_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

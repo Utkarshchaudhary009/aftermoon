@@ -205,4 +205,16 @@
     <string name="settings_channel_stable_desc">Verified releases for everyday listening. Switching back from a newer Beta moves you to Stable on the next Stable build.</string>
     <string name="settings_channel_beta_desc">Early pre-releases before Stable. Installs in-place with your library &amp; login untouched.</string>
     <string name="update_awaiting_next_stable">Ahead on Beta • You’ll automatically move to Stable on the next Stable release.</string>
+
+    <!-- AfterLife Wrapped -->
+    <string name="wrapped_title">AfterLife Wrapped</string>
+    <string name="wrapped_watch_story">Watch Story</string>
+    <string name="wrapped_summary_label">Summary</string>
+    <string name="wrapped_share_card">Share Card</string>
+    <string name="wrapped_save_playlist">Save Playlist</string>
+    <string name="wrapped_monthly_recaps">Monthly Recaps</string>
+    <string name="cd_wrapped_mute">Mute Wrapped audio</string>
+    <string name="cd_wrapped_unmute">Unmute Wrapped audio</string>
+    <string name="cd_wrapped_close">Close Wrapped</string>
+    <string name="cd_wrapped_dismiss_banner">Dismiss Wrapped highlight</string>
 </resources>

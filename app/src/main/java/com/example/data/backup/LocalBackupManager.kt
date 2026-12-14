@@ -3,6 +3,7 @@ package com.example.data.backup
 import android.content.Context
 import android.net.Uri
 import com.example.data.MusicRepository
+import com.example.data.discovery.AfterLifeWrappedEngine
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackEntity
@@ -76,6 +77,7 @@ class LocalBackupManager(
             val tracks = musicRepository.getAllTracksWithLyricsOnce()
             val playlists = musicRepository.getAllPlaylistsOnce()
             val events = musicRepository.getRecentListeningEventsOnce(1000)
+            val wrappedRollups = musicRepository.getWrappedRollupsOnce()
 
             val playlistsJson = JSONArray()
             for (playlist in playlists) {
@@ -175,6 +177,9 @@ class LocalBackupManager(
                 put("playlists", playlistsJson)
                 put("tracks", tracksJson)
                 put("listeningEvents", eventsJson)
+                if (wrappedRollups.isNotEmpty()) {
+                    put("wrappedRollups", AfterLifeWrappedEngine.encodeRollupsForCloud(wrappedRollups, maxChars = 120_000))
+                }
             }
 
             val outputStream = context.contentResolver.openOutputStream(uri, "wt")
@@ -248,6 +253,13 @@ class LocalBackupManager(
             }
             if (parsedEvents.isNotEmpty()) {
                 musicRepository.importListeningEvents(parsedEvents)
+            }
+            val rollupsArray = root.optJSONArray("wrappedRollups")
+            if (rollupsArray != null) {
+                val parsedRollups = AfterLifeWrappedEngine.decodeRollupsFromCloud(rollupsArray)
+                if (parsedRollups.isNotEmpty()) {
+                    musicRepository.mergeWrappedRollups(parsedRollups)
+                }
             }
 
             // Merge track favorites, stats & lyrics; collect tracks missing on device

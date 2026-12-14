@@ -78,6 +78,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UnifiedSearchOverlay
 import com.example.ui.viewmodel.AfterLifeViewModel
 import com.example.util.ConnectivityObserver
+import kotlinx.coroutines.launch
 
 @Composable
 fun AfterLifeApp(
@@ -170,6 +171,9 @@ fun AfterLifeApp(
     val jamState by viewModel.jamState.collectAsStateWithLifecycle()
     val jamOnlineSearchState by viewModel.jamOnlineSearchState.collectAsStateWithLifecycle()
     val appUpdateInstallState by viewModel.appUpdateInstallState.collectAsStateWithLifecycle()
+    val wrappedArchiveState by viewModel.wrappedArchiveState.collectAsStateWithLifecycle()
+    val activeWrappedReport by viewModel.activeWrappedReport.collectAsStateWithLifecycle()
+    val activeWrappedInitialMode by viewModel.activeWrappedInitialMode.collectAsStateWithLifecycle()
 
     val artistFallbackCover = remember(selectedArtistTracks, selectedArtistName, artistAvatarUrls) {
         selectedArtistName?.let { artistAvatarUrls[it] }
@@ -242,6 +246,8 @@ fun AfterLifeApp(
         !isSearchOpen &&
         !isSettingsOpen &&
         !isCloudSyncHubOpen &&
+        !isListeningInsightsOpen &&
+        activeWrappedReport == null &&
         selectedPlaylist == null &&
         selectedSuggestedPlaylist == null &&
         selectedArtistName == null &&
@@ -548,6 +554,14 @@ fun AfterLifeApp(
                         onLibrarySignInSuccess = viewModel::onInlineSignInSuccess,
                         isJamActive = jamState.isInJam,
                         onOpenJam = { isJamSheetOpen = true },
+                        wrappedHighlight = wrappedArchiveState.homeHighlight,
+                        onOpenWrapped = { period ->
+                            viewModel.openWrapped(
+                                period = period,
+                                initialMode = com.example.ui.screens.WrappedDisplayMode.STORY
+                            )
+                        },
+                        onDismissWrappedHighlight = viewModel::dismissWrappedHomeBanner,
                         bottomInsetPadding = rootBottomPadding
                     )
                         }
@@ -1036,8 +1050,68 @@ fun AfterLifeApp(
                     isSettingsOpen = false
                     viewModel.reopenArtistOnboarding()
                 },
-                onResetTasteHistory = viewModel::resetTasteHistory
+                onResetTasteHistory = viewModel::resetTasteHistory,
+                wrappedArchiveState = wrappedArchiveState,
+                onOpenWrappedStory = { period ->
+                    viewModel.openWrapped(
+                        period = period,
+                        initialMode = com.example.ui.screens.WrappedDisplayMode.STORY
+                    )
+                },
+                onOpenWrappedSummary = { period ->
+                    viewModel.openWrapped(
+                        period = period,
+                        initialMode = com.example.ui.screens.WrappedDisplayMode.SUMMARY
+                    )
+                }
             )
+        }
+
+        AnimatedVisibility(
+            visible = activeWrappedReport != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            activeWrappedReport?.let { report ->
+                com.example.ui.screens.WrappedExperienceHost(
+                    report = report,
+                    archiveState = wrappedArchiveState,
+                    initialMode = activeWrappedInitialMode,
+                    onSelectPeriod = viewModel::selectWrappedPeriod,
+                    onResolvePreviewUrl = viewModel::resolveWrappedPreviewUrl,
+                    onShareCard = { targetReport, cardKind ->
+                        scope.launch {
+                            val result = com.example.util.WrappedCardImageRenderer.renderAndShareCard(
+                                context = context,
+                                report = targetReport,
+                                kind = cardKind
+                            )
+                            if (result.isFailure) {
+                                viewModel.showSnackbar("Could not prepare Wrapped share card")
+                            }
+                        }
+                    },
+                    onSavePlaylist = viewModel::saveWrappedTopSongsPlaylist,
+                    onPlaySong = { song ->
+                        viewModel.closeWrapped()
+                        ensureNotificationPermission()
+                        if (song.trackEntity != null) {
+                            viewModel.playbackController.setPlaybackSourceContext("wrapped")
+                            viewModel.playbackController.playTracks(listOf(song.trackEntity), 0, false)
+                            viewModel.recordTrackPlay()
+                        } else {
+                            viewModel.playInsightSongByTitleAndArtist(song.title, song.artist)
+                        }
+                    },
+                    onOpenArtist = { artistName ->
+                        viewModel.closeWrapped()
+                        isListeningInsightsOpen = false
+                        isSettingsOpen = false
+                        viewModel.openArtist(artistName)
+                    },
+                    onClose = viewModel::closeWrapped
+                )
+            }
         }
 
         AnimatedVisibility(

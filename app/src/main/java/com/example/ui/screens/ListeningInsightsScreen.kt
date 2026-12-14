@@ -90,9 +90,12 @@ import com.example.data.discovery.InsightSongStat
 import com.example.data.discovery.InsightsTimeframe
 import com.example.data.discovery.ListeningInsightsSnapshot
 import com.example.data.discovery.TimeOfDaySlot
+import com.example.data.discovery.WrappedArchiveState
+import com.example.data.discovery.WrappedPeriod
 import com.example.data.local.TrackEntity
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.ArtworkTier
+import com.example.ui.components.InsightsWrappedArchiveSection
 import com.example.ui.theme.GenreSpectrumPalette
 import com.example.ui.theme.MonoNumericStyle
 import kotlin.math.roundToInt
@@ -146,6 +149,9 @@ fun ListeningInsightsScreen(
     onSearchAndPlaySong: (title: String, artist: String) -> Unit,
     onEditTasteArtists: () -> Unit,
     onResetTasteHistory: () -> Unit,
+    wrappedArchiveState: WrappedArchiveState = WrappedArchiveState(),
+    onOpenWrappedStory: (WrappedPeriod) -> Unit = {},
+    onOpenWrappedSummary: (WrappedPeriod) -> Unit = {},
     bottomContentPadding: Dp = 96.dp
 ) {
     BackHandler(onBack = onBack)
@@ -226,6 +232,15 @@ fun ListeningInsightsScreen(
                         }
                     }
                 }
+            }
+
+            // Permanent AfterLife Wrapped Archive (Yearly + Monthly Story & Summary)
+            item(key = "insights_wrapped_archive") {
+                InsightsWrappedArchiveSection(
+                    archiveState = wrappedArchiveState,
+                    onOpenWrappedStory = onOpenWrappedStory,
+                    onOpenWrappedSummary = onOpenWrappedSummary
+                )
             }
 
             // Segmented Timeframe Pill Switcher

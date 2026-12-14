@@ -158,3 +158,28 @@ data class ListeningEventEntity(
     val wasSkipped: Boolean = false,
     val sourceContext: String = "library"
 )
+
+@Entity(
+    tableName = "wrapped_monthly_rollups",
+    indices = [
+        Index(value = ["year"]),
+        Index(value = ["year", "month"], unique = true)
+    ]
+)
+data class WrappedMonthlyRollupEntity(
+    @PrimaryKey val yearMonth: String, // "YYYY-MM", e.g. "2026-12"
+    val year: Int,
+    val month: Int, // 1..12
+    val totalListenMs: Long = 0L,
+    val totalSessions: Int = 0,
+    val completedSessions: Int = 0,
+    val skippedSessions: Int = 0,
+    val hourlyMsJson: String = "",
+    val weekdayMsJson: String = "",
+    val dailyMinutesJson: String = "",
+    val songStatsJson: String = "",
+    val artistStatsJson: String = "",
+    val genreStatsJson: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+

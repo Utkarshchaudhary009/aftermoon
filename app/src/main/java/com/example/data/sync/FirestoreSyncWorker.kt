@@ -9,12 +9,14 @@ import com.example.AfterLifeApplication
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudSyncRepository
+import com.example.data.discovery.AfterLifeWrappedEngine
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.SyncEntityType
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
+import com.example.data.local.WrappedMonthlyRollupEntity
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -172,10 +174,15 @@ class FirestoreSyncWorker(
                         allowThemeOverwrite = !hasPendingLocalChanges
                     )
                 }
-                val cloudEvents = decodeListeningEventsJson(cloudProfile.listeningEventsJson.orEmpty())
+                val rawEventsJson = cloudProfile.listeningEventsJson.orEmpty()
+                val cloudEvents = decodeListeningEventsJson(rawEventsJson)
                 if (cloudEvents.isNotEmpty()) {
                     val importedEvents = musicRepository.importListeningEvents(cloudEvents)
                     if (importedEvents > 0) pulledCount += importedEvents
+                }
+                val cloudRollups = decodeWrappedRollupsFromCloudJson(rawEventsJson)
+                if (cloudRollups.isNotEmpty()) {
+                    musicRepository.mergeWrappedRollups(cloudRollups)
                 }
             } else if (cloudProfileResult.isSuccess) {
                 val profileResult = cloudSyncRepository.ensureUserProfile(uid, displayName)
@@ -477,6 +484,7 @@ class FirestoreSyncWorker(
             val currentSettings = playbackPreferences.settingsFlow.first()
             val savedSession = playbackPreferences.getSavedPlaybackSessionOnce()
             val recentEvents = musicRepository.getRecentListeningEventsOnce(1000)
+            val wrappedRollups = musicRepository.getWrappedRollupsOnce()
             val tasteProfile = UserTasteProfile.build(
                 tracks = allLocalTracks,
                 events = recentEvents,
@@ -497,7 +505,7 @@ class FirestoreSyncWorker(
             val sessionJson = savedSession
                 ?.let { PlaybackPreferences.encodeSavedSession(it) }
                 ?.takeIf { it.length <= 49152 }
-            val eventsJson = encodeListeningEventsForCloud(recentEvents)
+            val eventsJson = encodeListeningEventsForCloud(recentEvents, wrappedRollups)
 
             val profileFingerprint = computeProfileFingerprint(
                 displayName = displayName,
@@ -703,10 +711,24 @@ class FirestoreSyncWorker(
         const val KEY_PROGRESS_HEADLINE = "progress_headline"
         const val KEY_PROGRESS_DETAIL = "progress_detail"
 
-        fun encodeListeningEventsForCloud(events: List<ListeningEventEntity>): String? {
-            if (events.isEmpty()) return null
+        fun encodeListeningEventsForCloud(
+            events: List<ListeningEventEntity>,
+            wrappedRollups: List<WrappedMonthlyRollupEntity> = emptyList()
+        ): String? {
+            if (events.isEmpty() && wrappedRollups.isEmpty()) return null
             val arr = JSONArray()
             var approxChars = 2
+
+            val rollupEnvelope: JSONObject? = if (wrappedRollups.isNotEmpty()) {
+                val encoded = AfterLifeWrappedEngine.encodeRollupsForCloud(wrappedRollups, maxChars = 22_000)
+                if (encoded.length() > 0) {
+                    JSONObject().apply { put("_wrappedRollups", encoded) }
+                } else null
+            } else null
+
+            val reservedForRollups = rollupEnvelope?.toString()?.length?.plus(2) ?: 0
+            val eventsBudget = (MAX_CLOUD_EVENTS_JSON_CHARS - reservedForRollups).coerceAtLeast(8_000)
+
             for (ev in events.take(220)) {
                 val obj = JSONObject().apply {
                     put("t", ev.title.take(100))
@@ -725,12 +747,30 @@ class FirestoreSyncWorker(
                     if (ev.sourceContext.isNotBlank()) put("sc", ev.sourceContext.take(24))
                 }
                 val serializedLen = obj.toString().length + 1
-                if (approxChars + serializedLen > MAX_CLOUD_EVENTS_JSON_CHARS) break
+                if (approxChars + serializedLen > eventsBudget) break
                 arr.put(obj)
                 approxChars += serializedLen
             }
+            if (rollupEnvelope != null && approxChars + reservedForRollups <= MAX_CLOUD_EVENTS_JSON_CHARS) {
+                arr.put(rollupEnvelope)
+            }
             if (arr.length() == 0) return null
             return arr.toString().takeIf { it.length <= 65536 }
+        }
+
+        fun decodeWrappedRollupsFromCloudJson(raw: String): List<WrappedMonthlyRollupEntity> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val rollupsArr = obj.optJSONArray("_wrappedRollups")
+                    if (rollupsArr != null) {
+                        return@runCatching AfterLifeWrappedEngine.decodeRollupsFromCloud(rollupsArr)
+                    }
+                }
+                emptyList()
+            }.getOrDefault(emptyList())
         }
 
         fun decodeListeningEventsJson(raw: String): List<ListeningEventEntity> {

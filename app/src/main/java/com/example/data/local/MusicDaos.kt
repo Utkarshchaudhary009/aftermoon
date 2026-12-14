@@ -348,6 +348,27 @@ interface ListeningEventDao {
 }
 
 @Dao
+interface WrappedRollupDao {
+    @Query("SELECT * FROM wrapped_monthly_rollups ORDER BY yearMonth DESC")
+    fun observeAllRollups(): Flow<List<WrappedMonthlyRollupEntity>>
+
+    @Query("SELECT * FROM wrapped_monthly_rollups ORDER BY yearMonth DESC")
+    suspend fun getAllRollupsOnce(): List<WrappedMonthlyRollupEntity>
+
+    @Query("SELECT * FROM wrapped_monthly_rollups WHERE yearMonth = :yearMonth LIMIT 1")
+    suspend fun getRollupByYearMonth(yearMonth: String): WrappedMonthlyRollupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRollup(rollup: WrappedMonthlyRollupEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRollups(rollups: List<WrappedMonthlyRollupEntity>)
+
+    @Query("DELETE FROM wrapped_monthly_rollups")
+    suspend fun clearAll()
+}
+
+@Dao
 interface SyncTombstoneDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTombstone(tombstone: SyncTombstoneEntity)

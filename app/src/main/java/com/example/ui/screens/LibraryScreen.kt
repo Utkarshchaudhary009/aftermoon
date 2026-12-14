@@ -191,6 +191,9 @@ fun LibraryScreen(
     onLibrarySignInSuccess: () -> Unit = {},
     isJamActive: Boolean = false,
     onOpenJam: () -> Unit = {},
+    wrappedHighlight: com.example.data.discovery.WrappedBannerHighlight? = null,
+    onOpenWrapped: (com.example.data.discovery.WrappedPeriod) -> Unit = {},
+    onDismissWrappedHighlight: (String) -> Unit = {},
     bottomInsetPadding: PaddingValues = PaddingValues(bottom = 16.dp)
 ) {
     val context = LocalContext.current
@@ -498,7 +501,10 @@ fun LibraryScreen(
                                     onOpenOnlinePlaylist = onOpenOnlinePlaylist,
                                     onExtendShelf = onExtendShelf,
                                     onStreamTrack = onStreamOnlineTrack,
-                                    onDownloadTrack = onDownloadOnlineTrack
+                                    onDownloadTrack = onDownloadOnlineTrack,
+                                    wrappedHighlight = wrappedHighlight,
+                                    onOpenWrappedHighlight = onOpenWrapped,
+                                    onDismissWrappedHighlight = onDismissWrappedHighlight
                                 )
                             }
                         }

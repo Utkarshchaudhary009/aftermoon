@@ -231,7 +231,8 @@ data class PlaybackSettings(
     val dismissedUpdateBuildNumber: Int = 0,
     val hasPromptedAutoAudioPermission: Boolean = false,
     val themeUpdatedAtMs: Long = 0L,
-    val recentStreamedTracks: List<RecentStreamedTrack> = emptyList()
+    val recentStreamedTracks: List<RecentStreamedTrack> = emptyList(),
+    val dismissedWrappedBannerKey: String = ""
 ) {
     val activeCustomTheme: CustomThemePreset?
         get() = activeCustomThemeId?.let { id -> customThemes.firstOrNull { it.id == id } }
@@ -277,6 +278,7 @@ class PlaybackPreferences(private val context: Context) {
         val HAS_PROMPTED_AUTO_AUDIO_PERMISSION = booleanPreferencesKey("has_prompted_auto_audio_permission")
         val THEME_UPDATED_AT_MS = longPreferencesKey("theme_updated_at_ms")
         val RECENT_STREAMED_TRACKS_JSON = stringPreferencesKey("recent_streamed_tracks_json_v1")
+        val DISMISSED_WRAPPED_BANNER_KEY = stringPreferencesKey("dismissed_wrapped_banner_key")
     }
 
     val settingsFlow: Flow<PlaybackSettings> = context.playbackDataStore.data.map { prefs ->
@@ -345,7 +347,8 @@ class PlaybackPreferences(private val context: Context) {
             dismissedUpdateBuildNumber = prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] ?: 0,
             hasPromptedAutoAudioPermission = prefs[Keys.HAS_PROMPTED_AUTO_AUDIO_PERMISSION] ?: false,
             themeUpdatedAtMs = prefs[Keys.THEME_UPDATED_AT_MS] ?: 0L,
-            recentStreamedTracks = decodeRecentStreamedTracks(prefs[Keys.RECENT_STREAMED_TRACKS_JSON].orEmpty())
+            recentStreamedTracks = decodeRecentStreamedTracks(prefs[Keys.RECENT_STREAMED_TRACKS_JSON].orEmpty()),
+            dismissedWrappedBannerKey = prefs[Keys.DISMISSED_WRAPPED_BANNER_KEY].orEmpty()
         )
     }
 
@@ -367,6 +370,14 @@ class PlaybackPreferences(private val context: Context) {
         if (buildNumber <= 0) return
         context.playbackDataStore.edit { prefs ->
             prefs[Keys.DISMISSED_UPDATE_BUILD_NUMBER] = buildNumber
+        }
+    }
+
+    suspend fun setDismissedWrappedBannerKey(bannerKey: String) {
+        val cleaned = bannerKey.trim()
+        if (cleaned.isBlank()) return
+        context.playbackDataStore.edit { prefs ->
+            prefs[Keys.DISMISSED_WRAPPED_BANNER_KEY] = cleaned
         }
     }
 

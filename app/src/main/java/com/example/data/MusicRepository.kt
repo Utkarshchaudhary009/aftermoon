@@ -47,6 +47,7 @@ class MusicRepository(
     private val trackDao: TrackDao = database.trackDao()
     private val playlistDao: PlaylistDao = database.playlistDao()
     private val listeningEventDao = database.listeningEventDao()
+    private val wrappedRollupDao = database.wrappedRollupDao()
     private val syncTombstoneDao = database.syncTombstoneDao()
     val downloadTaskDao: DownloadTaskDao = database.downloadTaskDao()
 
@@ -54,6 +55,8 @@ class MusicRepository(
     val allDownloadTasks: Flow<List<DownloadTaskEntity>> = downloadTaskDao.observeAllTasks()
     val recentListeningEvents: Flow<List<com.example.data.local.ListeningEventEntity>> =
         listeningEventDao.observeRecentEvents(500)
+    val wrappedMonthlyRollups: Flow<List<com.example.data.local.WrappedMonthlyRollupEntity>> =
+        wrappedRollupDao.observeAllRollups()
 
     val playlistSummaries: Flow<List<PlaylistSummary>> = combine(
         playlistDao.observeAllPlaylists(),
@@ -875,24 +878,69 @@ class MusicRepository(
         listeningEventDao.insertEvent(toSave)
         listeningEventDao.pruneOldEvents(1500)
 
-        if (toSave.trackId > 0L) {
-            val prevListened = existing?.listenedMs ?: 0L
-            val prevSkipped = if (existing?.wasSkipped == true) 1 else 0
-            val nextSkipped = if (toSave.wasSkipped) 1 else 0
-            val listenedDelta = (toSave.listenedMs - prevListened).coerceAtLeast(0L)
-            val skipDelta = (nextSkipped - prevSkipped).coerceAtLeast(0)
-            if (listenedDelta > 0L || skipDelta > 0) {
-                trackDao.recordListeningOutcome(
-                    trackId = toSave.trackId,
-                    skipDelta = skipDelta,
-                    listenedDeltaMs = listenedDelta
-                )
-            }
+        val prevListened = existing?.listenedMs ?: 0L
+        val prevCompleted = if (existing?.wasCompleted == true) 1 else 0
+        val nextCompleted = if (toSave.wasCompleted) 1 else 0
+        val prevSkipped = if (existing?.wasSkipped == true) 1 else 0
+        val nextSkipped = if (toSave.wasSkipped) 1 else 0
+        val listenedDelta = (toSave.listenedMs - prevListened).coerceAtLeast(0L)
+        val completedDelta = (nextCompleted - prevCompleted).coerceAtLeast(0)
+        val skipDelta = (nextSkipped - prevSkipped).coerceAtLeast(0)
+
+        if (toSave.trackId > 0L && (listenedDelta > 0L || skipDelta > 0)) {
+            trackDao.recordListeningOutcome(
+                trackId = toSave.trackId,
+                skipDelta = skipDelta,
+                listenedDeltaMs = listenedDelta
+            )
+        }
+
+        // Incrementally update permanent monthly rollup so Yearly Wrapped survives raw event pruning
+        if (toSave.startedAt > 0L && (existing == null || listenedDelta > 0L || completedDelta > 0 || skipDelta > 0)) {
+            val (ym, _, _) = com.example.data.discovery.AfterLifeWrappedEngine.yearMonthFromTimestamp(toSave.startedAt)
+            val currentRollup = wrappedRollupDao.getRollupByYearMonth(ym)
+            val updatedRollup = com.example.data.discovery.AfterLifeWrappedEngine.applyEventDelta(
+                existing = currentRollup,
+                event = toSave,
+                isNewSession = existing == null,
+                listenedDeltaMs = listenedDelta,
+                completedDelta = completedDelta,
+                skippedDelta = skipDelta
+            )
+            wrappedRollupDao.upsertRollup(updatedRollup)
         }
     }
 
     suspend fun getRecentListeningEventsOnce(limit: Int = 1000): List<com.example.data.local.ListeningEventEntity> =
         listeningEventDao.getRecentEventsOnce(limit)
+
+    suspend fun getWrappedRollupsOnce(): List<com.example.data.local.WrappedMonthlyRollupEntity> =
+        wrappedRollupDao.getAllRollupsOnce()
+
+    suspend fun mergeWrappedRollups(
+        incoming: List<com.example.data.local.WrappedMonthlyRollupEntity>
+    ): Int = withContext(Dispatchers.IO) {
+        if (incoming.isEmpty()) return@withContext 0
+        val existingByYm = wrappedRollupDao.getAllRollupsOnce().associateBy { it.yearMonth }
+        val merged = incoming.map { item ->
+            com.example.data.discovery.AfterLifeWrappedEngine.mergeRollups(
+                local = existingByYm[item.yearMonth],
+                incoming = item
+            )
+        }
+        wrappedRollupDao.upsertRollups(merged)
+        merged.size
+    }
+
+    suspend fun ensureWrappedRollupsBackfilled() = withContext(Dispatchers.IO) {
+        if (wrappedRollupDao.getAllRollupsOnce().isNotEmpty()) return@withContext
+        val existingEvents = listeningEventDao.getRecentEventsOnce(2000)
+        if (existingEvents.isEmpty()) return@withContext
+        val backfilled = com.example.data.discovery.AfterLifeWrappedEngine.buildRollupsFromEvents(existingEvents)
+        if (backfilled.isNotEmpty()) {
+            wrappedRollupDao.upsertRollups(backfilled)
+        }
+    }
 
     suspend fun importListeningEvents(
         events: List<com.example.data.local.ListeningEventEntity>
@@ -926,7 +974,12 @@ class MusicRepository(
         if (normalized.isEmpty()) return@withContext 0
         val inserted = listeningEventDao.insertEventsIgnoreDuplicates(normalized)
         listeningEventDao.pruneOldEvents(1500)
-        inserted.count { it > 0L }
+        val newlyInsertedEvents = normalized.filterIndexed { idx, _ -> inserted.getOrElse(idx) { -1L } > 0L }
+        if (newlyInsertedEvents.isNotEmpty()) {
+            val rollupsFromImport = com.example.data.discovery.AfterLifeWrappedEngine.buildRollupsFromEvents(newlyInsertedEvents)
+            mergeWrappedRollups(rollupsFromImport)
+        }
+        newlyInsertedEvents.size
     }
 
     suspend fun mergeCloudListeningStats(
@@ -947,6 +1000,7 @@ class MusicRepository(
 
     suspend fun clearListeningHistory() = withContext(Dispatchers.IO) {
         listeningEventDao.clearAll()
+        wrappedRollupDao.clearAll()
         trackDao.resetAllTasteSignals()
     }
 
@@ -1129,6 +1183,44 @@ class MusicRepository(
 
     suspend fun reorderPlaylistTrack(playlistId: Long, fromIndex: Int, toIndex: Int) {
         playlistDao.reorderTrack(playlistId, fromIndex, toIndex)
+    }
+
+    /**
+     * Creates or updates a named Wrapped Top Songs playlist with the given ordered local track IDs.
+     * Returns a Pair of (playlistId, addedOrTotalTrackCount).
+     */
+    suspend fun saveWrappedTopSongsPlaylist(
+        playlistName: String,
+        description: String,
+        trackIds: List<Long>
+    ): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        val cleanName = playlistName.trim().ifBlank { "AfterLife Wrapped" }
+        val distinctTrackIds = trackIds.filter { it > 0L }.distinct()
+        val existing = playlistDao.getAllPlaylistsOnce()
+            .firstOrNull { it.name.trim().equals(cleanName, ignoreCase = true) }
+        val playlistId = if (existing != null) {
+            playlistDao.renamePlaylist(existing.id, cleanName, description.trim())
+            existing.id
+        } else {
+            createPlaylist(name = cleanName, description = description.trim())
+        }
+        val existingTrackIds = playlistDao.getTracksForPlaylistOnce(playlistId)
+            .map { it.id }
+            .toMutableSet()
+        var nextOrder = playlistDao.getMaxSortOrder(playlistId) + 1
+        for (tid in distinctTrackIds) {
+            if (existingTrackIds.add(tid)) {
+                playlistDao.insertCrossRef(
+                    PlaylistTrackCrossRef(
+                        playlistId = playlistId,
+                        trackId = tid,
+                        sortOrder = nextOrder++
+                    )
+                )
+            }
+        }
+        playlistDao.touchPlaylist(playlistId)
+        playlistId to existingTrackIds.size
     }
 
     companion object {
