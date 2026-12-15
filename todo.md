@@ -843,6 +843,402 @@
 
 ---
 
+
+# P0/P1 — Download pipeline speed, reliability, and correctness
+
+**Product objective:** make a user-requested download start quickly, fetch the intended recording, survive interruptions, reuse bytes already received during playback, produce a verified offline asset, and register it exactly once. Downloads must never make playback, scrolling, search, or other foreground interactions feel slower.
+
+**Current implementation findings from source review (re-verify before editing):**
+
+- `AfterLifeApiRepository.searchSongs()` calls the AfterLife catalogue API at `/api/v1/search`, defaulting to `source=apple`. Results become `OnlineTrack` objects containing a catalogue URL and metadata.
+- `SongDownloadManager.executeDownload()` uses the catalogue URL to build `/api/v1/track/download`. `buildAudioEndpointUrl()` currently sends `url`, `format`, `fetch_lyrics=false`, and `enrich_album_data=false`, but does not send `stream=true`.
+- The TubeLens AfterLife backend defaults `/api/v1/track/download` to `stream=false`. In this mode, `download_by_url()` resolves the track, asks Antra to download/process it, and returns a completed file through `FileResponse`. The phone waits for this server-side work before receiving the completed file.
+- The backend also has an opt-in `stream=true` path. It can relay native bytes for supported source/format combinations (currently Apple AAC/M4A/ALAC, Qobuz FLAC, and Tidal FLAC/AAC/M4A). Unsupported combinations and relay failures fall back to the normal Antra download path. This is not a universal fast path and must not be assumed to work for every track.
+- The Android app already has a useful shared Media3 `SimpleCache` (250 MB LRU), playback prewarming, and `CacheWriter` export/completion. The download manager can reuse cached stream bytes, but cache reuse depends on playback and download using the exact same cache key/URL, including query parameters and format.
+- `SongDownloadManager` currently limits work to one active download. Its jobs live in an in-memory `CoroutineScope(SupervisorJob() + Dispatchers.IO)`; Room stores task rows, but Room persistence alone does not restart the actual coroutine after process death.
+- The direct OkHttp path uses a blocking `Call.execute()`, writes a temporary `.part` file, and deletes that file on transfer exceptions. There is no persisted HTTP Range/validator-based resume protocol in this path.
+- `DownloadTaskDao.updateTaskState()` writes `bytesDownloaded` and `totalBytes` on every call, defaulting both to zero. Stage-only updates can therefore erase previously recorded byte counters. This should be separated from progress updates or changed to preserve existing counters when no new values are supplied.
+- Progress is based mostly on audio bytes. When content length is unknown, the current implementation advances a synthetic percentage; the UI does not show measured throughput or a reliable ETA. Tagging, metadata, artwork and MediaStore publication are not represented as separately measurable work.
+- Metadata/lyrics lookup and cover preparation happen after the audio transfer. Some work can start earlier and run concurrently, provided concurrency is bounded and the audio path is not starved.
+- Metadata embedding failures are currently swallowed with `runCatching`. Public Music publication is best-effort, and `PublicMusicExporter` inserts a new MediaStore row rather than using a durable idempotency key. Failures between publication, Room registration and task completion can leave orphaned files or duplicate public entries on retry.
+- `findBestTrackMatch()` scores title/artist matches and returns the highest-scoring candidate (or the first result) even when no meaningful confidence threshold is met. Download resolution can therefore select the wrong version. Recommendation items with `ytm:` identifiers are also re-resolved by text rather than preserving a provider-specific source identity.
+- Manual downloads currently pass `skipIfAlreadyInLibrary = false`; completed downloads are not reliably deduplicated before another manual download is queued.
+- The public `/afterlife/*` entry point in TubeLens redirects to a Cloudflare Quick Tunnel published by a long-running GitHub Actions runner. This is a development/temporary-hosting dependency and should not be treated as the final production media-delivery architecture.
+
+**Design constraints**
+- Keep the current Room primary keys and playlist/history foreign keys. The canonical cross-device `trackUid` work belongs to the track-identity roadmap; download tasks must carry that identity when known, not invent a competing one.
+- Keep the current shared Media3 cache unless measurements prove it is harmful. Do not add a second competing full-audio cache.
+- Native relay is an optimisation, not a correctness requirement. Fall back safely when a source, format, range request, or upstream mirror cannot support it.
+- Never merge tracks or declare a successful restore based only on title/artist similarity.
+- Do not make a download wait for optional lyrics, artwork, or cloud sync before the verified audio asset becomes playable offline.
+- Preserve user-edited metadata and the original valid audio if optional tagging/enrichment fails.
+
+## [ ] DL-00 — Establish a reproducible download-performance baseline
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/api/AfterLifeApiRepository.kt`
+- `playback/StreamCacheManager.kt`
+- `playback/PlaybackController.kt`
+- `data/download/PublicMusicExporter.kt`
+- TubeLens `afterlife/app/routers/metadata.py` and `afterlife/app/streaming.py`
+
+**Tasks**
+- Record the exact Android commit, backend commit, device/API level, physical RAM, low-RAM classification, available storage, network type, signal quality, and selected audio format for every benchmark.
+- Measure cold download, warm catalogue resolution, download after partial playback cache, download after 100% playback cache, retry after a network interruption, restore from cloud, and bulk download.
+- Capture client timings separately: tap-to-task-created, task-created-to-resolving, source-resolution duration, request-to-first-byte, transfer duration, bytes transferred, cache bytes reused, metadata/lyrics duration, artwork duration, tagging duration, MediaStore duration, Room registration duration, and total tap-to-offline-ready.
+- Capture backend timings separately: redirect/tunnel time, metadata resolution, source/mirror resolution, time to upstream first byte, total upstream transfer, processing/transcoding/tagging time, and response completion.
+- Record P50/P95 latency, throughput, failure rate, wrong-recording rate, duplicate bytes, cache hit/reuse rate, resume success, and percentage of completed files that can actually be opened/played.
+- Benchmark at least one low-memory/slow-network device and one mainstream device. Include server cold starts, busy mirror, unknown content length, HTTP errors, expired URLs, and backend unavailability.
+- Do not claim a 100x speed improvement without measuring the same track, format, device, network, backend and cache state before and after.
+
+**Acceptance criteria**
+- A repeatable baseline report exists for the app and backend.
+- Every later optimisation is compared against that baseline, including regressions in playback startup, UI frame timing, memory, battery and data use.
+- Logs use a task ID/request ID correlation key and do not expose account secrets or signed source URLs.
+
+## [ ] DL-01 — Use the backend native-stream path where it is genuinely supported
+
+**Implementation areas**
+- `data/api/AfterLifeApiRepository.kt`
+- `ui/viewmodel/AfterLifeViewModel.kt`
+- `data/download/SongDownloadManager.kt`
+- TubeLens `afterlife/app/routers/metadata.py`
+- TubeLens `afterlife/app/streaming.py`
+
+**Tasks**
+- Add an explicit, documented request option for native relay (for example `stream=true`) to the audio endpoint builder. Do not silently change unrelated metadata/search endpoints.
+- Make playback and download construct the same canonical audio URL when they are intended to share cached bytes. Include the same source URL, format, relay mode and query options. `SimpleCache` uses the URL as a cache key; changing `stream=false` to `stream=true` creates a different cache resource.
+- Prefer the native relay only for source/format combinations the backend explicitly declares compatible. Keep the backend's normal Antra download/processing path as the fallback for unsupported combinations and relay failures.
+- Do not assume that requesting M4A guarantees a specific bitrate or lossless source. Verify actual response headers and audio bytes; the backend documentation explicitly notes that a requested output format does not necessarily re-encode an already-lossy source.
+- Preserve the tagging contract: raw relay bytes may not contain the cover art or lyrics that Antra's finished-file path embeds. Continue on-device tagging/enrichment after download, and treat optional metadata failure separately from audio failure.
+- Add a capability/health response or typed response headers so the Android client can distinguish native relay from processed-file fallback for diagnostics. Do not infer the actual path solely from the requested query parameter.
+- Fix the backend fallback path so a failed/incompatible native-stream attempt does not unnecessarily repeat expensive metadata/source resolution. Reuse a resolved track/adapter result where safe, or choose the normal path before performing a second upstream resolution.
+- Validate HTTP status, content type, content length, range semantics and file signature for both native relay and fallback responses.
+
+**Acceptance criteria**
+- Compatible sources can use the lower-time-to-first-byte relay path.
+- Unsupported sources/formats still download correctly through the existing Antra path.
+- Streaming and download cache reuse works only when the exact same resource URL/format is used; there are regression tests for query-string/cache-key mismatches.
+- Audio remains playable even when cover/lyrics embedding is unavailable.
+- Backend tests cover native relay success, upstream rejection, no stream target, unsupported format, and fallback without duplicate/unnecessary source resolution.
+
+## [ ] DL-02 — Replace the temporary tunnel dependency for production audio delivery
+
+**Implementation areas**
+- TubeLens `src/app/afterlife/[[...path]]/route.ts`
+- TubeLens `.github/workflows/afterlife-tunnel.yml`
+- TubeLens `afterlife/app/main.py`
+- TubeLens `afterlife/app/routers/metadata.py`
+- Deployment/runtime configuration and monitoring
+
+**Tasks**
+- Treat the current Vercel 307 -> Cloudflare Quick Tunnel -> GitHub Actions runner -> FastAPI path as temporary infrastructure, not a production guarantee.
+- Design a persistent, monitored backend deployment with explicit CPU/memory limits, health checks, graceful restarts, concurrency limits, and predictable network egress to supported sources.
+- Keep API/control-plane requests separate from large audio-byte delivery where beneficial. Evaluate direct temporary upstream URLs, a dedicated streaming proxy, and object storage/CDN for processed files. Choose based on source terms, access control, latency, bandwidth cost and cacheability.
+- Never expose private provider credentials, mirror session cookies or long-lived signed URLs to the Android app. Any client-facing URL must be short-lived and scoped appropriately.
+- Support range requests end-to-end when the upstream source and chosen delivery architecture support them. Do not advertise resumability otherwise.
+- Add backend observability for source resolution latency, time-to-first-byte, active streams, transfer duration, bytes served, worker restarts, timeout/fallback rate and per-source failure rate.
+- Set explicit request/transfer limits and abuse protection. Large audio transfers must not exhaust the API worker pool or starve metadata/search requests.
+- Keep the temporary tunnel available for development/testing until the persistent deployment has passed a staged rollout and rollback plan.
+
+**Acceptance criteria**
+- Production downloads do not depend on a manually or periodically replaced GitHub Actions runner/tunnel.
+- A backend restart or one worker failure does not silently corrupt an in-progress file; clients receive a typed failure and can retry/resume where supported.
+- Audio traffic does not starve search, playback metadata, artwork or sync APIs.
+- Deployment health and transfer performance are observable and have an operational rollback path.
+
+## [ ] DL-03 — Resolve the exact recording; never silently choose the first weak match
+
+**Implementation areas**
+- `data/api/AfterLifeApiRepository.kt`
+- `data/api/AfterLifeApiService.kt`
+- `data/download/SongDownloadManager.kt`
+- `data/discovery/RecommendationsBackendClient.kt`
+- `ui/viewmodel/AfterLifeViewModel.kt`
+
+**Tasks**
+- Replace the current unconditional `maxByOrNull { score } ?: results.first()` behaviour with a typed match result containing candidate, evidence, confidence, and rejection reason.
+- Use namespaced provider identity first (provider + provider track ID); then exact canonical catalogue URL/ID; then recording identifiers such as ISRC/MBID where present; then duration, album, artist and title as supporting evidence.
+- Include duration tolerance, album context, featuring credits, version markers (live, remix, acoustic, remaster, radio edit, instrumental), and explicit/clean version where available.
+- Never treat an empty/equal score as a valid match. Reject ambiguous or low-confidence candidates; require user confirmation where more than one plausible recording remains.
+- Preserve recommendation source identifiers such as `ytm:<videoId>` and provider IDs through source resolution. Do not throw away the original identity and perform a text-only search when an exact source/provider identifier is available.
+- Keep catalogue provider IDs namespaced. Do not conflate Spotify, Apple/iTunes or other providers simply because their raw ID strings look similar.
+- Separate catalogue URL, resolved audio-delivery URL/ticket, provider ID, canonical AfterLife `trackUid`, and device-local asset URI. Do not store one of these in another field.
+- For cloud restore, carry the cloud `trackUid` and exact provider identity into the download task before resolution. Fix the current path that passes `itunesTrackId ?: cloudTrack.id` as one ambiguous `trackId` and then resolves again by title/artist.
+- If the backend has already resolved the recording, return enough opaque/short-lived resolution context to avoid an unnecessary second catalogue lookup. Keep that context server-controlled and expiring.
+
+**Acceptance criteria**
+- A title/artist-only weak match cannot silently trigger a download.
+- Live/remix/alternate recordings are not merged or substituted merely because their names are similar.
+- A cloud restore keeps its requested canonical identity from enqueue through final Room registration.
+- Tests cover exact provider match, missing provider ID, conflicting provider IDs, ambiguous candidates, wrong duration, live/remix variants, `ytm:` items, and restore after process restart.
+
+## [ ] DL-04 — Make download requests idempotent and prevent duplicate library/public files
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/MusicRepository.kt`
+- `data/local/Entities.kt`
+- `data/local/MusicDaos.kt`
+- `data/download/PublicMusicExporter.kt`
+- Track-identity and cloud-restore roadmap
+
+**Tasks**
+- Before creating a task, check canonical `trackUid` when known, provider-namespaced ID, existing local audio asset and active/completed download task. Use title/artist only as a candidate lookup, never as final proof of identity.
+- Make manual download and automatic stream-save use the same idempotent enqueue operation. Remove the current manual-download bypass that permits another task even when the same logical track is already available locally.
+- Define explicit behaviour when the song already exists: show "Already downloaded", offer a quality upgrade/re-download only when useful, or repair missing metadata. Do not create a second file by default.
+- Add a stable idempotency key to each logical download request. Multiple taps, retries, restore-all, auto-save and simultaneous enqueue calls must converge on the same active task.
+- Use a database transaction/unique constraint or equivalent atomic claim for active logical requests. An in-memory set is only an optimisation; it is not a cross-process or crash-safe lock.
+- Carry `targetTrackUid` on `DownloadTaskEntity` when a cloud or existing library identity is known. Generate/adopt provisional identity only through the track-identity resolver.
+- Make `registerDownloadedTrack()` update the existing Room row safely rather than using a replace path that can cascade-delete playlist references. Preserve Room IDs, playlists, listening events, favorites and user metadata.
+- Make MediaStore publication idempotent. Persist the published URI or a stable asset key before retry can insert another public row; on retry, find/update/reuse the existing row or clean up a known orphan.
+- If task completion fails after a file was written or published, recovery must reconcile the existing file/URI rather than create another copy.
+
+**Acceptance criteria**
+- Repeated taps and simultaneous requests for the same logical track produce one active task and one library entry.
+- Re-downloading or retrying does not create duplicate files or MediaStore rows.
+- Reconciliation preserves existing playlist memberships, history, favorites and custom metadata.
+- Distinct recordings with similar metadata remain distinct.
+
+## [ ] DL-05 — Make downloads durable across process death and app restarts
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/local/Entities.kt`
+- `data/local/MusicDaos.kt`
+- New WorkManager/Android user-initiated transfer worker and notification integration
+- `AfterLifeApplication.kt`
+
+**Tasks**
+- Keep Room as the source of truth for task state, but move execution/recovery out of a manager-owned process-local coroutine as the only execution mechanism.
+- Evaluate Android User-Initiated Data Transfer jobs on supported Android versions and WorkManager with the correct foreground/long-running configuration as a compatibility fallback. Select one durable orchestration model and document its lifecycle/constraints.
+- On app/worker startup, reconcile persisted tasks against their actual temporary/final files and MediaStore URIs. Convert abandoned in-progress states into resumable, retryable or clearly failed states; never leave a task stuck forever in DOWNLOADING.
+- Persist all state needed to reconstruct work: task ID, canonical target UID, provider/source identity, catalogue URL, selected format, resolved delivery URL/ticket expiry, temp path, downloaded/expected bytes, validators, output destination, metadata state and publication URI.
+- Do not persist an expiring signed URL as the only source of truth. Persist enough stable source identity to re-resolve when the URL/ticket expires.
+- Make each stage idempotent so a worker can safely restart after process death without re-creating an already completed file, re-tagging destructively, duplicating MediaStore publication, or inserting a second Room track.
+- Respect connectivity, unmetered-network preferences, battery/storage constraints where appropriate, and explicit user cancellation.
+- Keep interactive playback and UI work higher priority than background downloads.
+- Provide a user-visible notification/progress surface for long-running downloads when required by the selected Android execution API.
+
+**Acceptance criteria**
+- Force-stop/process-kill/reopen tests recover queued and interrupted downloads without losing task identity or creating duplicates.
+- A completed file is not downloaded or published again merely because the app died before updating the task row.
+- Unsupported background conditions pause/defer work with an explicit state rather than silently failing.
+- User-initiated downloads have predictable background behaviour across supported Android versions.
+
+## [ ] DL-06 — Implement safe cancellation and resumable transfer
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/local/Entities.kt`
+- `data/local/MusicDaos.kt`
+- `playback/StreamCacheManager.kt`
+- TubeLens streaming/download response headers
+
+**Tasks**
+- Retain the actual OkHttp `Call` for each direct network transfer and connect coroutine/job cancellation to `Call.cancel()`. Do not assume cancelling the coroutine automatically interrupts a blocking `execute()` call.
+- Add explicit PAUSED and CANCELLED states (or equivalent typed state) instead of recording user cancellation as FAILED. Keep retryable network failures distinct from user cancellation and permanent errors.
+- For range-capable delivery URLs, persist the temporary file and byte offset. Resume with `Range: bytes=<offset>-` and `If-Range` using ETag or Last-Modified when supplied.
+- Validate `206 Partial Content`, Content-Range start offset, total length and validator continuity before appending bytes. If the server returns `200 OK`, the validator changes, the URL points to a different resource, or range semantics are invalid, discard/restart safely instead of corrupting the file.
+- If range requests are unsupported, expose that fact and restart cleanly; never pretend the file is resumable.
+- Prefer reusing already cached Media3 byte ranges where the exact cache key is valid. Avoid downloading the same range concurrently through both SimpleCache and OkHttp.
+- Give partial files deterministic task-owned names so recovery can find them. Clean only files owned by the task; never delete an unrelated user's file.
+- Cancellation must close the response body/file handle, stop upstream transfer, remove in-flight locks, persist the final state and clean up only uncommitted temporary output.
+- Treat URL expiry separately: re-resolve a fresh delivery URL for the same verified recording before resuming, and only append if the server confirms the same representation/validator.
+
+**Acceptance criteria**
+- Cancel stops network and disk activity promptly and shows CANCELLED, not FAILED.
+- A supported range transfer resumes from the verified offset without re-downloading confirmed bytes.
+- A changed/expired source or invalid Content-Range never produces a corrupted completed file.
+- Repeated cancellation/retry does not leak calls, file handles, jobs or in-flight dedupe keys.
+
+## [ ] DL-07 — Make playback and download share cache bytes without cache-key mistakes
+
+**Implementation areas**
+- `data/api/AfterLifeApiRepository.kt`
+- `ui/viewmodel/AfterLifeViewModel.kt`
+- `data/download/SongDownloadManager.kt`
+- `playback/StreamCacheManager.kt`
+- `playback/PlaybackController.kt`
+
+**Tasks**
+- Create one canonical audio-request builder describing source URL, output format, relay mode and required query parameters. Playback, prewarming, cache inspection and download must consume the same canonical request when they are intended to share bytes.
+- Use the same URL as the Media3 cache key across playback, prewarm, auto-save and manual download. Do not rebuild a slightly different query string or change stream mode between the cache inspection and export.
+- Add explicit cache-key versioning if the representation or server semantics change. A cached AAC representation must never be reused as FLAC, or vice versa.
+- Keep the 250 MB LRU cache bounded and profile its impact on low-storage devices. Do not increase it without measuring disk pressure and eviction behaviour.
+- For a fully cached track, export from disk without network requests. For a partially cached track, retrieve only missing validated ranges. For a cold track, use the best supported transfer path.
+- Prevent simultaneous CacheWriter and direct OkHttp requests from fetching overlapping ranges for the same cache resource.
+- Expose bytes reused from cache, bytes fetched from network, cache completeness and cache miss reason in debug diagnostics.
+- Ensure an LRU-evicted item simply downloads/streams again; cache eviction must never delete a user's permanent offline asset.
+
+**Acceptance criteria**
+- 100% cache hit exports with zero audio-network bytes.
+- Partial cache completion fetches only missing ranges when the server supports reliable ranges.
+- Playback and download of the same representation share cache entries; format/mode changes correctly produce a different cache key.
+- Cache errors fall back to a verified network path without corrupting the final file.
+
+## [ ] DL-08 — Use bounded, adaptive download concurrency without starving playback
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `AfterLifeApplication.kt`
+- connectivity/network policy
+- memory/storage diagnostics
+
+**Tasks**
+- Replace the hard-coded one-active-download policy only after benchmarks establish a safe limit. Start conservatively and keep a strict upper bound.
+- Adapt concurrency using low-RAM classification, available storage, network type/metering, transfer throughput, active playback/buffering, thermal/battery conditions where available, and backend capacity signals.
+- Keep cellular and low-memory defaults conservative. Allow a small, bounded increase on reliable unmetered Wi-Fi only when measurements show improved total completion time without harming playback.
+- Give active playback, visible UI/API requests and user-initiated single downloads priority over speculative auto-save/prefetch.
+- Separate queue priority classes (user requested, cloud restore, auto-save) and prevent a large restore batch from blocking a newly requested single song indefinitely.
+- Bound metadata, cover and lyrics concurrency separately from audio concurrency. Do not create unbounded coroutine fan-out for a large album/restore batch.
+- Add fair scheduling and per-track in-flight deduplication across all enqueue entry points.
+
+**Acceptance criteria**
+- A bulk download completes faster than the current one-at-a-time baseline on suitable Wi-Fi.
+- Search, artwork, scrolling, playback startup and audio continuity do not regress under download load.
+- Low-RAM/cellular devices retain a conservative bounded workload.
+- Tests cover queue fairness, cancellation freeing a slot, and priority changes while playback is active.
+
+## [ ] DL-09 — Overlap metadata preparation with audio transfer
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/api/AfterLifeApiRepository.kt`
+- `data/lyrics/LyricsRepository.kt`
+- `data/metadata/LocalAudioMetadataParser.kt`
+
+**Tasks**
+- Once the exact recording is resolved, start independent metadata, artwork URL and lyrics preparation while audio transfer begins, rather than waiting until the full audio file is downloaded.
+- Use structured concurrency with bounded timeouts and cancellation. Cancel optional work when the user cancels the task or the task becomes invalid.
+- Reuse already-known catalogue metadata, current stream metadata, cached cover bytes and preloaded lyrics. Do not call metadata/lyrics APIs again when valid data is already available.
+- Run independent lyrics sources concurrently where beneficial, but retain strict title/artist/duration matching and prefer valid synced LRC. Do not attach a weak lyric match.
+- Start cover-byte preparation once the final trustworthy artwork URL is known. Reuse Coil's existing disk cache where key identity matches; do not add a separate redundant art download cache.
+- Keep tagging dependent on a completed validated audio file and available metadata/artwork/lyrics results, but make missing optional enrichment non-fatal.
+- Prevent metadata responses for one task from updating another task or overwriting user-edited metadata.
+- Use one bounded task scope; do not launch detached jobs that can outlive cancellation or process lifecycle.
+
+**Acceptance criteria**
+- Metadata/lyrics/artwork preparation overlaps audio transfer and reduces measured post-transfer waiting time.
+- No duplicate API request is made when complete valid data is already available.
+- A slow or unavailable lyrics/artwork service never blocks the verified audio asset from becoming offline-ready.
+- Wrong-song metadata/lyrics are rejected and user edits are preserved.
+
+## [ ] DL-10 — Make download progress truthful and useful
+
+**Implementation areas**
+- `data/local/Entities.kt`
+- `data/local/MusicDaos.kt`
+- `data/download/SongDownloadManager.kt`
+- `ui/components/DownloadsSheet.kt`
+
+**Tasks**
+- Separate stage/state updates from byte-progress updates. A stage transition must not reset `bytesDownloaded` or `totalBytes` just because optional DAO parameters default to zero.
+- Persist progress often enough for recovery but throttle Room writes to avoid excessive database churn and UI recomposition.
+- When Content-Length is known, display bytes transferred, total bytes, measured throughput and a smoothed ETA. When unknown, show indeterminate progress; do not fabricate a percentage or ETA.
+- Track separate stages for queueing, resolving, connecting, transferring, verifying, preparing metadata, tagging, saving/publishing and registering.
+- Keep stage progress distinct from transfer progress. Do not display 90% while several opaque seconds of work remain without explanation.
+- Show useful failure reasons: offline, timeout, rate limit, source unavailable, unsupported format, no confident match, storage full, permission/MediaStore failure, corrupt/incomplete response, cancelled by user.
+- Keep progress stable across recomposition, app restart and worker handoff. Do not animate every Room update if it causes jank.
+- Add an optional queue summary (active, queued, completed, failed) and prevent a bulk restore from spamming one snackbar per song.
+
+**Acceptance criteria**
+- Known-length transfers show accurate bytes/percentage and a smoothed speed/ETA.
+- Unknown-length transfers show indeterminate progress, not invented percentages.
+- Stage changes never reset persisted byte counters.
+- Error messages tell the user what happened and whether retry/resume is possible.
+
+## [ ] DL-11 — Verify, stage and atomically publish completed audio
+
+**Implementation areas**
+- `data/download/SongDownloadManager.kt`
+- `data/MusicRepository.kt`
+- `data/metadata/LocalAudioMetadataParser.kt`
+- `data/download/PublicMusicExporter.kt`
+- `data/local/MusicDaos.kt`
+
+**Tasks**
+- Keep all incoming bytes in a task-owned temporary file until transfer and audio validation have passed. Do not expose a partially downloaded file as a library track.
+- Validate HTTP response and final byte count when known; detect container from magic bytes, compare with declared MIME/extension, and reject obvious HTML/JSON error bodies saved as audio.
+- Validate that the result is structurally readable by the supported media parser/player, not merely larger than 4 KB. Include truncated-file and wrong-content-type tests.
+- Flush and close the temporary output before verification. Use an atomic same-filesystem rename for finalisation where possible; if copying is unavoidable, verify the copied file before publication.
+- Preserve the original valid audio file if metadata/tag embedding fails. Mark enrichment as partial and expose a repair action; do not silently claim all tags/artwork were embedded.
+- Make MediaStore publication idempotent and recoverable. Persist its URI/asset identifier before marking the task complete; do not insert a second row when retrying publication.
+- Register the final asset in Room transactionally and exactly once. Keep the existing Room row ID/playlist/history relationships when replacing an asset for an existing canonical UID.
+- If Room registration fails after MediaStore publication, recovery must find the published asset and finish registration instead of publishing another copy.
+- Delete temporary and intermediate files only after the final asset and Room record are verified. On later failure, retain enough state to retry safely and clean known orphan files.
+- Verify the exported/public URI can be reopened before the task reaches COMPLETED.
+
+**Acceptance criteria**
+- A task cannot reach COMPLETED with corrupt, truncated, HTML/JSON, or unreadable audio.
+- Optional tag/artwork failure does not destroy valid audio and is reported accurately.
+- Process death between file write, MediaStore publication and Room registration is recoverable without duplicate assets.
+- A completed track is playable offline from its persisted device-local URI.
+
+## [ ] DL-12 — Define a correct download state machine and retry policy
+
+**Implementation areas**
+- `data/local/Entities.kt`
+- `data/local/MusicDaos.kt`
+- `data/download/SongDownloadManager.kt`
+- `ui/components/DownloadsSheet.kt`
+
+**Tasks**
+- Define typed states for queued, resolving, connecting, downloading, paused, verifying, preparing metadata, tagging, publishing/saving, registering, completed, cancelled and failed (or a smaller explicit state machine with equivalent detail).
+- Define terminal versus retryable states. User cancellation must not be shown as a failure. Offline, timeout, rate-limit and transient source errors may be retryable; unsupported format, rejected match and invalid audio need a different action.
+- Store a structured error code and safe user-facing message, not only an arbitrary exception string.
+- Make every transition idempotent and validate allowed transitions. A stale callback from a prior attempt must not move a newer attempt backwards.
+- Retry transient failures with bounded exponential backoff and jitter. Respect Retry-After for rate limits. Do not retry permanent errors indefinitely.
+- Reset progress only when a new representation/restart actually begins; preserve resumable offsets and validators for a valid resume.
+- Ensure cleanup handles temp files, output files, pending artwork/lyrics maps, stream URLs, OkHttp calls, jobs and in-flight dedupe keys.
+- Provide "Retry", "Resume", "Remove task", and "Repair metadata" actions only when valid for the current state.
+
+**Acceptance criteria**
+- No task remains permanently stuck in a non-terminal state after process death or worker failure.
+- User cancellation is distinct from failure.
+- Retrying a transient failure does not duplicate audio bytes/files or erase valid resume state.
+- Permanent failures do not enter an endless retry loop.
+
+## [ ] DL-13 — Instrument and regression-test the complete download journey
+
+**Implementation areas**
+- Android download/data/playback tests
+- TubeLens AfterLife backend tests
+- `ui/components/DownloadsSheet.kt`
+- debug-only diagnostics/benchmark harness
+
+**Tasks**
+- Add Android unit/integration tests for task enqueue dedupe, exact source resolution, native-stream URL construction, cache-key parity, partial/full cache reuse, content-length unknown, HTTP error, invalid audio body, cancellation, retry, resume, process death, MediaStore idempotency and Room registration.
+- Add backend tests for native relay eligibility, Range forwarding/206 response, upstream 200 fallback, invalid Range response, unsupported source/format, relay failure, no duplicate resolution on fallback, and normal Antra file-download fallback.
+- Add two-device tests for cloud restore carrying `targetTrackUid`, restoring when the same track is already local, independently downloaded copies reconciling through the track-identity resolver, and metadata preservation.
+- Add stress tests for bulk restore, repeated taps, concurrent same-track requests, cancellation while queued/connecting/transferring/tagging, and switching playback during downloads.
+- Measure and guard against download-induced playback underruns, main-thread stalls, image-loading starvation, memory spikes, excess Room writes, excess network bytes and battery drain.
+- Capture task/request IDs, stage durations, cache reuse, transfer bytes and safe error codes in diagnostics. Do not log auth tokens, private cookies, full signed URLs or personal listening data.
+- Establish release thresholds from the baseline: wrong-recording rate must remain zero in deterministic fixtures; completed-file validation must pass; duplicate logical requests must converge; P50/P95 start-to-first-byte and offline-ready times must not regress; playback/UI responsiveness must remain within agreed budgets.
+
+**Acceptance criteria**
+- The complete download flow is covered from user tap through playable offline asset, including failure and recovery paths.
+- Android and backend test suites pass.
+- Performance claims are backed by reproducible measurements on low-memory and mainstream devices.
+- No release is accepted solely because a download reaches 100%; the resulting local asset must be verified and playable.
+
+**Suggested implementation order**
+1. DL-00 baseline and correlation IDs.
+2. DL-03 exact recording resolution and restore identity propagation (coordinate with the canonical Track UID roadmap).
+3. DL-04 idempotency and safe Room/MediaStore registration.
+4. DL-01 native relay capability and cache-key parity, retaining a tested normal-download fallback.
+5. DL-05 durable execution and recovery.
+6. DL-06 cancellation and safe resume.
+7. DL-07 shared playback/download cache reuse.
+8. DL-10 honest progress/state UI.
+9. DL-09 parallel optional metadata preparation.
+10. DL-08 measured bounded concurrency.
+11. DL-11 atomic file verification/publication and DL-12 retry/state-machine hardening.
+12. DL-02 production backend migration, staged rollout and rollback.
+13. DL-13 end-to-end regression, performance and reliability gates.
+
+
 # P3 — Evaluation, performance, and quality
 
 ## [ ] 13. Build a small offline recommendation evaluation suite
@@ -885,7 +1281,7 @@
 11. Prevent duplicate Room rows when downloads complete; add sync state-machine, migration, and two-device tests.
 12. Simplify Jam placement and lobby/active-room information architecture.
 13. Consolidate duplicated mini-player components and refine Now Playing.
-14. Continue listening-data, lyrics, recommendation, discovery, and download work.
+14. Implement and benchmark the download pipeline roadmap (DL-00 through DL-13), coordinating canonical Track UID work before changing restore or Room registration.
 15. Add evaluation, diagnostics, and privacy controls.
 ## Definition of done
 
@@ -914,4 +1310,9 @@
 - Multi-artist playlists are verified from tracklists and ranked by distinct artist overlap.
 - Lyrics for streamed songs persist across app restarts and are reused after download.
 - Playback and downloads remain responsive when metadata, recommendation, or lyrics services are unavailable.
+- Download tasks survive process death, recover safely, and never mark an unverified/unplayable asset as completed.
+- Playback and download use the same canonical cache key when they intend to share audio bytes; unsupported native-stream sources fall back safely.
+- Repeated download/restore requests converge on one canonical library track and do not create duplicate local files or MediaStore rows.
+- Download progress is truthful, cancellation stops the transfer, and resumable sources reuse only byte ranges validated by HTTP range/validator semantics.
+- Production audio delivery does not depend on an ephemeral GitHub Actions runner/Cloudflare Quick Tunnel.
 - No feature silently uploads raw listening history or changes user-created playlists.
