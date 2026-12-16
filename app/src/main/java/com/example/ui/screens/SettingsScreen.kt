@@ -276,6 +276,9 @@ fun SettingsScreen(
     activeCustomThemeId: String? = null,
     customThemes: List<CustomThemePreset> = emptyList(),
     listeningInsights: ListeningInsightsSnapshot = ListeningInsightsSnapshot(),
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {},
     audioOutputState: AudioOutputUiState = AudioOutputUiState(),
     rememberBluetoothVolume: Boolean = false,
     pauseOnHeadsetDisconnect: Boolean = true,
@@ -1065,12 +1068,14 @@ fun SettingsScreen(
                                                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainerLow),
                                                 modifier = Modifier.size(34.dp)
                                             ) {
-                                                AlbumArtwork(
-                                                    localPath = artist.coverArtHint,
+                                                com.example.ui.components.ArtistPortraitAvatar(
+                                                    artistName = artist.name,
+                                                    artistAvatarUrl = artistAvatarUrls[artist.name],
+                                                    isAvatarSettled = artist.name.trim() in settledArtistAvatars,
+                                                    fallbackCoverArt = artist.coverArtHint,
+                                                    onRequestArtistAvatar = onRequestArtistAvatar,
                                                     size = 34.dp,
-                                                    cornerRadius = 17.dp,
-                                                    tier = ArtworkTier.THUMBNAIL,
-                                                    fallbackSeed = artist.name
+                                                    tier = ArtworkTier.THUMBNAIL
                                                 )
                                             }
                                         }

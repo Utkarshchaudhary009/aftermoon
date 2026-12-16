@@ -28,6 +28,10 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import com.example.data.artwork.ArtworkAssetKind
+import com.example.data.artwork.ArtworkQualityTier
+import com.example.data.artwork.ArtworkUidResolver
+import com.example.data.artwork.VaultArtworkModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -125,10 +129,12 @@ internal object ArtworkSwatchCache {
  * Now Playing gradient transitions on frame 1 with zero delay on track skip.
  */
 suspend fun preloadArtworkPalette(context: Context, coverArtPath: String?) {
-    val normalizedKey = coverArtPath?.trim().orEmpty()
+    val rawPath = coverArtPath?.trim().orEmpty()
+    if (rawPath.isEmpty()) return
+    val normalizedKey = ArtworkUidResolver.resolvePaletteKey(rawPath)
     if (normalizedKey.isEmpty()) return
     ArtworkSwatchCache.getOrExtract(normalizedKey) {
-        extractSwatchesFromArtwork(context, normalizedKey)
+        extractSwatchesFromArtwork(context, rawPath)
     }
 }
 
@@ -167,7 +173,8 @@ fun rememberArtworkDynamicPalette(coverArtPath: String?): ArtworkDynamicPalette 
     val colorScheme = MaterialTheme.colorScheme
     val fallback = remember(colorScheme) { defaultDynamicPalette(colorScheme) }
 
-    val normalizedKey = coverArtPath?.trim().orEmpty()
+    val rawPath = coverArtPath?.trim().orEmpty()
+    val normalizedKey = remember(rawPath) { ArtworkUidResolver.resolvePaletteKey(rawPath) }
     var targetPalette by remember(normalizedKey, fallback) {
         val cached = normalizedKey.takeIf { it.isNotEmpty() }?.let(ArtworkSwatchCache::get)
         mutableStateOf(
@@ -176,7 +183,7 @@ fun rememberArtworkDynamicPalette(coverArtPath: String?): ArtworkDynamicPalette 
     }
 
     LaunchedEffect(normalizedKey, fallback) {
-        if (normalizedKey.isEmpty()) {
+        if (normalizedKey.isEmpty() || rawPath.isEmpty()) {
             targetPalette = fallback
             return@LaunchedEffect
         }
@@ -186,7 +193,7 @@ fun rememberArtworkDynamicPalette(coverArtPath: String?): ArtworkDynamicPalette 
             return@LaunchedEffect
         }
         val swatches = ArtworkSwatchCache.getOrExtract(normalizedKey) {
-            extractSwatchesFromArtwork(context, normalizedKey)
+            extractSwatchesFromArtwork(context, rawPath)
         }
         if (swatches != null) {
             targetPalette = buildDynamicPalette(swatches, fallback)
@@ -238,7 +245,18 @@ private suspend fun extractSwatchesFromArtwork(
     runCatching {
         val model: Any = when {
             coverArtPath.startsWith("http://", ignoreCase = true) ||
-                coverArtPath.startsWith("https://", ignoreCase = true) -> coverArtPath
+                coverArtPath.startsWith("https://", ignoreCase = true) -> {
+                val identity = ArtworkUidResolver.resolve(coverArtPath)
+                if (identity != null) {
+                    VaultArtworkModel(
+                        identity = identity,
+                        desiredQuality = ArtworkQualityTier.PREVIEW,
+                        assetKind = ArtworkAssetKind.COVER
+                    )
+                } else {
+                    coverArtPath
+                }
+            }
             coverArtPath.startsWith("content://", ignoreCase = true) -> Uri.parse(coverArtPath)
             coverArtPath.startsWith("file://", ignoreCase = true) -> {
                 val path = Uri.parse(coverArtPath).path ?: return@runCatching null

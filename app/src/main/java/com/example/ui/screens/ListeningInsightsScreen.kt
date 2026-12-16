@@ -94,6 +94,7 @@ import com.example.data.discovery.WrappedArchiveState
 import com.example.data.discovery.WrappedPeriod
 import com.example.data.local.TrackEntity
 import com.example.ui.components.AlbumArtwork
+import com.example.ui.components.ArtistPortraitAvatar
 import com.example.ui.components.ArtworkTier
 import com.example.ui.components.InsightsWrappedArchiveSection
 import com.example.ui.theme.GenreSpectrumPalette
@@ -152,9 +153,22 @@ fun ListeningInsightsScreen(
     wrappedArchiveState: WrappedArchiveState = WrappedArchiveState(),
     onOpenWrappedStory: (WrappedPeriod) -> Unit = {},
     onOpenWrappedSummary: (WrappedPeriod) -> Unit = {},
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {},
     bottomContentPadding: Dp = 96.dp
 ) {
     BackHandler(onBack = onBack)
+
+    // Proactively warm portraits for Top Artists (#1, #2, #3 and runners-up)
+    androidx.compose.runtime.LaunchedEffect(insights.topArtists) {
+        insights.topArtists.take(10).forEach { artist ->
+            val key = artist.name.trim()
+            if (key.isNotEmpty() && !artistAvatarUrls.containsKey(key) && key !in settledArtistAvatars) {
+                onRequestArtistAvatar(key)
+            }
+        }
+    }
 
     var showAllArtistsSheet by remember { mutableStateOf(false) }
     var showAllSongsSheet by remember { mutableStateOf(false) }
@@ -335,6 +349,9 @@ fun ListeningInsightsScreen(
                     item(key = "insights_top_artists") {
                         TopArtistsVisualCard(
                             artists = insights.topArtists,
+                            artistAvatarUrls = artistAvatarUrls,
+                            settledArtistAvatars = settledArtistAvatars,
+                            onRequestArtistAvatar = onRequestArtistAvatar,
                             onOpenArtist = onOpenArtist,
                             onOpenMore = { showAllArtistsSheet = true }
                         )
@@ -431,6 +448,9 @@ fun ListeningInsightsScreen(
                             rank = idx + 1,
                             artist = artist,
                             maxPlays = maxPlays,
+                            artistAvatarUrl = artistAvatarUrls[artist.name],
+                            isAvatarSettled = artist.name.trim() in settledArtistAvatars,
+                            onRequestArtistAvatar = onRequestArtistAvatar,
                             onClick = {
                                 showAllArtistsSheet = false
                                 onOpenArtist(artist.name)
@@ -827,6 +847,9 @@ private fun HourlyRhythmCard(
 @Composable
 private fun TopArtistsVisualCard(
     artists: List<InsightArtistStat>,
+    artistAvatarUrls: Map<String, String>,
+    settledArtistAvatars: Set<String>,
+    onRequestArtistAvatar: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenMore: () -> Unit
 ) {
@@ -877,7 +900,7 @@ private fun TopArtistsVisualCard(
                 }
             }
 
-            // Apple-Style Circular Podium (#2 - #1 - #3)
+            // Apple-Style Circular Podium (#2 - #1 - #3) with real artist portraits
             val podium = artists.take(3)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -885,30 +908,42 @@ private fun TopArtistsVisualCard(
                 verticalAlignment = Alignment.Bottom
             ) {
                 if (podium.size >= 2) {
+                    val second = podium[1]
                     ArtistPodiumSlot(
                         rank = 2,
-                        artist = podium[1],
+                        artist = second,
                         avatarSize = 68.dp,
                         isCrown = false,
-                        onClick = { onOpenArtist(podium[1].name) },
+                        artistAvatarUrl = artistAvatarUrls[second.name],
+                        isAvatarSettled = second.name.trim() in settledArtistAvatars,
+                        onRequestArtistAvatar = onRequestArtistAvatar,
+                        onClick = { onOpenArtist(second.name) },
                         modifier = Modifier.weight(1f)
                     )
                 }
+                val first = podium[0]
                 ArtistPodiumSlot(
                     rank = 1,
-                    artist = podium[0],
+                    artist = first,
                     avatarSize = 86.dp,
                     isCrown = true,
-                    onClick = { onOpenArtist(podium[0].name) },
+                    artistAvatarUrl = artistAvatarUrls[first.name],
+                    isAvatarSettled = first.name.trim() in settledArtistAvatars,
+                    onRequestArtistAvatar = onRequestArtistAvatar,
+                    onClick = { onOpenArtist(first.name) },
                     modifier = Modifier.weight(1.15f)
                 )
                 if (podium.size >= 3) {
+                    val third = podium[2]
                     ArtistPodiumSlot(
                         rank = 3,
-                        artist = podium[2],
+                        artist = third,
                         avatarSize = 64.dp,
                         isCrown = false,
-                        onClick = { onOpenArtist(podium[2].name) },
+                        artistAvatarUrl = artistAvatarUrls[third.name],
+                        isAvatarSettled = third.name.trim() in settledArtistAvatars,
+                        onRequestArtistAvatar = onRequestArtistAvatar,
+                        onClick = { onOpenArtist(third.name) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -924,6 +959,9 @@ private fun TopArtistsVisualCard(
                             rank = idx + 4,
                             artist = artist,
                             maxPlays = maxPlays,
+                            artistAvatarUrl = artistAvatarUrls[artist.name],
+                            isAvatarSettled = artist.name.trim() in settledArtistAvatars,
+                            onRequestArtistAvatar = onRequestArtistAvatar,
                             onClick = { onOpenArtist(artist.name) }
                         )
                     }
@@ -939,6 +977,9 @@ private fun ArtistPodiumSlot(
     artist: InsightArtistStat,
     avatarSize: Dp,
     isCrown: Boolean,
+    artistAvatarUrl: String?,
+    isAvatarSettled: Boolean,
+    onRequestArtistAvatar: (String) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -967,12 +1008,14 @@ private fun ArtistPodiumSlot(
                     )
                     .padding(if (isCrown) 3.dp else 0.dp)
             ) {
-                AlbumArtwork(
-                    localPath = artist.coverArtHint,
+                ArtistPortraitAvatar(
+                    artistName = artist.name,
+                    artistAvatarUrl = artistAvatarUrl,
+                    isAvatarSettled = isAvatarSettled,
+                    fallbackCoverArt = artist.coverArtHint,
+                    onRequestArtistAvatar = onRequestArtistAvatar,
                     size = avatarSize,
-                    cornerRadius = avatarSize / 2,
                     tier = ArtworkTier.PORTRAIT,
-                    fallbackSeed = artist.name,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1021,6 +1064,9 @@ private fun ArtistRankRow(
     rank: Int,
     artist: InsightArtistStat,
     maxPlays: Int,
+    artistAvatarUrl: String?,
+    isAvatarSettled: Boolean,
+    onRequestArtistAvatar: (String) -> Unit,
     onClick: () -> Unit
 ) {
     val ratio = (artist.playCount.toFloat() / maxPlays.coerceAtLeast(1).toFloat()).coerceIn(0.08f, 1f)
@@ -1038,12 +1084,14 @@ private fun ArtistRankRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.width(24.dp)
         )
-        AlbumArtwork(
-            localPath = artist.coverArtHint,
+        ArtistPortraitAvatar(
+            artistName = artist.name,
+            artistAvatarUrl = artistAvatarUrl,
+            isAvatarSettled = isAvatarSettled,
+            fallbackCoverArt = artist.coverArtHint,
+            onRequestArtistAvatar = onRequestArtistAvatar,
             size = 40.dp,
-            cornerRadius = 20.dp,
-            tier = ArtworkTier.THUMBNAIL,
-            fallbackSeed = artist.name
+            tier = ArtworkTier.THUMBNAIL
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

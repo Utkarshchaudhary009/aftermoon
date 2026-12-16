@@ -5,6 +5,8 @@ import android.util.Log
 import android.util.LruCache
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
+import com.example.data.artwork.ArtworkAssetKind
+import com.example.data.artwork.ArtworkVaultCoordinator
 import com.example.data.metadata.LocalAudioMetadataParser
 import com.example.util.MemoryBudget
 import com.example.util.MemoryBudgetProvider
@@ -136,7 +138,8 @@ class AfterLifeApiRepository(
     private val coverOkHttpClient: OkHttpClient = okHttpClient,
     private val appContext: Context? = null,
     private val memoryBudget: MemoryBudget = MemoryBudgetProvider.active,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val artworkVaultCoordinator: ArtworkVaultCoordinator? = null
 ) {
     private val service: AfterLifeApiService = Retrofit.Builder()
         .baseUrl(BASE_URL)
@@ -704,9 +707,22 @@ class AfterLifeApiRepository(
         withContext(Dispatchers.IO) {
             if (coverUrl.isNullOrBlank()) return@withContext null
             try {
-                val safeUrl = normalizeArtworkUrl(coverUrl, targetSize = 600) ?: return@withContext null
+                // 1. Primary path: reuse or atomically upgrade to 800px MASTER inside Persistent Artwork Vault
+                //    (zero repeat HTTP call if already MASTER, and pins the cover in Bucket A).
+                val vaultBytes = artworkVaultCoordinator?.getOrFetchMasterBytes(
+                    coverUrl = coverUrl,
+                    assetKind = ArtworkAssetKind.COVER,
+                    pinInLibrary = true
+                )
+                if (vaultBytes != null && vaultBytes.isNotEmpty()) {
+                    metadataParser.saveCoverBytes(vaultBytes, key = cacheKey)?.let { saved ->
+                        return@withContext saved
+                    }
+                }
 
-                // 1. Zero-bandwidth fast path: reuse bytes already stored in Coil's artwork disk cache.
+                val safeUrl = normalizeArtworkUrl(coverUrl, targetSize = 800) ?: return@withContext null
+
+                // 2. Fallback for standalone unit-test instances without a Vault coordinator
                 val cachedBytes = readBytesFromCoilDiskCache(
                     candidateKeys = listOf(safeUrl, coverUrl.trim()).distinct()
                 )
@@ -716,7 +732,6 @@ class AfterLifeApiRepository(
                     }
                 }
 
-                // 2. Network fallback on the isolated Cover Art OkHttpClient (never blocks API/downloads).
                 val request = Request.Builder()
                     .url(safeUrl)
                     .header("User-Agent", USER_AGENT)

@@ -19,6 +19,8 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
+import com.example.data.artwork.ArtworkUidResolver
+import com.example.data.artwork.ArtworkVaultRegistry
 import com.example.data.discovery.WrappedReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -335,7 +337,10 @@ object WrappedCardImageRenderer {
         canvas.drawText("#1 ARTIST OF ${report.period.shortLabel.uppercase()}", 84f, 256f, labelPaint)
 
         val artRect = RectF(180f, 330f, 900f, 1050f)
-        drawRoundedArtwork(context, canvas, topArtist?.coverArtHint, artRect, 360f, accentColor)
+        val topArtistPortrait = topArtist?.name?.let { name ->
+            ArtworkVaultRegistry.store?.peekArtistPortrait(name)?.portraitUrl
+        } ?: topArtist?.coverArtHint
+        drawRoundedArtwork(context, canvas, topArtistPortrait, artRect, 360f, accentColor)
 
         val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -477,6 +482,12 @@ object WrappedCardImageRenderer {
         return runCatching {
             when {
                 path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true) -> {
+                    // Fast zero-bandwidth Vault lookup before touching HTTP
+                    val uid = ArtworkUidResolver.resolve(path)?.uid
+                    val vaultFile = uid?.let { ArtworkVaultRegistry.store?.peekFile(it) }
+                    if (vaultFile != null && vaultFile.exists() && vaultFile.length() in 1L..MAX_ARTWORK_INPUT_BYTES.toLong()) {
+                        return@runCatching decodeSampledFile(vaultFile.absolutePath, maxW, maxH)
+                    }
                     val conn = (URL(path).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 4_000
                         readTimeout = 4_000

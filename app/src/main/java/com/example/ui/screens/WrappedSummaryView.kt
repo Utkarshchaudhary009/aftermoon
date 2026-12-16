@@ -84,7 +84,10 @@ fun WrappedSummaryView(
     onSavePlaylist: () -> Unit,
     onPlaySong: (WrappedSongStat) -> Unit,
     onOpenArtist: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {}
 ) {
     var selectedCardKind by remember(report.period.key) { mutableStateOf(WrappedShareCardKind.SUMMARY_POSTER) }
     val allPeriods = remember(archiveState) {
@@ -395,10 +398,13 @@ fun WrappedSummaryView(
                                                 ),
                                                 modifier = Modifier.width(24.dp)
                                             )
-                                            AlbumArtwork(
-                                                localPath = artist.coverArtHint,
+                                            com.example.ui.components.ArtistPortraitAvatar(
+                                                artistName = artist.name,
+                                                artistAvatarUrl = artistAvatarUrls[artist.name],
+                                                isAvatarSettled = artist.name.trim() in settledArtistAvatars,
+                                                fallbackCoverArt = artist.coverArtHint,
+                                                onRequestArtistAvatar = onRequestArtistAvatar,
                                                 size = 44.dp,
-                                                cornerRadius = 22.dp,
                                                 tier = ArtworkTier.THUMBNAIL
                                             )
                                             Column(modifier = Modifier.weight(1f)) {

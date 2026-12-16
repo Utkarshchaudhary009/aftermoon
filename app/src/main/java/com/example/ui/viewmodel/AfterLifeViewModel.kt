@@ -165,6 +165,7 @@ class AfterLifeViewModel(
 
     private val appContext = container.appContext
     private val musicRepository = container.musicRepository
+    private val artworkVaultStore = container.artworkVaultStore
     private val apiRepository = container.afterLifeApiRepository
     private val artistImageRepository = container.artistImageRepository
     private val recommendationRepository = container.recommendationRepository
@@ -560,6 +561,7 @@ class AfterLifeViewModel(
     private var albumTracksJob: Job? = null
     private val artistAvatarJobs = mutableMapOf<String, Job>()
     private val attemptedArtistAvatars = mutableSetOf<String>()
+    private val offlineOnlyArtistAvatars = mutableSetOf<String>()
     private val artistAvatarSemaphore = Semaphore(permits = 2)
     private val artistSpotlightJobs = mutableMapOf<String, Job>()
     private val artistSpotlightSemaphore = Semaphore(permits = 2)
@@ -774,6 +776,39 @@ class AfterLifeViewModel(
         }
         viewModelScope.launch {
             runCatching { musicRepository.ensureWrappedRollupsBackfilled() }
+        }
+        // Hydrate persisted artist portraits from the durable Artwork Vault on startup (0ms offline portraits)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val persisted = artworkVaultStore.getAllArtistPortraits()
+                if (persisted.isNotEmpty()) {
+                    val mapUpdates = buildMap {
+                        persisted.values.forEach { rec ->
+                            put(rec.displayName, rec.portraitUrl)
+                            put(rec.normalizedArtist, rec.portraitUrl)
+                        }
+                    }
+                    _artistAvatarUrls.update { mapUpdates + it }
+                    _settledArtistAvatars.update { it + mapUpdates.keys }
+                }
+            }
+        }
+        // Keep Bucket A (Protected Library Vault) pinned in sync with every Library song & credited artist
+        viewModelScope.launch(Dispatchers.IO) {
+            allTracks.collect { tracks ->
+                runCatching { artworkVaultStore.reconcileLibraryPins(tracks) }
+            }
+        }
+        // Auto-upgrade any artist avatars that fell back while offline the moment connectivity returns
+        viewModelScope.launch {
+            connectivityObserver.isOnline.collect { online ->
+                if (online && offlineOnlyArtistAvatars.isNotEmpty()) {
+                    val toRetry = offlineOnlyArtistAvatars.toList()
+                    offlineOnlyArtistAvatars.clear()
+                    _settledArtistAvatars.update { it - toRetry.toSet() }
+                    toRetry.take(12).forEach { ensureArtistAvatar(it) }
+                }
+            }
         }
         // Stale-While-Revalidate (0ms startup): instantly paint the last cached Home feed & Online Mixes
         viewModelScope.launch {
@@ -2600,25 +2635,21 @@ class AfterLifeViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { appContext.imageLoader.memoryCache?.clear() }
-                runCatching { appContext.imageLoader.diskCache?.clear() }
+                runCatching { artworkVaultStore.clearDiscoveryCache() }
                 ArtworkSwatchCache.clear()
+                artistImageRepository.clearMemoryCache()
                 StreamCacheManager.clearCache(appContext)
             }
             val remainingBytes = withContext(Dispatchers.IO) { computeImageCacheBytes() }
             _imageCacheSizeLabel.value = if (remainingBytes <= 0L) "0 KB" else formatByteSize(remainingBytes)
             _memorySnapshot.value = withContext(Dispatchers.IO) { MemoryMonitor.capture(appContext) }
-            showSnackbar("Artwork & stream cache cleared")
+            showSnackbar("Discovery & stream cache cleared · Library art preserved")
         }
     }
 
     private fun computeImageCacheBytes(): Long {
         val diskBytes = runCatching {
-            val cacheDir = File(appContext.cacheDir, AfterLifeApplication.ARTWORK_DISK_CACHE_DIR)
-            if (cacheDir.exists()) {
-                cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            } else {
-                0L
-            }
+            artworkVaultStore.discoveryCacheBytes()
         }.getOrDefault(0L)
         val memBytes = runCatching {
             appContext.imageLoader.memoryCache?.size?.toLong() ?: 0L
@@ -3315,7 +3346,6 @@ class AfterLifeViewModel(
     }
 
     fun ensureArtistAvatar(artistName: String) {
-        if (!connectivityObserver.isCurrentlyOnline()) return
         val key = artistName.trim()
         if (key.isBlank()) return
         if (_artistAvatarUrls.value.containsKey(key) ||
@@ -3325,15 +3355,44 @@ class AfterLifeViewModel(
             return
         }
 
+        // Fast path: check persistent Vault artist-portrait map even when offline (0ms offline portraits)
+        val cachedRecord = artworkVaultStore.peekArtistPortrait(key)
+        if (cachedRecord != null && cachedRecord.portraitUrl.isNotBlank()) {
+            _artistAvatarUrls.update { it + (key to cachedRecord.portraitUrl) }
+            _settledArtistAvatars.update { it + key }
+            return
+        }
+
+        if (!connectivityObserver.isCurrentlyOnline()) {
+            // Check async disk index once before marking offline-settled so persisted portraits still load offline
+            artistAvatarJobs[key] = viewModelScope.launch {
+                try {
+                    val persisted = artistImageRepository.lookupCachedOnly(key)
+                    val url = persisted?.imageUrl
+                    if (!url.isNullOrBlank()) {
+                        _artistAvatarUrls.update { it + (key to url) }
+                        _settledArtistAvatars.update { it + key }
+                    } else {
+                        offlineOnlyArtistAvatars.add(key)
+                        _settledArtistAvatars.update { it + key }
+                    }
+                } finally {
+                    artistAvatarJobs.remove(key)
+                }
+            }
+            return
+        }
+
         artistAvatarJobs[key] = viewModelScope.launch {
             try {
                 val info = artistAvatarSemaphore.withPermit {
                     artistImageRepository.lookup(key)
                 }
                 attemptedArtistAvatars.add(key)
+                offlineOnlyArtistAvatars.remove(key)
                 val url = info?.imageUrl
                 if (!url.isNullOrBlank()) {
-                    _artistAvatarUrls.value = _artistAvatarUrls.value + (key to url)
+                    _artistAvatarUrls.update { it + (key to url) }
                 }
                 _settledArtistAvatars.update { it + key }
             } catch (e: CancellationException) {
@@ -3405,6 +3464,12 @@ class AfterLifeViewModel(
                     _artistAvatarUrls.value = _artistAvatarUrls.value +
                         (artistName to portrait) +
                         (profile.name to portrait)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            artworkVaultStore.recordArtistPortrait(artistName, portrait)
+                            artworkVaultStore.recordArtistPortrait(profile.name, portrait)
+                        }
+                    }
                 }
                 profile.bio?.let { bio ->
                     val ready = ArtistSpotlightState.Ready(bio.summary, bio.tagline)

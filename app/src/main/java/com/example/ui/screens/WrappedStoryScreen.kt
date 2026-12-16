@@ -129,7 +129,10 @@ fun WrappedExperienceHost(
     onSavePlaylist: (WrappedReport) -> Unit,
     onPlaySong: (WrappedSongStat) -> Unit,
     onOpenArtist: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var mode by rememberSaveable(report.period.key) { mutableStateOf(initialMode) }
@@ -172,7 +175,10 @@ fun WrappedExperienceHost(
                     onOpenSummary = { mode = WrappedDisplayMode.SUMMARY },
                     onShareCard = { kind -> onShareCard(report, kind) },
                     onSavePlaylist = { onSavePlaylist(report) },
-                    onClose = onClose
+                    onClose = onClose,
+                    artistAvatarUrls = artistAvatarUrls,
+                    settledArtistAvatars = settledArtistAvatars,
+                    onRequestArtistAvatar = onRequestArtistAvatar
                 )
             }
             WrappedDisplayMode.SUMMARY -> {
@@ -185,7 +191,10 @@ fun WrappedExperienceHost(
                     onSavePlaylist = { onSavePlaylist(report) },
                     onPlaySong = onPlaySong,
                     onOpenArtist = onOpenArtist,
-                    onClose = onClose
+                    onClose = onClose,
+                    artistAvatarUrls = artistAvatarUrls,
+                    settledArtistAvatars = settledArtistAvatars,
+                    onRequestArtistAvatar = onRequestArtistAvatar
                 )
             }
         }
@@ -202,7 +211,10 @@ fun WrappedStoryScreen(
     onOpenSummary: () -> Unit,
     onShareCard: (WrappedShareCardKind) -> Unit,
     onSavePlaylist: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {}
 ) {
     val slides = remember(report) {
         buildList {
@@ -507,9 +519,15 @@ fun WrappedStoryScreen(
                             onShareCard(WrappedShareCardKind.TOP_SONG)
                         })
                         WrappedSlideKind.TOP_SONGS_LIST -> TopSongsListStorySlide(report)
-                        WrappedSlideKind.TOP_ARTISTS -> TopArtistsStorySlide(report, onShareTopArtist = {
-                            onShareCard(WrappedShareCardKind.TOP_ARTIST)
-                        })
+                        WrappedSlideKind.TOP_ARTISTS -> TopArtistsStorySlide(
+                            report = report,
+                            artistAvatarUrls = artistAvatarUrls,
+                            settledArtistAvatars = settledArtistAvatars,
+                            onRequestArtistAvatar = onRequestArtistAvatar,
+                            onShareTopArtist = {
+                                onShareCard(WrappedShareCardKind.TOP_ARTIST)
+                            }
+                        )
                         WrappedSlideKind.SOUND_PALETTE -> SoundPaletteStorySlide(report)
                         WrappedSlideKind.YEARLY_ERAS -> YearlyErasStorySlide(report)
                         WrappedSlideKind.MILESTONES -> MilestonesStorySlide(report)
@@ -960,6 +978,9 @@ private fun TopSongsListStorySlide(report: WrappedReport) {
 @Composable
 private fun TopArtistsStorySlide(
     report: WrappedReport,
+    artistAvatarUrls: Map<String, String> = emptyMap(),
+    settledArtistAvatars: Set<String> = emptySet(),
+    onRequestArtistAvatar: (String) -> Unit = {},
     onShareTopArtist: () -> Unit
 ) {
     val lead = report.topArtists.firstOrNull() ?: return
@@ -978,10 +999,13 @@ private fun TopArtistsStorySlide(
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(14.dp))
-        AlbumArtwork(
-            localPath = lead.coverArtHint,
+        com.example.ui.components.ArtistPortraitAvatar(
+            artistName = lead.name,
+            artistAvatarUrl = artistAvatarUrls[lead.name],
+            isAvatarSettled = lead.name.trim() in settledArtistAvatars,
+            fallbackCoverArt = lead.coverArtHint,
+            onRequestArtistAvatar = onRequestArtistAvatar,
             size = 148.dp,
-            cornerRadius = 74.dp,
             tier = ArtworkTier.HERO
         )
         Spacer(modifier = Modifier.height(14.dp))

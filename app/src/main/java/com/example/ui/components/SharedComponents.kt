@@ -88,11 +88,19 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import com.example.R
+import com.example.data.artwork.ArtworkAssetKind
+import com.example.data.artwork.ArtworkQualityTier
+import com.example.data.artwork.ArtworkUidResolver
+import com.example.data.artwork.ArtworkVaultRegistry
+import com.example.data.artwork.ResolvedArtworkIdentity
+import com.example.data.artwork.VaultArtworkModel
 import com.example.data.local.TrackEntity
 import com.example.ui.theme.ArtworkFallbackGradientsDark
 import com.example.ui.theme.ArtworkFallbackGradientsLight
 import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -111,7 +119,7 @@ val LocalArtworkRetryEpoch = compositionLocalOf { 0 }
 
 private const val MAX_ARTWORK_AUTO_RETRIES = 2
 private val ARTWORK_RETRY_DELAYS_MS = longArrayOf(1_500L, 3_500L)
-private const val ARTWORK_KEY_VERSION = "v2"
+private const val ARTWORK_KEY_VERSION = "v3"
 private const val MAX_PREFETCH_BATCH_SIZE = 24
 
 enum class ArtworkSourceKind {
@@ -123,20 +131,24 @@ enum class ArtworkSourceKind {
 data class CanonicalArtworkSource(
     val kind: ArtworkSourceKind,
     val normalizedUri: String,
-    val data: Any
+    val data: Any,
+    val artworkIdentity: ResolvedArtworkIdentity? = null
 ) {
     val isRemote: Boolean get() = kind == ArtworkSourceKind.REMOTE_URL
+    val stableDiskKey: String get() = artworkIdentity?.uid ?: normalizedUri
 }
 
 data class BuiltArtworkRequest(
     val source: CanonicalArtworkSource,
     val cacheKey: String,
+    val diskCacheKey: String?,
+    val desiredQuality: ArtworkQualityTier,
     val request: ImageRequest
 )
 
 /**
  * Non-I/O canonical artwork source resolver (never calls File.exists() on the main thread).
- * Coil's background fetchers handle missing or unreadable local files asynchronously.
+ * Remote URLs are deterministically normalized via [ArtworkUidResolver] into a stable Artwork UID.
  */
 fun resolveCanonicalArtworkSource(
     localPath: String?,
@@ -147,7 +159,13 @@ fun resolveCanonicalArtworkSource(
         return when {
             trimmedLocal.startsWith("http://", ignoreCase = true) ||
                 trimmedLocal.startsWith("https://", ignoreCase = true) -> {
-                CanonicalArtworkSource(ArtworkSourceKind.REMOTE_URL, trimmedLocal, trimmedLocal)
+                val identity = ArtworkUidResolver.resolve(trimmedLocal)
+                CanonicalArtworkSource(
+                    kind = ArtworkSourceKind.REMOTE_URL,
+                    normalizedUri = identity?.uid ?: trimmedLocal,
+                    data = trimmedLocal,
+                    artworkIdentity = identity
+                )
             }
             trimmedLocal.startsWith("content://", ignoreCase = true) -> {
                 CanonicalArtworkSource(ArtworkSourceKind.CONTENT_URI, trimmedLocal, Uri.parse(trimmedLocal))
@@ -167,7 +185,13 @@ fun resolveCanonicalArtworkSource(
     }
     val trimmedRemote = remoteUrl?.trim().orEmpty()
     if (trimmedRemote.isNotEmpty()) {
-        return CanonicalArtworkSource(ArtworkSourceKind.REMOTE_URL, trimmedRemote, trimmedRemote)
+        val identity = ArtworkUidResolver.resolve(trimmedRemote)
+        return CanonicalArtworkSource(
+            kind = ArtworkSourceKind.REMOTE_URL,
+            normalizedUri = identity?.uid ?: trimmedRemote,
+            data = trimmedRemote,
+            artworkIdentity = identity
+        )
     }
     return null
 }
@@ -259,7 +283,8 @@ object ArtworkRequestFactory {
         revision: String? = null
     ): String {
         val revSuffix = revision?.trim()?.takeIf { it.isNotEmpty() }?.let { "|r=$it" }.orEmpty()
-        return "$ARTWORK_KEY_VERSION|${source.kind.name}|${source.normalizedUri}|$variantName|${widthPx}x${heightPx}|${bitmapConfig.name}$revSuffix"
+        val idKey = source.stableDiskKey
+        return "$ARTWORK_KEY_VERSION|${source.kind.name}|$idKey|$variantName|${widthPx}x${heightPx}|${bitmapConfig.name}$revSuffix"
     }
 
     fun buildTierCacheKey(
@@ -288,11 +313,17 @@ object ArtworkRequestFactory {
         budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active,
         revision: String? = null,
         retryAttempt: Int = 0,
-        isPrefetch: Boolean = false
+        isPrefetch: Boolean = false,
+        assetKind: ArtworkAssetKind = ArtworkAssetKind.COVER,
+        overrideQuality: ArtworkQualityTier? = null
     ): BuiltArtworkRequest? {
         val source = resolveCanonicalArtworkSource(localPath, remoteUrl) ?: return null
         val targetPx = tier.resolvedMaxPx(budget)
         val bitmapConfig = tier.resolvedBitmapConfig(budget)
+        val desiredQuality = overrideQuality ?: when (tier) {
+            ArtworkTier.HERO -> ArtworkQualityTier.MASTER
+            ArtworkTier.MOSAIC_TILE, ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> ArtworkQualityTier.PREVIEW
+        }
         val cacheKey = buildCacheKey(
             source = source,
             variantName = tier.name,
@@ -301,12 +332,28 @@ object ArtworkRequestFactory {
             bitmapConfig = bitmapConfig,
             revision = revision
         )
+        val identity = source.artworkIdentity
+        val requestData: Any = if (source.isRemote && identity != null) {
+            VaultArtworkModel(
+                identity = identity,
+                desiredQuality = desiredQuality,
+                assetKind = assetKind
+            )
+        } else {
+            source.data
+        }
+        val diskKey = identity?.uid
         val request = ImageRequest.Builder(context)
-            .data(source.data)
+            .data(requestData)
             .size(targetPx, targetPx)
             .precision(Precision.INEXACT)
             .bitmapConfig(bitmapConfig)
             .memoryCacheKey(cacheKey)
+            .apply {
+                if (diskKey != null) {
+                    diskCacheKey(diskKey)
+                }
+            }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .apply {
@@ -324,7 +371,6 @@ object ArtworkRequestFactory {
                             placeholderMemoryCacheKey(
                                 buildTierCacheKey(source, previewTier, budget, revision)
                             )
-                            // Coil's CrossfadeTransition automatically skips crossfade on MEMORY_CACHE hits
                             crossfade(160)
                         }
                         ArtworkTier.MOSAIC_TILE -> {
@@ -337,7 +383,13 @@ object ArtworkRequestFactory {
                 }
             }
             .build()
-        return BuiltArtworkRequest(source = source, cacheKey = cacheKey, request = request)
+        return BuiltArtworkRequest(
+            source = source,
+            cacheKey = cacheKey,
+            diskCacheKey = diskKey,
+            desiredQuality = desiredQuality,
+            request = request
+        )
     }
 
     fun buildBannerRequest(
@@ -349,7 +401,9 @@ object ArtworkRequestFactory {
         budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active,
         revision: String? = null,
         retryAttempt: Int = 0,
-        crossfadeMs: Int = 200
+        crossfadeMs: Int = 200,
+        assetKind: ArtworkAssetKind = ArtworkAssetKind.COVER,
+        overrideQuality: ArtworkQualityTier? = null
     ): BuiltArtworkRequest? {
         val primary = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
         val source = if (primary != null) {
@@ -358,6 +412,11 @@ object ArtworkRequestFactory {
             resolveCanonicalArtworkSource(localPath = fallbackPath, remoteUrl = null)
         } ?: return null
 
+        val desiredQuality = overrideQuality ?: if (decodeWidthPx >= 500 || decodeHeightPx >= 500) {
+            ArtworkQualityTier.MASTER
+        } else {
+            ArtworkQualityTier.PREVIEW
+        }
         val bitmapConfig = budget.highQualityBitmapConfig
         val cacheKey = buildCacheKey(
             source = source,
@@ -367,12 +426,28 @@ object ArtworkRequestFactory {
             bitmapConfig = bitmapConfig,
             revision = revision
         )
+        val identity = source.artworkIdentity
+        val requestData: Any = if (source.isRemote && identity != null) {
+            VaultArtworkModel(
+                identity = identity,
+                desiredQuality = desiredQuality,
+                assetKind = assetKind
+            )
+        } else {
+            source.data
+        }
+        val diskKey = identity?.uid
         val request = ImageRequest.Builder(context)
-            .data(source.data)
+            .data(requestData)
             .size(decodeWidthPx, decodeHeightPx)
             .precision(Precision.INEXACT)
             .bitmapConfig(bitmapConfig)
             .memoryCacheKey(cacheKey)
+            .apply {
+                if (diskKey != null) {
+                    diskCacheKey(diskKey)
+                }
+            }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .apply {
@@ -386,7 +461,13 @@ object ArtworkRequestFactory {
                 }
             }
             .build()
-        return BuiltArtworkRequest(source = source, cacheKey = cacheKey, request = request)
+        return BuiltArtworkRequest(
+            source = source,
+            cacheKey = cacheKey,
+            diskCacheKey = diskKey,
+            desiredQuality = desiredQuality,
+            request = request
+        )
     }
 }
 
@@ -435,7 +516,8 @@ fun AlbumArtwork(
     modifier: Modifier = Modifier,
     tier: ArtworkTier = ArtworkTier.THUMBNAIL,
     isPendingSource: Boolean = false,
-    fallbackSeed: String = ""
+    fallbackSeed: String = "",
+    assetKind: ArtworkAssetKind = ArtworkAssetKind.COVER
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
@@ -455,7 +537,7 @@ fun AlbumArtwork(
     var pendingRetryTrigger by remember(baseKey) { mutableIntStateOf(0) }
     var lastHandledEpoch by remember(baseKey) { mutableIntStateOf(networkRetryEpoch) }
 
-    val builtRequest = remember(context, localPath, remoteUrl, tier, budget, retryAttempt) {
+    val builtRequest = remember(context, localPath, remoteUrl, tier, budget, retryAttempt, assetKind) {
         ArtworkRequestFactory.buildTierRequest(
             context = context,
             localPath = localPath,
@@ -463,14 +545,33 @@ fun AlbumArtwork(
             tier = tier,
             budget = budget,
             retryAttempt = retryAttempt,
-            isPrefetch = false
+            isPrefetch = false,
+            assetKind = assetKind
         )
+    }
+    // Frame-0 instant PREVIEW underlay when Hero upgrades a saved 256px PREVIEW -> 800px MASTER
+    val previewUnderlayRequest = remember(context, localPath, remoteUrl, tier, budget, assetKind) {
+        val uid = canonicalSource?.artworkIdentity?.uid
+        val isUpgradingSavedPreview = tier == ArtworkTier.HERO &&
+            uid != null &&
+            ArtworkVaultRegistry.store?.peekEntry(uid)?.quality == ArtworkQualityTier.PREVIEW
+        if (isUpgradingSavedPreview) {
+            ArtworkRequestFactory.buildTierRequest(
+                context = context,
+                localPath = localPath,
+                remoteUrl = remoteUrl,
+                tier = ArtworkTier.PORTRAIT,
+                budget = budget,
+                isPrefetch = false,
+                assetKind = assetKind,
+                overrideQuality = ArtworkQualityTier.PREVIEW
+            )
+        } else {
+            null
+        }
     }
     val activeRequestKey = builtRequest?.cacheKey.orEmpty()
 
-    // Lifecycle-safe visual state driven by Coil callbacks; starts IDLE when a request exists
-    // so warm memory-cache hits never flash a shimmer frame, while cache evictions transition
-    // truthfully through onLoading -> onSuccess.
     var visualState by remember(activeRequestKey, isPendingSource) {
         mutableStateOf(
             when {
@@ -483,6 +584,11 @@ fun AlbumArtwork(
 
     LaunchedEffect(activeRequestKey, pendingRetryTrigger) {
         if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
+        // Self-healing: if a locally saved Vault file failed decode, evict it so retry re-fetches cleanly.
+        val uid = canonicalSource?.artworkIdentity?.uid
+        if (uid != null && pendingRetryTrigger == 1) {
+            ArtworkVaultRegistry.store?.evictCorruptEntry(uid)
+        }
         val delayMs = ARTWORK_RETRY_DELAYS_MS
             .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
         delay(delayMs)
@@ -509,10 +615,12 @@ fun AlbumArtwork(
         Box(modifier = Modifier.fillMaxSize()) {
             when (visualState) {
                 ArtworkVisualState.LOADING -> {
-                    ShimmerSurface(
-                        modifier = Modifier.fillMaxSize(),
-                        shape = shape
-                    )
+                    if (previewUnderlayRequest == null) {
+                        ShimmerSurface(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = shape
+                        )
+                    }
                 }
                 ArtworkVisualState.FALLBACK -> {
                     ArtworkGradientFallback(
@@ -522,6 +630,17 @@ fun AlbumArtwork(
                     )
                 }
                 ArtworkVisualState.IDLE, ArtworkVisualState.LOADED -> Unit
+            }
+
+            if (previewUnderlayRequest != null && visualState != ArtworkVisualState.LOADED) {
+                AsyncImage(
+                    model = previewUnderlayRequest.request,
+                    placeholder = null,
+                    error = null,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             if (builtRequest != null) {
@@ -560,6 +679,59 @@ fun AlbumArtwork(
 }
 
 /**
+ * Portrait-first circular avatar for Music Taste, Top Artists podiums, Settings preview bubbles,
+ * and Wrapped rankings.
+ *
+ * - Immediately displays a resolved artist portrait (from RAM or persistent Vault map).
+ * - While lookup is actively in progress (`!isAvatarSettled`), shows a calm circular shimmer
+ *   instead of rushing to display a song's album cover.
+ * - Falls back to [fallbackCoverArt] ONLY in the rare case where lookup has settled with no
+ *   available portrait (or offline with no cached portrait).
+ */
+@Composable
+fun ArtistPortraitAvatar(
+    artistName: String,
+    artistAvatarUrl: String?,
+    isAvatarSettled: Boolean,
+    fallbackCoverArt: String?,
+    onRequestArtistAvatar: (String) -> Unit,
+    size: Dp,
+    tier: ArtworkTier = ArtworkTier.PORTRAIT,
+    modifier: Modifier = Modifier
+) {
+    val persistedPortraitUrl = remember(artistName, artistAvatarUrl) {
+        artistAvatarUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ArtworkVaultRegistry.store?.peekArtistPortrait(artistName)?.portraitUrl
+    }
+
+    LaunchedEffect(artistName, persistedPortraitUrl, isAvatarSettled) {
+        if (persistedPortraitUrl.isNullOrBlank() && !isAvatarSettled && artistName.isNotBlank()) {
+            onRequestArtistAvatar(artistName)
+        }
+    }
+
+    val isWaitingForPortrait = persistedPortraitUrl.isNullOrBlank() && !isAvatarSettled
+    val resolvedRemoteUrl = persistedPortraitUrl
+    val resolvedFallbackLocal = if (resolvedRemoteUrl.isNullOrBlank() && isAvatarSettled) {
+        fallbackCoverArt
+    } else {
+        null
+    }
+
+    AlbumArtwork(
+        localPath = resolvedFallbackLocal,
+        remoteUrl = resolvedRemoteUrl,
+        size = size,
+        cornerRadius = size / 2,
+        tier = tier,
+        isPendingSource = isWaitingForPortrait,
+        fallbackSeed = artistName,
+        assetKind = ArtworkAssetKind.ARTIST,
+        modifier = modifier
+    )
+}
+
+/**
  * Full-bleed or card-shaped editorial banner image (Artist Hero, Landscape Artist Pane, About Card)
  * with continuous synchronized shimmer during upstream lookup & decode and a deterministic color
  * gradient fallback when unavailable or failed.
@@ -575,7 +747,8 @@ fun ArtworkBannerImage(
     decodeWidthPx: Int = 800,
     decodeHeightPx: Int = 800,
     crossfadeMs: Int = 200,
-    shape: Shape = RectangleShape
+    shape: Shape = RectangleShape,
+    assetKind: ArtworkAssetKind = ArtworkAssetKind.ARTIST
 ) {
     val context = LocalContext.current
     val budget = com.example.util.MemoryBudgetProvider.active
@@ -588,7 +761,8 @@ fun ArtworkBannerImage(
         decodeWidthPx,
         decodeHeightPx,
         budget,
-        crossfadeMs
+        crossfadeMs,
+        assetKind
     ) {
         ArtworkRequestFactory.buildBannerRequest(
             context = context,
@@ -598,7 +772,8 @@ fun ArtworkBannerImage(
             decodeHeightPx = decodeHeightPx,
             budget = budget,
             retryAttempt = 0,
-            crossfadeMs = crossfadeMs
+            crossfadeMs = crossfadeMs,
+            assetKind = assetKind
         )
     }
     val baseKey = baseBuilt?.cacheKey.orEmpty()
@@ -619,8 +794,30 @@ fun ArtworkBannerImage(
                 decodeHeightPx = decodeHeightPx,
                 budget = budget,
                 retryAttempt = retryAttempt,
-                crossfadeMs = crossfadeMs
+                crossfadeMs = crossfadeMs,
+                assetKind = assetKind
             )
+        }
+    }
+    val previewUnderlay = remember(baseBuilt, context, imageUrl, fallbackPath, budget, assetKind) {
+        val uid = baseBuilt?.source?.artworkIdentity?.uid
+        val isUpgradingSavedPreview = baseBuilt?.desiredQuality == ArtworkQualityTier.MASTER &&
+            uid != null &&
+            ArtworkVaultRegistry.store?.peekEntry(uid)?.quality == ArtworkQualityTier.PREVIEW
+        if (isUpgradingSavedPreview) {
+            ArtworkRequestFactory.buildBannerRequest(
+                context = context,
+                imageUrl = imageUrl,
+                fallbackPath = fallbackPath,
+                decodeWidthPx = ArtworkUidResolver.PREVIEW_TARGET_PX,
+                decodeHeightPx = ArtworkUidResolver.PREVIEW_TARGET_PX,
+                budget = budget,
+                crossfadeMs = 0,
+                assetKind = assetKind,
+                overrideQuality = ArtworkQualityTier.PREVIEW
+            )
+        } else {
+            null
         }
     }
     val activeRequestKey = builtRequest?.cacheKey.orEmpty()
@@ -637,6 +834,10 @@ fun ArtworkBannerImage(
 
     LaunchedEffect(activeRequestKey, pendingRetryTrigger) {
         if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
+        val uid = baseBuilt?.source?.artworkIdentity?.uid
+        if (uid != null && pendingRetryTrigger == 1) {
+            ArtworkVaultRegistry.store?.evictCorruptEntry(uid)
+        }
         val delayMs = ARTWORK_RETRY_DELAYS_MS
             .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
         delay(delayMs)
@@ -657,10 +858,12 @@ fun ArtworkBannerImage(
     Box(modifier = modifier.clip(shape)) {
         when (visualState) {
             ArtworkVisualState.LOADING -> {
-                ShimmerSurface(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = shape
-                )
+                if (previewUnderlay == null) {
+                    ShimmerSurface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = shape
+                    )
+                }
             }
             ArtworkVisualState.FALLBACK -> {
                 ArtworkGradientFallback(
@@ -670,6 +873,17 @@ fun ArtworkBannerImage(
                 )
             }
             ArtworkVisualState.IDLE, ArtworkVisualState.LOADED -> Unit
+        }
+
+        if (previewUnderlay != null && visualState != ArtworkVisualState.LOADED) {
+            AsyncImage(
+                model = previewUnderlay.request,
+                placeholder = null,
+                error = null,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         if (builtRequest != null) {

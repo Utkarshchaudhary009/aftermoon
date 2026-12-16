@@ -7,12 +7,16 @@ import android.content.Context
 import android.os.Bundle
 import coil.ImageLoader
 import coil.ImageLoaderFactory
-import coil.disk.DiskCache
 import coil.imageLoader
 import coil.memory.MemoryCache
 import com.example.data.MusicRepository
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.artist.ArtistImageRepository
+import com.example.data.artwork.ArtworkVaultCoordinator
+import com.example.data.artwork.ArtworkVaultFetcher
+import com.example.data.artwork.ArtworkVaultRegistry
+import com.example.data.artwork.ArtworkVaultStore
+import com.example.data.artwork.RawUrlToVaultArtworkMapper
 import com.example.data.discovery.RecommendationRepository
 import com.example.data.discovery.RecommendationsBackendClient
 import com.example.data.download.SongDownloadManager
@@ -142,16 +146,26 @@ class AppContainer(
         metadataParser = metadataParser,
         playbackPreferences = playbackPreferences
     )
+    val artworkVaultStore: ArtworkVaultStore = ArtworkVaultStore(context)
+    val artworkVaultCoordinator: ArtworkVaultCoordinator = ArtworkVaultCoordinator(
+        vaultStore = artworkVaultStore,
+        coverOkHttpClient = coverOkHttpClient
+    )
     val afterLifeApiRepository: AfterLifeApiRepository = AfterLifeApiRepository(
         okHttpClient = apiOkHttpClient,
         moshi = moshi,
         metadataParser = metadataParser,
         coverOkHttpClient = coverOkHttpClient,
         appContext = context,
-        memoryBudget = memoryBudget
+        memoryBudget = memoryBudget,
+        artworkVaultCoordinator = artworkVaultCoordinator
     )
     val artistImageRepository: ArtistImageRepository =
-        ArtistImageRepository(afterLifeApiRepository, memoryBudget = memoryBudget)
+        ArtistImageRepository(
+            apiRepository = afterLifeApiRepository,
+            memoryBudget = memoryBudget,
+            artworkVaultStore = artworkVaultStore
+        )
     val recommendationsBackendClient: RecommendationsBackendClient =
         RecommendationsBackendClient(apiOkHttpClient)
     val recommendationRepository: RecommendationRepository =
@@ -215,6 +229,11 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
         memoryBudget = MemoryBudgetProvider.resolveFromContext(this)
         ArtworkSwatchCache.configureMaxSize(memoryBudget.swatchCacheCapacity)
         container = AppContainer(this, memoryBudget)
+        ArtworkVaultRegistry.install(
+            vaultStore = container.artworkVaultStore,
+            vaultCoordinator = container.artworkVaultCoordinator
+        )
+        container.artworkVaultStore.startAsyncInit()
         container.localSyncService.start()
         container.localMediaWatcher.ensureWatching(runCatchUpScan = false)
         registerUiVisibilityGraceCallbacks()
@@ -241,6 +260,9 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
                 if (activity.isChangingConfigurations) return
                 startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
                 if (startedActivityCount == 0) {
+                    if (::container.isInitialized) {
+                        container.artworkVaultStore.scheduleFlushOnBackground()
+                    }
                     scheduleBackgroundArtGraceDemotion()
                 }
             }
@@ -280,8 +302,20 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
         } else {
             AppContainer.createCoverOkHttpClient()
         }
+        val vaultCoordinator = if (::container.isInitialized) {
+            container.artworkVaultCoordinator
+        } else {
+            val fallbackStore = ArtworkVaultStore(this).also { it.startAsyncInit() }
+            ArtworkVaultCoordinator(fallbackStore, imageHttpClient).also {
+                ArtworkVaultRegistry.install(fallbackStore, it)
+            }
+        }
         return ImageLoader.Builder(this)
             .okHttpClient(imageHttpClient)
+            .components {
+                add(RawUrlToVaultArtworkMapper())
+                add(ArtworkVaultFetcher.Factory(vaultCoordinator))
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizeBytes(
@@ -291,12 +325,8 @@ class AfterLifeApplication : Application(), ImageLoaderFactory {
                     .weakReferencesEnabled(true)
                     .build()
             }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(File(cacheDir, ARTWORK_DISK_CACHE_DIR))
-                    .maxSizeBytes(budget.coilDiskCacheBytes)
-                    .build()
-            }
+            // Persistent Artwork Vault in filesDir/artwork_vault replaces Coil's ephemeral temp cacheDir.
+            .diskCache(null)
             .bitmapConfig(budget.highQualityBitmapConfig)
             .allowHardware(true)
             .crossfade(160)

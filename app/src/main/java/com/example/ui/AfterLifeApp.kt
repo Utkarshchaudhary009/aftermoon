@@ -1007,6 +1007,9 @@ fun AfterLifeApp(
                 activeCustomThemeId = appSettings.activeCustomThemeId,
                 customThemes = appSettings.customThemes,
                 listeningInsights = listeningInsights,
+                artistAvatarUrls = artistAvatarUrls,
+                settledArtistAvatars = settledArtistAvatars,
+                onRequestArtistAvatar = viewModel::ensureArtistAvatar,
                 audioOutputState = audioOutputState,
                 rememberBluetoothVolume = appSettings.rememberBluetoothVolume,
                 pauseOnHeadsetDisconnect = appSettings.pauseOnHeadsetDisconnect,
@@ -1127,7 +1130,10 @@ fun AfterLifeApp(
                         period = period,
                         initialMode = com.example.ui.screens.WrappedDisplayMode.SUMMARY
                     )
-                }
+                },
+                artistAvatarUrls = artistAvatarUrls,
+                settledArtistAvatars = settledArtistAvatars,
+                onRequestArtistAvatar = viewModel::ensureArtistAvatar
             )
         }
 
@@ -1144,6 +1150,9 @@ fun AfterLifeApp(
                     report = report,
                     archiveState = wrappedArchiveState,
                     initialMode = activeWrappedInitialMode,
+                    artistAvatarUrls = artistAvatarUrls,
+                    settledArtistAvatars = settledArtistAvatars,
+                    onRequestArtistAvatar = viewModel::ensureArtistAvatar,
                     onSelectPeriod = viewModel::selectWrappedPeriod,
                     onResolvePreviewUrl = viewModel::resolveWrappedPreviewUrl,
                     onShareCard = { targetReport, cardKind ->
