@@ -56,6 +56,7 @@ class SongDownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val activeCalls = ConcurrentHashMap<Long, okhttp3.Call>()
     private val pendingTaskLyrics = ConcurrentHashMap<Long, String>()
     private val pendingTaskStreamUrls = ConcurrentHashMap<Long, String>()
     private val pendingFavoriteKeys = ConcurrentHashMap<String, Boolean>()
@@ -102,7 +103,7 @@ class SongDownloadManager(
             enqueueOnlineTrackInternal(
                 track = track,
                 preloadedLyrics = preloadedLyrics,
-                skipIfAlreadyInLibrary = false,
+                skipIfAlreadyInLibrary = true,
                 knownStreamUrl = knownStreamUrl
             )
         }
@@ -305,6 +306,8 @@ class SongDownloadManager(
                 taskId = task.id,
                 status = DownloadStatus.QUEUED,
                 progressPercent = 0,
+                bytesDownloaded = 0L,
+                totalBytes = 0L,
                 errorMessage = null
             )
             val preset = if (task.sourceUrl.isNotBlank()) {
@@ -327,12 +330,13 @@ class SongDownloadManager(
     }
 
     fun cancelDownload(taskId: Long) {
+        activeCalls.remove(taskId)?.cancel()
         activeJobs.remove(taskId)?.cancel()
         pendingTaskStreamUrls.remove(taskId)
         scope.launch {
-            musicRepository.downloadTaskDao.updateTaskState(
+            musicRepository.downloadTaskDao.updateTaskStage(
                 taskId = taskId,
-                status = DownloadStatus.FAILED,
+                status = DownloadStatus.CANCELLED,
                 progressPercent = 0,
                 errorMessage = "Cancelled by user"
             )
@@ -340,6 +344,7 @@ class SongDownloadManager(
     }
 
     fun deleteTask(taskId: Long) {
+        activeCalls.remove(taskId)?.cancel()
         activeJobs.remove(taskId)?.cancel()
         pendingTaskStreamUrls.remove(taskId)
         scope.launch {
@@ -358,6 +363,7 @@ class SongDownloadManager(
         knownTrack: OnlineTrack?,
         dedupKey: String? = null
     ) {
+        activeCalls.remove(taskId)?.cancel()
         activeJobs[taskId]?.cancel()
         val job = scope.launch {
             try {
@@ -368,13 +374,14 @@ class SongDownloadManager(
                 // Cancellation handled by cancelDownload
             } catch (e: Exception) {
                 Log.e(TAG, "Download task $taskId failed: ${e.message}", e)
-                musicRepository.downloadTaskDao.updateTaskState(
+                musicRepository.downloadTaskDao.updateTaskStage(
                     taskId = taskId,
                     status = DownloadStatus.FAILED,
                     progressPercent = 0,
                     errorMessage = e.localizedMessage ?: "Download failed"
                 )
             } finally {
+                activeCalls.remove(taskId)
                 activeJobs.remove(taskId)
                 pendingTaskStreamUrls.remove(taskId)
                 dedupKey?.let { inflightTrackKeys.remove(it) }
@@ -387,7 +394,7 @@ class SongDownloadManager(
         val dao = musicRepository.downloadTaskDao
         val task = dao.getTaskById(taskId) ?: return
 
-        dao.updateTaskState(taskId, DownloadStatus.RESOLVING, progressPercent = 5)
+        dao.updateTaskStage(taskId, DownloadStatus.RESOLVING, progressPercent = 5)
 
         // Step 1: Ensure we have the exact downloadable track URL from the Afterlife API.
         val resolvedTrack: OnlineTrack? = when {
@@ -422,7 +429,7 @@ class SongDownloadManager(
             fetchLyrics = false,
             enrichAlbumData = false
         )
-        dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, progressPercent = 10)
+        dao.updateTaskStage(taskId, DownloadStatus.DOWNLOADING, progressPercent = 10)
 
         val tempFile = File(downloadDir, ".tmp_${taskId}_${System.currentTimeMillis()}.part")
         var detectedExtension = fallbackExt
@@ -431,24 +438,32 @@ class SongDownloadManager(
         var lastReportTimeMs = SystemClock.elapsedRealtime()
 
         suspend fun reportProgressThrottled(downloaded: Long, totalBytes: Long) {
-            val percent = if (totalBytes > 0L) {
-                10 + ((downloaded * 78L) / totalBytes).toInt().coerceIn(0, 78)
-            } else {
-                (lastReportedPercent + 4).coerceAtMost(85)
-            }
             val now = SystemClock.elapsedRealtime()
-            val shouldEmit = (percent >= lastReportedPercent + PROGRESS_MIN_PERCENT_DELTA &&
-                now - lastReportTimeMs >= PROGRESS_MIN_INTERVAL_MS) ||
-                (percent >= 88 && percent > lastReportedPercent)
-            if (shouldEmit) {
-                lastReportedPercent = percent
+            if (totalBytes > 0L) {
+                val percent = 10 + ((downloaded * 78L) / totalBytes).toInt().coerceIn(0, 78)
+                val shouldEmit = (percent >= lastReportedPercent + PROGRESS_MIN_PERCENT_DELTA &&
+                    now - lastReportTimeMs >= PROGRESS_MIN_INTERVAL_MS) ||
+                    (percent >= 88 && percent > lastReportedPercent)
+                if (shouldEmit) {
+                    lastReportedPercent = percent
+                    lastReportTimeMs = now
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.DOWNLOADING,
+                        progressPercent = percent,
+                        bytesDownloaded = downloaded,
+                        totalBytes = totalBytes.coerceAtLeast(downloaded)
+                    )
+                }
+            } else if (now - lastReportTimeMs >= PROGRESS_MIN_INTERVAL_MS) {
+                // Unknown Content-Length: persist real downloaded bytes without fabricating a percentage
                 lastReportTimeMs = now
                 dao.updateTaskState(
                     taskId = taskId,
                     status = DownloadStatus.DOWNLOADING,
-                    progressPercent = percent,
+                    progressPercent = 0,
                     bytesDownloaded = downloaded,
-                    totalBytes = totalBytes.coerceAtLeast(downloaded)
+                    totalBytes = 0L
                 )
             }
         }
@@ -516,44 +531,62 @@ class SongDownloadManager(
                     .get()
                     .build()
 
-                downloadOkHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("Download server returned HTTP ${response.code}")
-                    }
-                    val body = response.body ?: throw IllegalStateException("Empty audio stream")
-                    val totalBytes = body.contentLength()
-                    val headerExt = extractExtensionFromHeaders(
-                        contentDisposition = response.header("Content-Disposition"),
-                        contentType = response.header("Content-Type")
-                    )
+                val call = downloadOkHttpClient.newCall(request)
+                activeCalls[taskId] = call
+                try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("Download server returned HTTP ${response.code}")
+                        }
+                        val body = response.body ?: throw IllegalStateException("Empty audio stream")
+                        val totalBytes = body.contentLength()
+                        val headerExt = extractExtensionFromHeaders(
+                            contentDisposition = response.header("Content-Disposition"),
+                            contentType = response.header("Content-Type")
+                        )
 
-                    var downloaded = 0L
-                    var sniffedExt: String? = null
+                        var downloaded = 0L
+                        var sniffedExt: String? = null
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            var firstChunk = true
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                if (firstChunk) {
-                                    sniffedExt = StreamCacheManager.sniffAudioExtension(buffer, read)
-                                    firstChunk = false
+                        body.byteStream().use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var firstChunk = true
+                                while (true) {
+                                    if (call.isCanceled()) throw CancellationException("Cancelled by user")
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    if (firstChunk) {
+                                        sniffedExt = StreamCacheManager.sniffAudioExtension(buffer, read)
+                                        firstChunk = false
+                                    }
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    reportProgressThrottled(downloaded, totalBytes)
                                 }
-                                output.write(buffer, 0, read)
-                                downloaded += read
-                                reportProgressThrottled(downloaded, totalBytes)
                             }
                         }
-                    }
 
-                    if (downloaded < 4_096L) {
-                        throw IllegalStateException("Downloaded audio stream was incomplete")
+                        if (downloaded < 4_096L) {
+                            throw IllegalStateException("Downloaded audio stream was incomplete")
+                        }
+                        // Persist final verified byte counts before moving to TAGGING stage
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.DOWNLOADING,
+                            progressPercent = 88,
+                            bytesDownloaded = downloaded,
+                            totalBytes = if (totalBytes > 0L) totalBytes.coerceAtLeast(downloaded) else downloaded
+                        )
+                        // Prefer magic-byte container detection over ambiguous HTTP headers so
+                        // MP4-wrapped AAC stays `.m4a` (full tag embedding) and raw ADTS stays `.aac`.
+                        detectedExtension = sniffedExt ?: headerExt ?: fallbackExt
                     }
-                    // Prefer magic-byte container detection over ambiguous HTTP headers so
-                    // MP4-wrapped AAC stays `.m4a` (full tag embedding) and raw ADTS stays `.aac`.
-                    detectedExtension = sniffedExt ?: headerExt ?: fallbackExt
+                } catch (e: java.io.IOException) {
+                    if (call.isCanceled()) throw CancellationException("Cancelled by user", e)
+                    throw e
+                } finally {
+                    activeCalls.remove(taskId, call)
                 }
             }
         } catch (e: Exception) {
@@ -563,7 +596,7 @@ class SongDownloadManager(
 
         // Step 3: Move to clean filename, reuse cached cover & synced lyrics when already available,
         // embed tags/cover/lyrics on-device, publish to Music/AfterLife, and register in Room.
-        dao.updateTaskState(taskId, DownloadStatus.TAGGING, progressPercent = 90)
+        dao.updateTaskStage(taskId, DownloadStatus.TAGGING, progressPercent = 90)
 
         val userQueuedLyrics = pendingTaskLyrics.remove(taskId)?.trim()?.takeIf { it.isNotBlank() }
         val hasPreloadedSyncedLyrics = userQueuedLyrics != null &&
@@ -606,7 +639,8 @@ class SongDownloadManager(
             title = finalTitle,
             artist = finalArtist,
             album = finalAlbum,
-            durationMs = metaDetails?.durationMs ?: resolvedTrack.durationMs
+            durationMs = metaDetails?.durationMs ?: resolvedTrack.durationMs,
+            catalogTrackId = resolvedTrack.id
         )
 
         runCatching {
@@ -662,7 +696,7 @@ class SongDownloadManager(
         }
         _completedTracks.tryEmit(finalTrack)
 
-        dao.updateTaskState(
+        dao.updateTaskStage(
             taskId = taskId,
             status = DownloadStatus.COMPLETED,
             progressPercent = 100,
@@ -677,11 +711,21 @@ class SongDownloadManager(
         title: String,
         artist: String,
         album: String,
-        durationMs: Long
+        durationMs: Long,
+        catalogTrackId: String? = null
     ): String? {
         val cleanQueued = userQueued?.trim()?.takeIf { it.isNotBlank() }
         if (cleanQueued != null && LyricsParser.parse(cleanQueued).isSynced) {
             return cleanQueued
+        }
+        val persisted = musicRepository.getCachedLyrics(
+            title = title,
+            artist = artist,
+            catalogTrackId = catalogTrackId
+        )
+        val cleanPersisted = persisted?.lyrics?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanPersisted != null && persisted.isSynced) {
+            return cleanPersisted
         }
         val cleanApi = apiLyrics?.trim()?.takeIf { it.isNotBlank() }
         if (cleanApi != null && LyricsParser.parse(cleanApi).isSynced) {
@@ -695,12 +739,24 @@ class SongDownloadManager(
                 durationMs = durationMs
             )
         }.getOrNull()
-        return when {
+        val chosen = when {
             lrcLib != null && lrcLib.isSynced -> lrcLib.lyrics
             cleanQueued != null -> cleanQueued
+            cleanPersisted != null -> cleanPersisted
             cleanApi != null -> cleanApi
             else -> lrcLib?.lyrics
         }
+        if (!chosen.isNullOrBlank()) {
+            musicRepository.saveCachedLyrics(
+                title = title,
+                artist = artist,
+                catalogTrackId = catalogTrackId,
+                lyrics = chosen,
+                isSynced = LyricsParser.parse(chosen).isSynced,
+                source = "download"
+            )
+        }
+        return chosen
     }
 
     private fun extractExtensionFromHeaders(

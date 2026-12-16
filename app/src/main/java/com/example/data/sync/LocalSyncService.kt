@@ -344,7 +344,8 @@ class LocalSyncService(
 
     private fun observeWorkState() {
         scope.launch {
-            workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_SYNC_WORK_NAME)
+            val wm = runCatching { workManager }.getOrNull() ?: return@launch
+            wm.getWorkInfosForUniqueWorkFlow(UNIQUE_SYNC_WORK_NAME)
                 .collect { infos ->
                     if (auth?.currentUser == null) return@collect
                     val latest = infos.firstOrNull() ?: return@collect

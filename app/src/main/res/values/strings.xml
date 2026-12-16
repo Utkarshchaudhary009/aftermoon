@@ -224,4 +224,16 @@
     <string name="cd_wrapped_unmute">Unmute Wrapped audio</string>
     <string name="cd_wrapped_close">Close Wrapped</string>
     <string name="cd_wrapped_dismiss_banner">Dismiss Wrapped highlight</string>
+
+    <!-- Completed Download Swipe Confirmation -->
+    <string name="notif_remove_completed_title">Remove completed download?</string>
+    <string name="notif_remove_completed_body">Remove \"%1$s\" from your notifications? The downloaded song stays safely in your library.</string>
+    <string name="action_remove">Remove</string>
+
+    <!-- Privacy & Listening History -->
+    <string name="settings_clear_history_title">Clear Listening History &amp; Reset Taste</string>
+    <string name="settings_clear_history_subtitle">Clears local play sessions, Wrapped stats &amp; resets personalized recommendations</string>
+    <string name="settings_clear_history_confirm_title">Reset listening history?</string>
+    <string name="settings_clear_history_confirm_body">This clears your local listening sessions, Wrapped history, and resets your recommendation taste profile. Your downloaded songs and playlists stay untouched.</string>
+    <string name="action_reset">Reset</string>
 </resources>

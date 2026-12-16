@@ -163,6 +163,10 @@ class RecommendationRepository(
     private val sessionPool = DiscoverySessionPool()
     private val onlineMixBuilder = OnlineMixBuilder(apiRepository)
 
+    fun clear() {
+        sessionPool.clear()
+    }
+
     suspend fun fetchRecommendedPlaylistTracks(
         playlistId: String,
         backendBaseUrl: String,

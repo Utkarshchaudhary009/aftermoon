@@ -97,6 +97,7 @@ import java.io.File
 import java.util.Locale
 
 private enum class ArtworkVisualState {
+    IDLE,
     LOADING,
     LOADED,
     FALLBACK
@@ -110,33 +111,77 @@ val LocalArtworkRetryEpoch = compositionLocalOf { 0 }
 
 private const val MAX_ARTWORK_AUTO_RETRIES = 2
 private val ARTWORK_RETRY_DELAYS_MS = longArrayOf(1_500L, 3_500L)
+private const val ARTWORK_KEY_VERSION = "v2"
+private const val MAX_PREFETCH_BATCH_SIZE = 24
 
-private fun isRemoteHttpArtwork(model: Any?): Boolean {
-    val raw = model as? String ?: return false
-    return raw.startsWith("http://", ignoreCase = true) ||
-        raw.startsWith("https://", ignoreCase = true)
+enum class ArtworkSourceKind {
+    REMOTE_URL,
+    CONTENT_URI,
+    LOCAL_FILE
 }
 
-private fun resolveArtworkModel(localPath: String?, remoteUrl: String?): Any? {
+data class CanonicalArtworkSource(
+    val kind: ArtworkSourceKind,
+    val normalizedUri: String,
+    val data: Any
+) {
+    val isRemote: Boolean get() = kind == ArtworkSourceKind.REMOTE_URL
+}
+
+data class BuiltArtworkRequest(
+    val source: CanonicalArtworkSource,
+    val cacheKey: String,
+    val request: ImageRequest
+)
+
+/**
+ * Non-I/O canonical artwork source resolver (never calls File.exists() on the main thread).
+ * Coil's background fetchers handle missing or unreadable local files asynchronously.
+ */
+fun resolveCanonicalArtworkSource(
+    localPath: String?,
+    remoteUrl: String?
+): CanonicalArtworkSource? {
     val trimmedLocal = localPath?.trim().orEmpty()
     if (trimmedLocal.isNotEmpty()) {
-        when {
+        return when {
             trimmedLocal.startsWith("http://", ignoreCase = true) ||
-                trimmedLocal.startsWith("https://", ignoreCase = true) -> return trimmedLocal
-            trimmedLocal.startsWith("content://", ignoreCase = true) -> return Uri.parse(trimmedLocal)
+                trimmedLocal.startsWith("https://", ignoreCase = true) -> {
+                CanonicalArtworkSource(ArtworkSourceKind.REMOTE_URL, trimmedLocal, trimmedLocal)
+            }
+            trimmedLocal.startsWith("content://", ignoreCase = true) -> {
+                CanonicalArtworkSource(ArtworkSourceKind.CONTENT_URI, trimmedLocal, Uri.parse(trimmedLocal))
+            }
             trimmedLocal.startsWith("file://", ignoreCase = true) -> {
-                val path = Uri.parse(trimmedLocal).path
-                if (!path.isNullOrBlank() && File(path).exists()) return File(path)
+                val parsedPath = Uri.parse(trimmedLocal).path?.trim().orEmpty()
+                if (parsedPath.isNotEmpty()) {
+                    CanonicalArtworkSource(ArtworkSourceKind.LOCAL_FILE, parsedPath, File(parsedPath))
+                } else {
+                    null
+                }
             }
             else -> {
-                val file = File(trimmedLocal)
-                if (file.exists()) return file
+                CanonicalArtworkSource(ArtworkSourceKind.LOCAL_FILE, trimmedLocal, File(trimmedLocal))
             }
         }
     }
     val trimmedRemote = remoteUrl?.trim().orEmpty()
-    if (trimmedRemote.isNotEmpty()) return trimmedRemote
+    if (trimmedRemote.isNotEmpty()) {
+        return CanonicalArtworkSource(ArtworkSourceKind.REMOTE_URL, trimmedRemote, trimmedRemote)
+    }
     return null
+}
+
+private fun isSyntacticallyValidArtworkPath(path: String): Boolean {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return false
+    return when {
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("content://", ignoreCase = true) -> true
+        trimmed.startsWith("file://", ignoreCase = true) -> !Uri.parse(trimmed).path.isNullOrBlank()
+        else -> true
+    }
 }
 
 /**
@@ -169,21 +214,6 @@ fun ArtworkGradientFallback(
     )
 }
 
-private fun isUsableArtworkPath(path: String): Boolean {
-    val trimmed = path.trim()
-    if (trimmed.isEmpty()) return false
-    return when {
-        trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("content://", ignoreCase = true) -> true
-        trimmed.startsWith("file://", ignoreCase = true) -> {
-            val filePath = Uri.parse(trimmed).path
-            !filePath.isNullOrBlank() && File(filePath).exists()
-        }
-        else -> File(trimmed).exists()
-    }
-}
-
 /**
  * Adaptive resolution & color-depth tiers for cover artwork.
  * Uses crisp 32-bit ARGB_8888 for Hero, Banners, and Portrait/Discovery Cards while keeping
@@ -214,8 +244,156 @@ enum class ArtworkTier(val maxPx: Int) {
 }
 
 /**
+ * Single authoritative builder for canonical artwork cache keys and Coil [ImageRequest]s.
+ * Shared identically by [AlbumArtwork], [ArtworkBannerImage], [MosaicTile],
+ * [PlaylistMosaicArtwork], and [prefetchArtworkUrls].
+ */
+object ArtworkRequestFactory {
+
+    fun buildCacheKey(
+        source: CanonicalArtworkSource,
+        variantName: String,
+        widthPx: Int,
+        heightPx: Int,
+        bitmapConfig: Bitmap.Config,
+        revision: String? = null
+    ): String {
+        val revSuffix = revision?.trim()?.takeIf { it.isNotEmpty() }?.let { "|r=$it" }.orEmpty()
+        return "$ARTWORK_KEY_VERSION|${source.kind.name}|${source.normalizedUri}|$variantName|${widthPx}x${heightPx}|${bitmapConfig.name}$revSuffix"
+    }
+
+    fun buildTierCacheKey(
+        source: CanonicalArtworkSource,
+        tier: ArtworkTier,
+        budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active,
+        revision: String? = null
+    ): String {
+        val px = tier.resolvedMaxPx(budget)
+        val config = tier.resolvedBitmapConfig(budget)
+        return buildCacheKey(
+            source = source,
+            variantName = tier.name,
+            widthPx = px,
+            heightPx = px,
+            bitmapConfig = config,
+            revision = revision
+        )
+    }
+
+    fun buildTierRequest(
+        context: Context,
+        localPath: String?,
+        remoteUrl: String?,
+        tier: ArtworkTier,
+        budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active,
+        revision: String? = null,
+        retryAttempt: Int = 0,
+        isPrefetch: Boolean = false
+    ): BuiltArtworkRequest? {
+        val source = resolveCanonicalArtworkSource(localPath, remoteUrl) ?: return null
+        val targetPx = tier.resolvedMaxPx(budget)
+        val bitmapConfig = tier.resolvedBitmapConfig(budget)
+        val cacheKey = buildCacheKey(
+            source = source,
+            variantName = tier.name,
+            widthPx = targetPx,
+            heightPx = targetPx,
+            bitmapConfig = bitmapConfig,
+            revision = revision
+        )
+        val request = ImageRequest.Builder(context)
+            .data(source.data)
+            .size(targetPx, targetPx)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(bitmapConfig)
+            .memoryCacheKey(cacheKey)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .apply {
+                if (retryAttempt > 0) {
+                    setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
+                }
+                if (!isPrefetch) {
+                    when (tier) {
+                        ArtworkTier.HERO -> {
+                            val previewTier = if (source.isRemote) {
+                                ArtworkTier.PORTRAIT
+                            } else {
+                                ArtworkTier.THUMBNAIL
+                            }
+                            placeholderMemoryCacheKey(
+                                buildTierCacheKey(source, previewTier, budget, revision)
+                            )
+                            // Coil's CrossfadeTransition automatically skips crossfade on MEMORY_CACHE hits
+                            crossfade(160)
+                        }
+                        ArtworkTier.MOSAIC_TILE -> {
+                            crossfade(false)
+                        }
+                        ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
+                            crossfade(120)
+                        }
+                    }
+                }
+            }
+            .build()
+        return BuiltArtworkRequest(source = source, cacheKey = cacheKey, request = request)
+    }
+
+    fun buildBannerRequest(
+        context: Context,
+        imageUrl: String?,
+        fallbackPath: String?,
+        decodeWidthPx: Int,
+        decodeHeightPx: Int,
+        budget: com.example.util.MemoryBudget = com.example.util.MemoryBudgetProvider.active,
+        revision: String? = null,
+        retryAttempt: Int = 0,
+        crossfadeMs: Int = 200
+    ): BuiltArtworkRequest? {
+        val primary = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val source = if (primary != null) {
+            resolveCanonicalArtworkSource(localPath = primary, remoteUrl = primary)
+        } else {
+            resolveCanonicalArtworkSource(localPath = fallbackPath, remoteUrl = null)
+        } ?: return null
+
+        val bitmapConfig = budget.highQualityBitmapConfig
+        val cacheKey = buildCacheKey(
+            source = source,
+            variantName = "BANNER",
+            widthPx = decodeWidthPx,
+            heightPx = decodeHeightPx,
+            bitmapConfig = bitmapConfig,
+            revision = revision
+        )
+        val request = ImageRequest.Builder(context)
+            .data(source.data)
+            .size(decodeWidthPx, decodeHeightPx)
+            .precision(Precision.INEXACT)
+            .bitmapConfig(bitmapConfig)
+            .memoryCacheKey(cacheKey)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .apply {
+                if (retryAttempt > 0) {
+                    setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
+                }
+                if (crossfadeMs > 0) {
+                    crossfade(crossfadeMs)
+                } else {
+                    crossfade(false)
+                }
+            }
+            .build()
+        return BuiltArtworkRequest(source = source, cacheKey = cacheKey, request = request)
+    }
+}
+
+/**
  * Speculatively pre-warms upcoming remote or local artwork paths into Coil's disk + Art RAM
- * caches with the exact same cache key, adaptive size, and color config used by [AlbumArtwork].
+ * caches with the exact same canonical cache key, adaptive size, and color config used by
+ * [AlbumArtwork], [MosaicTile], and [PlaylistMosaicArtwork].
  */
 fun prefetchArtworkUrls(
     context: Context,
@@ -225,25 +403,26 @@ fun prefetchArtworkUrls(
     if (urls.isEmpty()) return
     val loader = context.imageLoader
     val memCache = loader.memoryCache
-    val targetPx = tier.resolvedMaxPx()
-    val bitmapConfig = tier.resolvedBitmapConfig()
+    val budget = com.example.util.MemoryBudgetProvider.active
+    val seenKeys = HashSet<String>(urls.size.coerceAtMost(MAX_PREFETCH_BATCH_SIZE))
+    var enqueued = 0
     for (raw in urls) {
+        if (enqueued >= MAX_PREFETCH_BATCH_SIZE) break
         val modelKey = raw?.trim().orEmpty()
         if (modelKey.isEmpty()) continue
-        val cacheKey = "${modelKey}_${tier.name}"
-        if (memCache?.get(MemoryCache.Key(cacheKey)) != null) continue
-        val data: Any = resolveArtworkModel(
-            localPath = if (modelKey.startsWith("http://", true) || modelKey.startsWith("https://", true)) null else modelKey,
-            remoteUrl = if (modelKey.startsWith("http://", true) || modelKey.startsWith("https://", true)) modelKey else null
+        val isHttp = modelKey.startsWith("http://", true) || modelKey.startsWith("https://", true)
+        val built = ArtworkRequestFactory.buildTierRequest(
+            context = context,
+            localPath = if (isHttp) null else modelKey,
+            remoteUrl = if (isHttp) modelKey else null,
+            tier = tier,
+            budget = budget,
+            isPrefetch = true
         ) ?: continue
-        val request = ImageRequest.Builder(context)
-            .data(data)
-            .size(targetPx, targetPx)
-            .precision(Precision.INEXACT)
-            .bitmapConfig(bitmapConfig)
-            .memoryCacheKey(cacheKey)
-            .build()
-        loader.enqueue(request)
+        if (!seenKeys.add(built.cacheKey)) continue
+        if (memCache?.get(MemoryCache.Key(built.cacheKey)) != null) continue
+        loader.enqueue(built.request)
+        enqueued++
     }
 }
 
@@ -260,88 +439,49 @@ fun AlbumArtwork(
 ) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
-    val model: Any? = remember(localPath, remoteUrl) {
-        resolveArtworkModel(localPath, remoteUrl)
+    val budget = com.example.util.MemoryBudgetProvider.active
+    val canonicalSource = remember(localPath, remoteUrl) {
+        resolveCanonicalArtworkSource(localPath, remoteUrl)
     }
-    val modelKey = remember(localPath, remoteUrl) {
-        localPath?.trim()?.takeIf { it.isNotEmpty() }
-            ?: remoteUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ""
+    val baseKey = remember(canonicalSource, tier, budget) {
+        canonicalSource?.let { ArtworkRequestFactory.buildTierCacheKey(it, tier, budget) }.orEmpty()
     }
-    val effectiveSeed = remember(fallbackSeed, modelKey) {
-        fallbackSeed.ifBlank { modelKey.ifBlank { "album_art" } }
+    val effectiveSeed = remember(fallbackSeed, baseKey) {
+        fallbackSeed.ifBlank { baseKey.ifBlank { "album_art" } }
     }
-    val isRemoteModel = remember(model) { isRemoteHttpArtwork(model) }
+    val isRemoteModel = canonicalSource?.isRemote == true
     val networkRetryEpoch = LocalArtworkRetryEpoch.current
-    var retryAttempt by remember(modelKey) { mutableIntStateOf(0) }
-    var pendingRetryTrigger by remember(modelKey) { mutableIntStateOf(0) }
-    var lastHandledEpoch by remember(modelKey) { mutableIntStateOf(networkRetryEpoch) }
+    var retryAttempt by remember(baseKey) { mutableIntStateOf(0) }
+    var pendingRetryTrigger by remember(baseKey) { mutableIntStateOf(0) }
+    var lastHandledEpoch by remember(baseKey) { mutableIntStateOf(networkRetryEpoch) }
 
-    val isAlreadyInMemoryCache = remember(context, model, modelKey, tier) {
-        if (model == null || modelKey.isEmpty()) {
-            false
-        } else {
-            context.imageLoader.memoryCache?.get(MemoryCache.Key("${modelKey}_${tier.name}")) != null
-        }
+    val builtRequest = remember(context, localPath, remoteUrl, tier, budget, retryAttempt) {
+        ArtworkRequestFactory.buildTierRequest(
+            context = context,
+            localPath = localPath,
+            remoteUrl = remoteUrl,
+            tier = tier,
+            budget = budget,
+            retryAttempt = retryAttempt,
+            isPrefetch = false
+        )
     }
-    val request = remember(
-        context,
-        model,
-        modelKey,
-        tier,
-        remoteUrl,
-        isAlreadyInMemoryCache,
-        retryAttempt
-    ) {
-        val targetPx = tier.resolvedMaxPx()
-        val bitmapConfig = tier.resolvedBitmapConfig()
-        model?.let { data ->
-            ImageRequest.Builder(context)
-                .data(data)
-                .size(targetPx, targetPx)
-                .precision(Precision.INEXACT)
-                .bitmapConfig(bitmapConfig)
-                .memoryCacheKey("${modelKey}_${tier.name}")
-                .apply {
-                    if (retryAttempt > 0) {
-                        setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
-                    }
-                    when (tier) {
-                        ArtworkTier.HERO -> {
-                            val previewTier = if (!remoteUrl.isNullOrBlank()) {
-                                ArtworkTier.PORTRAIT
-                            } else {
-                                ArtworkTier.THUMBNAIL
-                            }
-                            placeholderMemoryCacheKey("${modelKey}_${previewTier.name}")
-                            // Keep Hero covers warm in Art RAM for instant Now Playing open & track skips
-                            memoryCachePolicy(CachePolicy.ENABLED)
-                            crossfade(if (isAlreadyInMemoryCache) 0 else 160)
-                        }
-                        ArtworkTier.MOSAIC_TILE -> {
-                            crossfade(false)
-                        }
-                        ArtworkTier.THUMBNAIL, ArtworkTier.PORTRAIT -> {
-                            crossfade(if (isAlreadyInMemoryCache) 0 else 120)
-                        }
-                    }
-                }
-                .build()
-        }
-    }
+    val activeRequestKey = builtRequest?.cacheKey.orEmpty()
 
-    var visualState by remember(modelKey, model, isPendingSource, isAlreadyInMemoryCache) {
+    // Lifecycle-safe visual state driven by Coil callbacks; starts IDLE when a request exists
+    // so warm memory-cache hits never flash a shimmer frame, while cache evictions transition
+    // truthfully through onLoading -> onSuccess.
+    var visualState by remember(activeRequestKey, isPendingSource) {
         mutableStateOf(
             when {
-                isPendingSource && model == null -> ArtworkVisualState.LOADING
-                model == null -> ArtworkVisualState.FALLBACK
-                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
-                else -> ArtworkVisualState.LOADING
+                isPendingSource && builtRequest == null -> ArtworkVisualState.LOADING
+                builtRequest == null -> ArtworkVisualState.FALLBACK
+                else -> ArtworkVisualState.IDLE
             }
         )
     }
 
-    LaunchedEffect(modelKey, pendingRetryTrigger) {
+    LaunchedEffect(activeRequestKey, pendingRetryTrigger) {
         if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
         val delayMs = ARTWORK_RETRY_DELAYS_MS
             .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
@@ -349,7 +489,7 @@ fun AlbumArtwork(
         retryAttempt = pendingRetryTrigger
     }
 
-    LaunchedEffect(networkRetryEpoch, modelKey) {
+    LaunchedEffect(networkRetryEpoch, activeRequestKey) {
         if (networkRetryEpoch > lastHandledEpoch) {
             lastHandledEpoch = networkRetryEpoch
             if (isRemoteModel && visualState == ArtworkVisualState.FALLBACK) {
@@ -381,28 +521,35 @@ fun AlbumArtwork(
                         shape = shape
                     )
                 }
-                ArtworkVisualState.LOADED -> Unit
+                ArtworkVisualState.IDLE, ArtworkVisualState.LOADED -> Unit
             }
 
-            if (request != null) {
+            if (builtRequest != null) {
+                val requestKeySnapshot = builtRequest.cacheKey
                 AsyncImage(
-                    model = request,
+                    model = builtRequest.request,
                     placeholder = null,
                     error = null,
                     contentDescription = stringResource(R.string.cd_album_art),
                     contentScale = ContentScale.Crop,
                     onLoading = {
-                        if (!isAlreadyInMemoryCache) {
+                        if (requestKeySnapshot == activeRequestKey) {
                             visualState = ArtworkVisualState.LOADING
                         }
                     },
-                    onSuccess = { visualState = ArtworkVisualState.LOADED },
+                    onSuccess = {
+                        if (requestKeySnapshot == activeRequestKey) {
+                            visualState = ArtworkVisualState.LOADED
+                        }
+                    },
                     onError = {
-                        if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
-                            visualState = ArtworkVisualState.LOADING
-                            pendingRetryTrigger += 1
-                        } else {
-                            visualState = ArtworkVisualState.FALLBACK
+                        if (requestKeySnapshot == activeRequestKey) {
+                            if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
+                                visualState = ArtworkVisualState.LOADING
+                                pendingRetryTrigger += 1
+                            } else {
+                                visualState = ArtworkVisualState.FALLBACK
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -431,66 +578,64 @@ fun ArtworkBannerImage(
     shape: Shape = RectangleShape
 ) {
     val context = LocalContext.current
-    val model: Any? = remember(imageUrl, fallbackPath) {
-        val primary = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (primary != null) primary else resolveArtworkModel(fallbackPath, null)
-    }
-    val modelKey = remember(imageUrl, fallbackPath) {
-        imageUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: fallbackPath?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ""
-    }
-    val cacheKey = remember(modelKey, decodeWidthPx, decodeHeightPx) {
-        if (modelKey.isEmpty()) "" else "${modelKey}_BANNER_${decodeWidthPx}x${decodeHeightPx}"
-    }
-    val isRemoteModel = remember(model) { isRemoteHttpArtwork(model) }
+    val budget = com.example.util.MemoryBudgetProvider.active
     val networkRetryEpoch = LocalArtworkRetryEpoch.current
-    var retryAttempt by remember(modelKey) { mutableIntStateOf(0) }
-    var pendingRetryTrigger by remember(modelKey) { mutableIntStateOf(0) }
-    var lastHandledEpoch by remember(modelKey) { mutableIntStateOf(networkRetryEpoch) }
 
-    val isAlreadyInMemoryCache = remember(context, cacheKey) {
-        cacheKey.isNotEmpty() && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
-    }
-    val request = remember(
+    val baseBuilt = remember(
         context,
-        model,
-        cacheKey,
+        imageUrl,
+        fallbackPath,
         decodeWidthPx,
         decodeHeightPx,
-        crossfadeMs,
-        isAlreadyInMemoryCache,
-        retryAttempt
+        budget,
+        crossfadeMs
     ) {
-        model?.let { data ->
-            ImageRequest.Builder(context)
-                .data(data)
-                .size(decodeWidthPx, decodeHeightPx)
-                .precision(Precision.INEXACT)
-                .bitmapConfig(com.example.util.MemoryBudgetProvider.active.highQualityBitmapConfig)
-                .memoryCacheKey(cacheKey)
-                .apply {
-                    if (retryAttempt > 0) {
-                        setParameter("retry_attempt", retryAttempt, memoryCacheKey = null)
-                    }
-                }
-                .crossfade(if (isAlreadyInMemoryCache || crossfadeMs <= 0) 0 else crossfadeMs)
-                .build()
+        ArtworkRequestFactory.buildBannerRequest(
+            context = context,
+            imageUrl = imageUrl,
+            fallbackPath = fallbackPath,
+            decodeWidthPx = decodeWidthPx,
+            decodeHeightPx = decodeHeightPx,
+            budget = budget,
+            retryAttempt = 0,
+            crossfadeMs = crossfadeMs
+        )
+    }
+    val baseKey = baseBuilt?.cacheKey.orEmpty()
+    val isRemoteModel = baseBuilt?.source?.isRemote == true
+    var retryAttempt by remember(baseKey) { mutableIntStateOf(0) }
+    var pendingRetryTrigger by remember(baseKey) { mutableIntStateOf(0) }
+    var lastHandledEpoch by remember(baseKey) { mutableIntStateOf(networkRetryEpoch) }
+
+    val builtRequest = remember(baseBuilt, retryAttempt) {
+        if (retryAttempt == 0) {
+            baseBuilt
+        } else {
+            ArtworkRequestFactory.buildBannerRequest(
+                context = context,
+                imageUrl = imageUrl,
+                fallbackPath = fallbackPath,
+                decodeWidthPx = decodeWidthPx,
+                decodeHeightPx = decodeHeightPx,
+                budget = budget,
+                retryAttempt = retryAttempt,
+                crossfadeMs = crossfadeMs
+            )
         }
     }
+    val activeRequestKey = builtRequest?.cacheKey.orEmpty()
 
-    var visualState by remember(modelKey, model, isPendingSource, isAlreadyInMemoryCache) {
+    var visualState by remember(activeRequestKey, isPendingSource) {
         mutableStateOf(
             when {
-                isPendingSource && model == null -> ArtworkVisualState.LOADING
-                model == null -> ArtworkVisualState.FALLBACK
-                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
-                else -> ArtworkVisualState.LOADING
+                isPendingSource && builtRequest == null -> ArtworkVisualState.LOADING
+                builtRequest == null -> ArtworkVisualState.FALLBACK
+                else -> ArtworkVisualState.IDLE
             }
         )
     }
 
-    LaunchedEffect(modelKey, pendingRetryTrigger) {
+    LaunchedEffect(activeRequestKey, pendingRetryTrigger) {
         if (pendingRetryTrigger <= 0 || !isRemoteModel) return@LaunchedEffect
         val delayMs = ARTWORK_RETRY_DELAYS_MS
             .getOrElse((pendingRetryTrigger - 1).coerceAtLeast(0)) { ARTWORK_RETRY_DELAYS_MS.last() }
@@ -498,7 +643,7 @@ fun ArtworkBannerImage(
         retryAttempt = pendingRetryTrigger
     }
 
-    LaunchedEffect(networkRetryEpoch, modelKey) {
+    LaunchedEffect(networkRetryEpoch, activeRequestKey) {
         if (networkRetryEpoch > lastHandledEpoch) {
             lastHandledEpoch = networkRetryEpoch
             if (isRemoteModel && visualState == ArtworkVisualState.FALLBACK) {
@@ -524,28 +669,35 @@ fun ArtworkBannerImage(
                     shape = shape
                 )
             }
-            ArtworkVisualState.LOADED -> Unit
+            ArtworkVisualState.IDLE, ArtworkVisualState.LOADED -> Unit
         }
 
-        if (request != null) {
+        if (builtRequest != null) {
+            val requestKeySnapshot = builtRequest.cacheKey
             AsyncImage(
-                model = request,
+                model = builtRequest.request,
                 placeholder = null,
                 error = null,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 onLoading = {
-                    if (!isAlreadyInMemoryCache) {
+                    if (requestKeySnapshot == activeRequestKey) {
                         visualState = ArtworkVisualState.LOADING
                     }
                 },
-                onSuccess = { visualState = ArtworkVisualState.LOADED },
+                onSuccess = {
+                    if (requestKeySnapshot == activeRequestKey) {
+                        visualState = ArtworkVisualState.LOADED
+                    }
+                },
                 onError = {
-                    if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
-                        visualState = ArtworkVisualState.LOADING
-                        pendingRetryTrigger += 1
-                    } else {
-                        visualState = ArtworkVisualState.FALLBACK
+                    if (requestKeySnapshot == activeRequestKey) {
+                        if (isRemoteModel && pendingRetryTrigger < MAX_ARTWORK_AUTO_RETRIES) {
+                            visualState = ArtworkVisualState.LOADING
+                            pendingRetryTrigger += 1
+                        } else {
+                            visualState = ArtworkVisualState.FALLBACK
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -564,7 +716,10 @@ fun PlaylistMosaicArtwork(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val validPaths = remember(coverPaths) {
-        coverPaths.filter(::isUsableArtworkPath).take(4)
+        coverPaths.asSequence()
+            .filter(::isSyntacticallyValidArtworkPath)
+            .take(4)
+            .toList()
     }
     val effectiveSeed = remember(fallbackSeed, coverPaths) {
         fallbackSeed.ifBlank { coverPaths.firstOrNull().orEmpty().ifBlank { "playlist_mosaic" } }
@@ -578,19 +733,40 @@ fun PlaylistMosaicArtwork(
         if (validPaths.size >= 4) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validPaths[0], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_0")
-                    MosaicTile(validPaths[1], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_1")
+                    MosaicTile(
+                        path = validPaths[0],
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        tier = ArtworkTier.MOSAIC_TILE,
+                        fallbackSeed = "${effectiveSeed}_0"
+                    )
+                    MosaicTile(
+                        path = validPaths[1],
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        tier = ArtworkTier.MOSAIC_TILE,
+                        fallbackSeed = "${effectiveSeed}_1"
+                    )
                 }
                 Row(Modifier.weight(1f)) {
-                    MosaicTile(validPaths[2], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_2")
-                    MosaicTile(validPaths[3], Modifier.weight(1f).fillMaxSize(), fallbackSeed = "${effectiveSeed}_3")
+                    MosaicTile(
+                        path = validPaths[2],
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        tier = ArtworkTier.MOSAIC_TILE,
+                        fallbackSeed = "${effectiveSeed}_2"
+                    )
+                    MosaicTile(
+                        path = validPaths[3],
+                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        tier = ArtworkTier.MOSAIC_TILE,
+                        fallbackSeed = "${effectiveSeed}_3"
+                    )
                 }
             }
         } else if (validPaths.isNotEmpty()) {
+            // Single-cover playlist uses device-resolved THUMBNAIL tier through ArtworkRequestFactory
             MosaicTile(
                 path = validPaths.first(),
                 modifier = Modifier.fillMaxSize(),
-                maxPx = ArtworkTier.THUMBNAIL.maxPx,
+                tier = ArtworkTier.THUMBNAIL,
                 fallbackSeed = effectiveSeed
             )
         } else if (isLoading) {
@@ -612,34 +788,26 @@ fun PlaylistMosaicArtwork(
 private fun MosaicTile(
     path: String,
     modifier: Modifier,
-    maxPx: Int = ArtworkTier.MOSAIC_TILE.maxPx,
+    tier: ArtworkTier = ArtworkTier.MOSAIC_TILE,
     fallbackSeed: String = path
 ) {
     val context = LocalContext.current
-    val model = remember(path) { resolveArtworkModel(path, null) }
-    val cacheKey = "${path}_MOSAIC_${maxPx}"
-    val isAlreadyInMemoryCache = remember(context, model, cacheKey) {
-        model != null && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+    val budget = com.example.util.MemoryBudgetProvider.active
+    val builtRequest = remember(context, path, tier, budget) {
+        val isHttp = path.startsWith("http://", true) || path.startsWith("https://", true)
+        ArtworkRequestFactory.buildTierRequest(
+            context = context,
+            localPath = if (isHttp) null else path,
+            remoteUrl = if (isHttp) path else null,
+            tier = tier,
+            budget = budget,
+            isPrefetch = false
+        )
     }
-    val request = remember(context, model, cacheKey, maxPx) {
-        model?.let { data ->
-            ImageRequest.Builder(context)
-                .data(data)
-                .size(maxPx, maxPx)
-                .precision(Precision.INEXACT)
-                .bitmapConfig(Bitmap.Config.RGB_565)
-                .memoryCacheKey(cacheKey)
-                .crossfade(false)
-                .build()
-        }
-    }
-    var tileState by remember(cacheKey, model, isAlreadyInMemoryCache) {
+    val activeRequestKey = builtRequest?.cacheKey.orEmpty()
+    var tileState by remember(activeRequestKey) {
         mutableStateOf(
-            when {
-                model == null -> ArtworkVisualState.FALLBACK
-                isAlreadyInMemoryCache -> ArtworkVisualState.LOADED
-                else -> ArtworkVisualState.LOADING
-            }
+            if (builtRequest == null) ArtworkVisualState.FALLBACK else ArtworkVisualState.IDLE
         )
     }
 
@@ -658,23 +826,32 @@ private fun MosaicTile(
                     shape = RectangleShape
                 )
             }
-            ArtworkVisualState.LOADED -> Unit
+            ArtworkVisualState.IDLE, ArtworkVisualState.LOADED -> Unit
         }
 
-        if (request != null) {
+        if (builtRequest != null) {
+            val requestKeySnapshot = builtRequest.cacheKey
             AsyncImage(
-                model = request,
+                model = builtRequest.request,
                 placeholder = null,
                 error = null,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 onLoading = {
-                    if (!isAlreadyInMemoryCache) {
+                    if (requestKeySnapshot == activeRequestKey) {
                         tileState = ArtworkVisualState.LOADING
                     }
                 },
-                onSuccess = { tileState = ArtworkVisualState.LOADED },
-                onError = { tileState = ArtworkVisualState.FALLBACK },
+                onSuccess = {
+                    if (requestKeySnapshot == activeRequestKey) {
+                        tileState = ArtworkVisualState.LOADED
+                    }
+                },
+                onError = {
+                    if (requestKeySnapshot == activeRequestKey) {
+                        tileState = ArtworkVisualState.FALLBACK
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -262,6 +262,26 @@ interface DownloadTaskDao {
         UPDATE download_tasks
         SET status = :status,
             progressPercent = :progressPercent,
+            spotifyCoverUrl = COALESCE(:spotifyCoverUrl, spotifyCoverUrl),
+            outputFilePath = COALESCE(:outputFilePath, outputFilePath),
+            errorMessage = :errorMessage
+        WHERE id = :taskId
+        """
+    )
+    suspend fun updateTaskStage(
+        taskId: Long,
+        status: String,
+        progressPercent: Int,
+        spotifyCoverUrl: String? = null,
+        outputFilePath: String? = null,
+        errorMessage: String? = null
+    )
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET status = :status,
+            progressPercent = :progressPercent,
             bytesDownloaded = :bytesDownloaded,
             totalBytes = :totalBytes,
             spotifyCoverUrl = COALESCE(:spotifyCoverUrl, spotifyCoverUrl),
@@ -396,5 +416,23 @@ interface SyncTombstoneDao {
     suspend fun deleteTombstone(entityType: String, entityKey: String)
 
     @Query("DELETE FROM sync_tombstones")
+    suspend fun clearAll()
+}
+
+@Dao
+interface CachedLyricsDao {
+    @Query("SELECT * FROM cached_lyrics WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getByKey(cacheKey: String): CachedLyricsEntity?
+
+    @Query("SELECT * FROM cached_lyrics WHERE catalogTrackId = :catalogTrackId LIMIT 1")
+    suspend fun getByCatalogId(catalogTrackId: String): CachedLyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: CachedLyricsEntity)
+
+    @Query("DELETE FROM cached_lyrics WHERE cacheKey = :cacheKey")
+    suspend fun deleteByKey(cacheKey: String)
+
+    @Query("DELETE FROM cached_lyrics")
     suspend fun clearAll()
 }

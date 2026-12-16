@@ -370,144 +370,156 @@ class FirestoreSyncWorker(
                 }
             }
 
-            // 5b. Compute ONLY dirty playlists to batch-push to Firestore
-            val cloudPlaylistById = cloudPlaylists.associateBy { it.id }
+            // 5b. Compute ONLY dirty playlists to batch-push to Firestore (never push if cloud read failed!)
             val finalLocalPlaylists = musicRepository.getAllPlaylistsOnce()
-            val dirtyPlaylistWrites = mutableListOf<CloudSyncRepository.BatchPlaylistWrite>()
+            if (cloudPlaylistsResult.isSuccess) {
+                val cloudPlaylistById = cloudPlaylists.associateBy { it.id }
+                val dirtyPlaylistWrites = mutableListOf<CloudSyncRepository.BatchPlaylistWrite>()
 
-            for (playlist in finalLocalPlaylists) {
-                val tracksInPlaylist = musicRepository.getTracksForPlaylistOnce(playlist.id)
-                tracksInPlaylist.forEach { playlistTrackIds.add(it.id) }
+                for (playlist in finalLocalPlaylists) {
+                    val tracksInPlaylist = musicRepository.getTracksForPlaylistOnce(playlist.id)
+                    tracksInPlaylist.forEach { playlistTrackIds.add(it.id) }
 
-                val stableDocId = playlist.cloudId.trim().ifBlank {
-                    val generated = CloudSyncRepository.buildPlaylistDocId(playlist.name)
-                    musicRepository.setPlaylistCloudId(playlist.id, generated)
-                    generated
-                }
-                val trackKeys = tracksInPlaylist.map { track ->
-                    trackSyncKey(track.title, track.artist)
-                }
-                val existingCloud = cloudPlaylistById[stableDocId]
-                val needsPush = if (existingCloud == null) {
-                    true
-                } else {
-                    val cleanDesc = playlist.description.trim().take(240).ifEmpty { null }
-                    val cloudDesc = existingCloud.description?.trim()?.ifEmpty { null }
-                    existingCloud.name.trim() != playlist.name.trim() ||
-                        cloudDesc != cleanDesc ||
-                        existingCloud.trackKeys != trackKeys
+                    val stableDocId = playlist.cloudId.trim().ifBlank {
+                        val generated = CloudSyncRepository.buildPlaylistDocId(playlist.name)
+                        musicRepository.setPlaylistCloudId(playlist.id, generated)
+                        generated
+                    }
+                    val trackKeys = tracksInPlaylist.map { track ->
+                        trackSyncKey(track.title, track.artist)
+                    }
+                    val existingCloud = cloudPlaylistById[stableDocId]
+                    val needsPush = if (existingCloud == null) {
+                        true
+                    } else {
+                        val cleanDesc = playlist.description.trim().take(240).ifEmpty { null }
+                        val cloudDesc = existingCloud.description?.trim()?.ifEmpty { null }
+                        existingCloud.name.trim() != playlist.name.trim() ||
+                            cloudDesc != cleanDesc ||
+                            existingCloud.trackKeys != trackKeys
+                    }
+
+                    if (needsPush) {
+                        dirtyPlaylistWrites += CloudSyncRepository.BatchPlaylistWrite(
+                            docId = stableDocId,
+                            existsInCloud = existingCloud != null,
+                            name = playlist.name,
+                            description = playlist.description,
+                            trackKeys = trackKeys,
+                            clientUpdatedAt = playlist.updatedAt
+                        )
+                    }
                 }
 
-                if (needsPush) {
-                    dirtyPlaylistWrites += CloudSyncRepository.BatchPlaylistWrite(
-                        docId = stableDocId,
-                        existsInCloud = existingCloud != null,
-                        name = playlist.name,
-                        description = playlist.description,
-                        trackKeys = trackKeys,
-                        clientUpdatedAt = playlist.updatedAt
-                    )
+                if (dirtyPlaylistWrites.isNotEmpty()) {
+                    val res = cloudSyncRepository.batchUpsertPlaylists(uid, dirtyPlaylistWrites)
+                    if (res.isSuccess) {
+                        pushedCount += res.getOrDefault(dirtyPlaylistWrites.size)
+                    } else {
+                        failedCount += dirtyPlaylistWrites.size
+                    }
                 }
+            } else {
+                // Still collect playlist track IDs locally for track-sync eligibility without pushing playlists.
+                for (playlist in finalLocalPlaylists) {
+                    musicRepository.getTracksForPlaylistOnce(playlist.id).forEach { playlistTrackIds.add(it.id) }
+                }
+                Log.w(TAG, "Skipping playlist reconciliation push because cloud playlists read failed.")
             }
 
-            if (dirtyPlaylistWrites.isNotEmpty()) {
-                val res = cloudSyncRepository.batchUpsertPlaylists(uid, dirtyPlaylistWrites)
-                if (res.isSuccess) {
-                    pushedCount += res.getOrDefault(dirtyPlaylistWrites.size)
-                } else {
-                    failedCount += dirtyPlaylistWrites.size
-                }
-            }
-
-            // 4b. Compute ONLY dirty tracks to batch-push to Firestore
+            // 4b. Compute ONLY dirty tracks to batch-push to Firestore (never reconcile against an empty list if read failed!)
             val allLocalTracks = musicRepository.getAllTracksWithLyricsOnce()
-            val tracksToConsider = allLocalTracks.filter { track ->
-                track.isFavorite ||
-                    track.playCount > 0 ||
-                    track.skipCount > 0 ||
-                    track.totalListenedMs > 0L ||
-                    track.id in playlistTrackIds ||
-                    track.sourceType == TrackSourceType.YT_DOWNLOAD ||
-                    !track.spotifyTrackId.isNullOrBlank() ||
-                    !track.lyrics.isNullOrBlank()
-            }
-
-            val dirtyTrackWrites = mutableListOf<CloudSyncRepository.BatchTrackWrite>()
-            for (track in tracksToConsider) {
-                val docId = CloudSyncRepository.buildTrackDocId(
-                    title = track.title,
-                    artist = track.artist,
-                    itunesTrackId = track.spotifyTrackId
-                )
-                if (docId in tombstonedTrackDocIds) continue
-
-                val existingCloud = cloudTrackByDocId[docId]
-                    ?: track.spotifyTrackId?.let { cloudTrackByCatalogId[it] }
-                    ?: cloudTrackByKey[trackSyncKey(track.title, track.artist)]
-
-                val resolvedDocId = existingCloud?.id?.takeIf { it.isNotBlank() } ?: docId
-                val resolvedRemoteCover = track.remoteCoverUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-                    ?: track.coverArtPath?.takeIf { it.startsWith("http", ignoreCase = true) }
-                    ?: existingCloud?.coverUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
-
-                val mergedPlays = maxOf(track.playCount.toLong(), existingCloud?.playCount ?: 0L)
-                val mergedSkips = maxOf(track.skipCount.toLong(), existingCloud?.skipCount ?: 0L)
-                val mergedListened = maxOf(track.totalListenedMs, existingCloud?.totalListenedMs ?: 0L)
-                val mergedLastPlayed = when {
-                    track.lastPlayedAt == null -> existingCloud?.lastPlayedAt
-                    existingCloud?.lastPlayedAt == null -> track.lastPlayedAt
-                    else -> maxOf(track.lastPlayedAt, existingCloud.lastPlayedAt)
+            if (cloudTracksResult.isSuccess) {
+                val tracksToConsider = allLocalTracks.filter { track ->
+                    track.isFavorite ||
+                        track.playCount > 0 ||
+                        track.skipCount > 0 ||
+                        track.totalListenedMs > 0L ||
+                        track.id in playlistTrackIds ||
+                        track.sourceType == TrackSourceType.YT_DOWNLOAD ||
+                        !track.spotifyTrackId.isNullOrBlank() ||
+                        !track.lyrics.isNullOrBlank()
                 }
-                val mergedLyrics = track.lyrics?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: existingCloud?.lyrics?.trim()?.takeIf { it.isNotEmpty() }
 
-                val needsPush = existingCloud == null || isTrackDirtyComparedToCloud(
-                    local = track,
-                    cloud = existingCloud,
-                    resolvedCoverUrl = resolvedRemoteCover,
-                    mergedPlays = mergedPlays,
-                    mergedSkips = mergedSkips,
-                    mergedListened = mergedListened,
-                    mergedLyrics = mergedLyrics
-                )
-
-                if (needsPush) {
-                    dirtyTrackWrites += CloudSyncRepository.BatchTrackWrite(
-                        docId = resolvedDocId,
-                        existsInCloud = existingCloud != null,
+                val dirtyTrackWrites = mutableListOf<CloudSyncRepository.BatchTrackWrite>()
+                for (track in tracksToConsider) {
+                    val docId = CloudSyncRepository.buildTrackDocId(
                         title = track.title,
                         artist = track.artist,
-                        album = track.album,
-                        genre = track.genre,
-                        releaseYear = track.releaseYear,
-                        durationMs = track.durationMs,
-                        coverUrl = resolvedRemoteCover,
-                        itunesTrackId = track.spotifyTrackId ?: existingCloud?.itunesTrackId,
-                        favorite = track.isFavorite,
-                        playCount = mergedPlays,
-                        skipCount = mergedSkips,
-                        totalListenedMs = mergedListened,
-                        lastPlayedAt = mergedLastPlayed,
-                        lyrics = mergedLyrics,
-                        clientUpdatedAt = track.updatedAt
+                        itunesTrackId = track.spotifyTrackId
                     )
-                }
-            }
+                    if (docId in tombstonedTrackDocIds) continue
 
-            if (dirtyTrackWrites.isNotEmpty()) {
-                emitProgress(
-                    phase = SyncPhase.SYNCING_TRACKS,
-                    current = 3,
-                    total = 4,
-                    headline = "Backing up ${dirtyTrackWrites.size} song${if (dirtyTrackWrites.size == 1) "" else "s"}...",
-                    detail = "Sending batched update to cloud"
-                )
-                val res = cloudSyncRepository.batchUpsertSavedTracks(uid, dirtyTrackWrites)
-                if (res.isSuccess) {
-                    pushedCount += res.getOrDefault(dirtyTrackWrites.size)
-                } else {
-                    failedCount += dirtyTrackWrites.size
+                    val existingCloud = cloudTrackByDocId[docId]
+                        ?: track.spotifyTrackId?.let { cloudTrackByCatalogId[it] }
+                        ?: cloudTrackByKey[trackSyncKey(track.title, track.artist)]
+
+                    val resolvedDocId = existingCloud?.id?.takeIf { it.isNotBlank() } ?: docId
+                    val resolvedRemoteCover = track.remoteCoverUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+                        ?: track.coverArtPath?.takeIf { it.startsWith("http", ignoreCase = true) }
+                        ?: existingCloud?.coverUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+
+                    val mergedPlays = maxOf(track.playCount.toLong(), existingCloud?.playCount ?: 0L)
+                    val mergedSkips = maxOf(track.skipCount.toLong(), existingCloud?.skipCount ?: 0L)
+                    val mergedListened = maxOf(track.totalListenedMs, existingCloud?.totalListenedMs ?: 0L)
+                    val mergedLastPlayed = when {
+                        track.lastPlayedAt == null -> existingCloud?.lastPlayedAt
+                        existingCloud?.lastPlayedAt == null -> track.lastPlayedAt
+                        else -> maxOf(track.lastPlayedAt, existingCloud.lastPlayedAt)
+                    }
+                    val mergedLyrics = track.lyrics?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: existingCloud?.lyrics?.trim()?.takeIf { it.isNotEmpty() }
+
+                    val needsPush = existingCloud == null || isTrackDirtyComparedToCloud(
+                        local = track,
+                        cloud = existingCloud,
+                        resolvedCoverUrl = resolvedRemoteCover,
+                        mergedPlays = mergedPlays,
+                        mergedSkips = mergedSkips,
+                        mergedListened = mergedListened,
+                        mergedLyrics = mergedLyrics
+                    )
+
+                    if (needsPush) {
+                        dirtyTrackWrites += CloudSyncRepository.BatchTrackWrite(
+                            docId = resolvedDocId,
+                            existsInCloud = existingCloud != null,
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            genre = track.genre,
+                            releaseYear = track.releaseYear,
+                            durationMs = track.durationMs,
+                            coverUrl = resolvedRemoteCover,
+                            itunesTrackId = track.spotifyTrackId ?: existingCloud?.itunesTrackId,
+                            favorite = track.isFavorite,
+                            playCount = mergedPlays,
+                            skipCount = mergedSkips,
+                            totalListenedMs = mergedListened,
+                            lastPlayedAt = mergedLastPlayed,
+                            lyrics = mergedLyrics,
+                            clientUpdatedAt = track.updatedAt
+                        )
+                    }
                 }
+
+                if (dirtyTrackWrites.isNotEmpty()) {
+                    emitProgress(
+                        phase = SyncPhase.SYNCING_TRACKS,
+                        current = 3,
+                        total = 4,
+                        headline = "Backing up ${dirtyTrackWrites.size} song${if (dirtyTrackWrites.size == 1) "" else "s"}...",
+                        detail = "Sending batched update to cloud"
+                    )
+                    val res = cloudSyncRepository.batchUpsertSavedTracks(uid, dirtyTrackWrites)
+                    if (res.isSuccess) {
+                        pushedCount += res.getOrDefault(dirtyTrackWrites.size)
+                    } else {
+                        failedCount += dirtyTrackWrites.size
+                    }
+                }
+            } else {
+                Log.w(TAG, "Skipping track reconciliation push because cloud tracks read failed.")
             }
 
             // 6. PUSH PROFILE, THEMES, PREFERENCES, SESSION, EVENTS & RECONCILED PLAYS (Delta-Checked)
@@ -607,11 +619,11 @@ class FirestoreSyncWorker(
                 btVol = currentSettings.rememberBluetoothVolume,
                 pauseDisconnect = currentSettings.pauseOnHeadsetDisconnect,
                 deviceVolumesJson = deviceVolumesJson,
-                sessionJson = sessionJson,
                 eventsJson = eventsJson
             )
             val previousProfileHash = playbackPreferences.getLastSyncedProfileHashOnce()
-            val shouldPushProfile = isManual || cloudProfile == null || profileFingerprint != previousProfileHash
+            val shouldPushProfile = cloudProfileResult.isSuccess &&
+                (isManual || cloudProfile == null || profileFingerprint != previousProfileHash)
 
             if (shouldPushProfile) {
                 val tasteRes = cloudSyncRepository.upsertUserTasteAndPreferences(
@@ -714,7 +726,7 @@ class FirestoreSyncWorker(
         return cloud.updatedAt?.toDate()?.time ?: 0L
     }
 
-    private fun isTrackDirtyComparedToCloud(
+    internal fun isTrackDirtyComparedToCloud(
         local: TrackEntity,
         cloud: CloudSavedTrack,
         resolvedCoverUrl: String?,
@@ -727,7 +739,10 @@ class FirestoreSyncWorker(
         if (local.title.trim() != cloud.title.trim()) return true
         if (local.artist.trim() != cloud.artist.trim()) return true
         if (local.album.trim() != cloud.album.orEmpty().trim()) return true
+        if (local.genre.trim() != cloud.genre.orEmpty().trim()) return true
         if (local.releaseYear.trim() != cloud.releaseYear.orEmpty().trim()) return true
+        if (local.durationMs > 0L && local.durationMs != cloud.durationMs) return true
+        if (!local.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId.trim() != cloud.itunesTrackId?.trim()) return true
         if (!resolvedCoverUrl.isNullOrBlank() && resolvedCoverUrl != cloud.coverUrl) return true
         if (mergedPlays > cloud.playCount) return true
         if (mergedSkips > cloud.skipCount) return true
@@ -753,41 +768,6 @@ class FirestoreSyncWorker(
         return false
     }
 
-    private fun computeProfileFingerprint(
-        displayName: String,
-        totalPlays: Long,
-        totalListenMs: Long,
-        topArtists: List<String>,
-        topGenres: List<String>,
-        recentSearches: List<String>,
-        tasteArtists: List<String>,
-        themeMode: Int,
-        activeCustomThemeId: String?,
-        customThemesJson: String?,
-        playbackSpeed: Float,
-        gapless: Boolean,
-        crossfade: Int,
-        shuffle: Boolean,
-        repeat: Int,
-        btVol: Boolean,
-        pauseDisconnect: Boolean,
-        deviceVolumesJson: String?,
-        sessionJson: String?,
-        eventsJson: String?
-    ): String {
-        val raw = listOf(
-            displayName, totalPlays, totalListenMs,
-            topArtists.joinToString(","), topGenres.joinToString(","),
-            recentSearches.joinToString(","), tasteArtists.joinToString(","),
-            themeMode, activeCustomThemeId.orEmpty(), customThemesJson.orEmpty(),
-            playbackSpeed, gapless, crossfade, shuffle, repeat,
-            btVol, pauseDisconnect, deviceVolumesJson.orEmpty(),
-            sessionJson.orEmpty(), eventsJson.orEmpty()
-        ).joinToString("|")
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
-        return digest.take(16).joinToString("") { "%02x".format(it) }
-    }
-
     private fun trackSyncKey(title: String, artist: String): String =
         "${title.trim().lowercase()}|${artist.trim().lowercase()}"
 
@@ -795,6 +775,45 @@ class FirestoreSyncWorker(
         private const val TAG = "FirestoreSyncWorker"
         private const val MAX_RETRY_ATTEMPTS = 3
         private const val MAX_CLOUD_EVENTS_JSON_CHARS = 60_000
+
+        /**
+         * Stable SHA-256 fingerprint of user taste & preferences.
+         * Deliberately excludes high-frequency volatile playback session JSON so ordinary
+         * play/pause/seek progress never triggers noisy Firestore profile writes.
+         */
+        internal fun computeProfileFingerprint(
+            displayName: String,
+            totalPlays: Long,
+            totalListenMs: Long,
+            topArtists: List<String>,
+            topGenres: List<String>,
+            recentSearches: List<String>,
+            tasteArtists: List<String>,
+            themeMode: Int,
+            activeCustomThemeId: String?,
+            customThemesJson: String?,
+            playbackSpeed: Float,
+            gapless: Boolean,
+            crossfade: Int,
+            shuffle: Boolean,
+            repeat: Int,
+            btVol: Boolean,
+            pauseDisconnect: Boolean,
+            deviceVolumesJson: String?,
+            eventsJson: String?
+        ): String {
+            val raw = listOf(
+                displayName.trim(), totalPlays, totalListenMs,
+                topArtists.joinToString(","), topGenres.joinToString(","),
+                recentSearches.joinToString(","), tasteArtists.joinToString(","),
+                themeMode, activeCustomThemeId.orEmpty(), customThemesJson.orEmpty(),
+                playbackSpeed, gapless, crossfade, shuffle, repeat,
+                btVol, pauseDisconnect, deviceVolumesJson.orEmpty(),
+                eventsJson.orEmpty()
+            ).joinToString("|")
+            val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
+            return digest.take(16).joinToString("") { "%02x".format(it) }
+        }
 
         const val KEY_REASON = "sync_reason"
         const val KEY_SYNCED_COUNT = "synced_count"

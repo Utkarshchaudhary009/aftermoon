@@ -2371,7 +2371,7 @@ fun SettingsScreen(
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Use \"Export to Public Music\" on any song or completed download to copy it into Music/AfterLife.",
+                                    text = "Completed downloads are saved to Music/AfterLife on Android 10 and newer.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2382,6 +2382,52 @@ fun SettingsScreen(
 
                 // 4. LIBRARY & STORAGE — Essential controls first, power-user tools cleanly expandable
                 item {
+                    var showConfirmClearHistory by remember { mutableStateOf(false) }
+
+                    if (showConfirmClearHistory) {
+                        AlertDialog(
+                            onDismissRequest = { showConfirmClearHistory = false },
+                            modifier = Modifier.testTag("confirm_clear_history_dialog"),
+                            title = {
+                                Text(
+                                    text = stringResource(R.string.settings_clear_history_confirm_title),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.settings_clear_history_confirm_body),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showConfirmClearHistory = false
+                                        onResetTasteHistory()
+                                    },
+                                    modifier = Modifier.testTag("confirm_clear_history_btn")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_reset),
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showConfirmClearHistory = false },
+                                    modifier = Modifier.testTag("cancel_clear_history_btn")
+                                ) {
+                                    Text(stringResource(R.string.action_cancel))
+                                }
+                            }
+                        )
+                    }
+
                     SettingsSectionHeader(title = stringResource(R.string.settings_local_music))
                     Spacer(Modifier.height(8.dp))
                     Surface(
@@ -2413,6 +2459,19 @@ fun SettingsScreen(
                                 ),
                                 onClick = onClearImageCache,
                                 modifier = Modifier.testTag("settings_clear_image_cache")
+                            )
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            SettingsActionRow(
+                                icon = Icons.Filled.DeleteOutline,
+                                title = stringResource(R.string.settings_clear_history_title),
+                                subtitle = stringResource(R.string.settings_clear_history_subtitle),
+                                onClick = { showConfirmClearHistory = true },
+                                modifier = Modifier.testTag("settings_clear_history")
                             )
 
                             HorizontalDivider(

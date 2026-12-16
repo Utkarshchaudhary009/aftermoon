@@ -486,13 +486,6 @@ fun NowPlayingDiscoverySection(
                         .testTag("now_playing_song_card_lyrics"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lyrics,
-                        contentDescription = null,
-                        tint = dynamicPalette.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Lyrics",

@@ -24,11 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,10 +39,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
 import com.example.ui.theme.CharcoalInk
@@ -56,8 +52,6 @@ internal fun DownloadTaskRow(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
-    onAddLyrics: () -> Unit,
-    onExport: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     val isActive = task.status in setOf(
@@ -66,6 +60,9 @@ internal fun DownloadTaskRow(
         DownloadStatus.DOWNLOADING,
         DownloadStatus.TAGGING
     )
+    val isFailedOrCancelled = task.status == DownloadStatus.FAILED ||
+        task.status == DownloadStatus.CANCELLED
+    val hasKnownTotal = task.totalBytes > 0L
     val animatedProgress by animateFloatAsState(
         targetValue = (task.progressPercent / 100f).coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 260),
@@ -109,9 +106,14 @@ internal fun DownloadTaskRow(
                         text = when (task.status) {
                             DownloadStatus.QUEUED -> "Queued…"
                             DownloadStatus.RESOLVING -> "Preparing audio stream…"
-                            DownloadStatus.DOWNLOADING -> "Downloading  •  ${task.progressPercent}%"
+                            DownloadStatus.DOWNLOADING -> if (hasKnownTotal) {
+                                "Downloading  •  ${task.progressPercent}%"
+                            } else {
+                                "Downloading audio…"
+                            }
                             DownloadStatus.TAGGING -> "Embedding cover art, tags & lyrics…"
-                            DownloadStatus.COMPLETED -> "Saved to library"
+                            DownloadStatus.COMPLETED -> "Saved to library  •  Swipe to remove"
+                            DownloadStatus.CANCELLED -> "Cancelled"
                             DownloadStatus.FAILED -> task.errorMessage ?: "Download failed"
                             else -> "Processing…"
                         },
@@ -128,7 +130,7 @@ internal fun DownloadTaskRow(
 
                 val trailingMode = when {
                     isActive -> 0
-                    task.status == DownloadStatus.FAILED -> 1
+                    isFailedOrCancelled -> 1
                     task.status == DownloadStatus.COMPLETED -> 2
                     else -> 3
                 }
@@ -152,17 +154,9 @@ internal fun DownloadTaskRow(
                         when (mode) {
                             0 -> {
                                 IconButton(
-                                    onClick = onAddLyrics,
-                                    modifier = Modifier.testTag("download_lyrics_${task.id}")
+                                    onClick = onCancel,
+                                    modifier = Modifier.testTag("download_cancel_${task.id}")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lyrics,
-                                        contentDescription = stringResource(R.string.lyrics_search_google),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                IconButton(onClick = onCancel) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
                                         contentDescription = "Cancel download",
@@ -198,30 +192,6 @@ internal fun DownloadTaskRow(
                             }
 
                             2 -> {
-                                if (onExport != null) {
-                                    IconButton(
-                                        onClick = onExport,
-                                        modifier = Modifier.testTag("download_export_${task.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
-                                            contentDescription = "Export to Public Music",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = onAddLyrics,
-                                    modifier = Modifier.testTag("download_lyrics_${task.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Lyrics,
-                                        contentDescription = stringResource(R.string.lyrics_search_google),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
                                 Icon(
                                     imageVector = Icons.Filled.CheckCircle,
                                     contentDescription = "Completed",
@@ -243,7 +213,7 @@ internal fun DownloadTaskRow(
             ) {
                 Column {
                     Spacer(Modifier.height(10.dp))
-                    if (task.status == DownloadStatus.DOWNLOADING) {
+                    if (task.status == DownloadStatus.DOWNLOADING && hasKnownTotal) {
                         LinearProgressIndicator(
                             progress = { animatedProgress },
                             modifier = Modifier

@@ -122,8 +122,8 @@ fun SyncedLyricsView(
     isFetchingLyrics: Boolean,
     onSeekTo: (Long) -> Unit,
     onAutoFetchLyrics: () -> Unit,
-    onOpenGoogleBrowser: () -> Unit,
-    onOpenEditLyrics: () -> Unit,
+    onOpenGoogleBrowser: () -> Unit = {},
+    onOpenEditLyrics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val parsed = remember(track.id, track.lyrics) {
@@ -162,13 +162,6 @@ fun SyncedLyricsView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Lyrics,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
                     Text(
                         text = stringResource(R.string.lyrics_empty_title),
                         style = MaterialTheme.typography.titleMedium,
@@ -177,10 +170,12 @@ fun SyncedLyricsView(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.lyrics_empty_subtitle),
+                        text = "${track.title} — ${track.artist}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(18.dp))
 
@@ -211,36 +206,6 @@ fun SyncedLyricsView(
                             Text(stringResource(R.string.lyrics_auto_fetch))
                         }
                     }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    FilledTonalButton(
-                        onClick = onOpenGoogleBrowser,
-                        shape = RoundedCornerShape(13.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("lyrics_search_google_btn")
-                    ) {
-                        Icon(Icons.Filled.Public, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.lyrics_search_google))
-                    }
-
-                    Spacer(Modifier.height(4.dp))
-
-                    TextButton(
-                        onClick = onOpenEditLyrics,
-                        modifier = Modifier.testTag("lyrics_manual_edit_btn")
-                    ) {
-                        Icon(Icons.Filled.Edit, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.lyrics_paste_or_edit))
-                    }
                 }
             }
         } else {
@@ -261,80 +226,11 @@ fun SyncedLyricsView(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Quiet header bar inside the lyrics card: status pill + Google Search + Edit
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface
-                    ) {
-                        Text(
-                            text = if (parsed.isSynced) {
-                                stringResource(R.string.lyrics_badge_synced)
-                            } else {
-                                stringResource(R.string.lyrics_badge_plain)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!parsed.isSynced) {
-                            IconButton(
-                                onClick = onAutoFetchLyrics,
-                                enabled = !isFetchingLyrics,
-                                modifier = Modifier.testTag("lyrics_header_autofetch_btn")
-                            ) {
-                                if (isFetchingLyrics) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = stringResource(R.string.lyrics_auto_fetch),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(
-                            onClick = onOpenGoogleBrowser,
-                            modifier = Modifier.testTag("lyrics_header_google_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Public,
-                                contentDescription = stringResource(R.string.lyrics_search_google),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenEditLyrics,
-                            modifier = Modifier.testTag("lyrics_header_edit_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = stringResource(R.string.lyrics_paste_or_edit),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("lyrics_lines_list"),
                     contentPadding = PaddingValues(
                         start = 20.dp,
                         end = 20.dp,

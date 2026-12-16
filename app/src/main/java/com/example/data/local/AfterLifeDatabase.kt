@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadTaskEntity::class,
         ListeningEventEntity::class,
         SyncTombstoneEntity::class,
-        WrappedMonthlyRollupEntity::class
+        WrappedMonthlyRollupEntity::class,
+        CachedLyricsEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AfterLifeDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class AfterLifeDatabase : RoomDatabase() {
     abstract fun listeningEventDao(): ListeningEventDao
     abstract fun syncTombstoneDao(): SyncTombstoneDao
     abstract fun wrappedRollupDao(): WrappedRollupDao
+    abstract fun cachedLyricsDao(): CachedLyricsDao
 
     companion object {
         @Volatile
@@ -131,6 +133,27 @@ abstract class AfterLifeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cached_lyrics (
+                        cacheKey TEXT NOT NULL PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        catalogTrackId TEXT,
+                        lyrics TEXT NOT NULL,
+                        isSynced INTEGER NOT NULL,
+                        source TEXT NOT NULL DEFAULT 'lrclib',
+                        fetchedAtMs INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_lyrics_catalogTrackId ON cached_lyrics(catalogTrackId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cached_lyrics_fetchedAtMs ON cached_lyrics(fetchedAtMs)")
+            }
+        }
+
         fun getInstance(context: Context): AfterLifeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -144,9 +167,9 @@ abstract class AfterLifeDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

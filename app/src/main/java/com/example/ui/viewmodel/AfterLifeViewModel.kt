@@ -2045,12 +2045,16 @@ class AfterLifeViewModel(
     fun resetTasteHistory() {
         viewModelScope.launch {
             musicRepository.clearListeningHistory()
+            recommendationRepository.clear()
+            homeSnapshotCache.clear()
+            _homeDiscoveryShelves.value = emptyList()
+            _onlineMixes.value = emptyList()
             homeFeedKey = ""
             refreshHomeFeed()
             if (!currentUserId.isNullOrBlank()) {
                 localSyncService.scheduleSyncAfterLocalChange()
             }
-            showSnackbar("Listening taste history reset")
+            showSnackbar("Listening history & taste profile reset")
         }
     }
 
@@ -4028,6 +4032,30 @@ class AfterLifeViewModel(
                 }
             }
 
+            // 0b. Check persistent Room lyrics cache (survives process death for streamed songs)
+            if (currentTrack.lyrics.isNullOrBlank() || !LyricsParser.parse(currentTrack.lyrics).isSynced) {
+                val persisted = musicRepository.getCachedLyrics(
+                    title = currentTrack.title,
+                    artist = currentTrack.artist,
+                    catalogTrackId = currentTrack.spotifyTrackId
+                )
+                if (persisted != null && persisted.lyrics.isNotBlank()) {
+                    if (persisted.isSynced || currentTrack.lyrics.isNullOrBlank()) {
+                        currentTrack = currentTrack.copy(lyrics = persisted.lyrics)
+                        if (isStream) {
+                            putStreamLyrics(currentTrack.id, persisted.lyrics)
+                        }
+                        if (playbackState.value.currentTrack?.id == currentTrack.id) {
+                            playbackController.onTrackUpdated(currentTrack)
+                        }
+                    }
+                    if (persisted.isSynced) {
+                        if (force) showSnackbar("Loaded cached synced lyrics for \"${currentTrack.title}\"")
+                        return@launch
+                    }
+                }
+            }
+
             _isFetchingLyrics.value = true
             try {
                 val hadPlainBefore = !currentTrack.lyrics.isNullOrBlank() &&
@@ -4038,7 +4066,9 @@ class AfterLifeViewModel(
                     val embedded = musicRepository.extractAndCacheEmbeddedLyrics(currentTrack)
                     if (embedded != null && !embedded.lyrics.isNullOrBlank()) {
                         currentTrack = embedded
-                        playbackController.onTrackUpdated(embedded)
+                        if (playbackState.value.currentTrack?.id == currentTrack.id) {
+                            playbackController.onTrackUpdated(embedded)
+                        }
                         if (LyricsParser.parse(embedded.lyrics).isSynced) {
                             if (force) showSnackbar("Loaded synced lyrics from file tags")
                             return@launch
@@ -4060,13 +4090,23 @@ class AfterLifeViewModel(
                 val bestIsSynced = bestText != null && LyricsParser.parse(bestText).isSynced
 
                 if (bestIsSynced && bestText != null) {
+                    musicRepository.saveCachedLyrics(
+                        title = currentTrack.title,
+                        artist = currentTrack.artist,
+                        catalogTrackId = currentTrack.spotifyTrackId,
+                        lyrics = bestText,
+                        isSynced = true,
+                        source = "online"
+                    )
                     // Always add OR replace plain text with synced LRC!
                     if (isStream) {
                         putStreamLyrics(currentTrack.id, bestText)
-                        playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                        if (playbackState.value.currentTrack?.id == currentTrack.id) {
+                            playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                        }
                     } else {
                         val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
-                        if (updated != null) {
+                        if (updated != null && playbackState.value.currentTrack?.id == currentTrack.id) {
                             playbackController.onTrackUpdated(updated)
                         }
                     }
@@ -4079,13 +4119,23 @@ class AfterLifeViewModel(
                         showSnackbar("$verb for \"${currentTrack.title}\"")
                     }
                 } else if (bestText != null && currentTrack.lyrics.isNullOrBlank()) {
+                    musicRepository.saveCachedLyrics(
+                        title = currentTrack.title,
+                        artist = currentTrack.artist,
+                        catalogTrackId = currentTrack.spotifyTrackId,
+                        lyrics = bestText,
+                        isSynced = false,
+                        source = "online"
+                    )
                     // Only save plain lyrics if the song currently has NO lyrics at all
                     if (isStream) {
                         putStreamLyrics(currentTrack.id, bestText)
-                        playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                        if (playbackState.value.currentTrack?.id == currentTrack.id) {
+                            playbackController.onTrackUpdated(currentTrack.copy(lyrics = bestText))
+                        }
                     } else {
                         val updated = musicRepository.saveTrackLyrics(currentTrack.id, bestText)
-                        if (updated != null) {
+                        if (updated != null && playbackState.value.currentTrack?.id == currentTrack.id) {
                             playbackController.onTrackUpdated(updated)
                         }
                     }
@@ -4093,7 +4143,7 @@ class AfterLifeViewModel(
                         showSnackbar("Loaded lyrics for \"${currentTrack.title}\" (no synced match yet)")
                     }
                 } else if (force) {
-                    showSnackbar("No synced match found — try Search Google to grab LRC lyrics")
+                    showSnackbar("No lyrics match found yet")
                 }
             } finally {
                 _isFetchingLyrics.value = false

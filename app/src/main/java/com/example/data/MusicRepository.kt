@@ -17,6 +17,8 @@ import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.local.PlaylistTrackCrossRef
 import com.example.data.local.AfterLifeDatabase
+import com.example.data.local.CachedLyricsDao
+import com.example.data.local.CachedLyricsEntity
 import com.example.data.local.LocalAudioFilterRules
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackDao
@@ -49,6 +51,7 @@ class MusicRepository(
     private val listeningEventDao = database.listeningEventDao()
     private val wrappedRollupDao = database.wrappedRollupDao()
     private val syncTombstoneDao = database.syncTombstoneDao()
+    private val cachedLyricsDao: CachedLyricsDao = database.cachedLyricsDao()
     val downloadTaskDao: DownloadTaskDao = database.downloadTaskDao()
 
     val allTracks: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
@@ -839,6 +842,61 @@ class MusicRepository(
         val extracted = metadataParser.extractEmbeddedLyrics(track.audioUri) ?: return@withContext null
         trackDao.updateLyrics(track.id, extracted)
         trackDao.getTrackById(track.id) ?: track.copy(lyrics = extracted)
+    }
+
+    fun buildLyricsCacheKey(title: String, artist: String, catalogTrackId: String?): String {
+        val cleanCatalog = catalogTrackId?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanCatalog != null) {
+            return "cid:${cleanCatalog.lowercase()}"
+        }
+        return "ta:${normalizeIdentityToken(title)}|${normalizeIdentityToken(artist)}"
+    }
+
+    suspend fun getCachedLyrics(
+        title: String,
+        artist: String,
+        catalogTrackId: String? = null
+    ): CachedLyricsEntity? = withContext(Dispatchers.IO) {
+        val cleanCatalog = catalogTrackId?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanCatalog != null) {
+            cachedLyricsDao.getByKey("cid:${cleanCatalog.lowercase()}")?.let { return@withContext it }
+            cachedLyricsDao.getByCatalogId(cleanCatalog)?.let { return@withContext it }
+        }
+        val fallbackKey = "ta:${normalizeIdentityToken(title)}|${normalizeIdentityToken(artist)}"
+        cachedLyricsDao.getByKey(fallbackKey)
+    }
+
+    suspend fun saveCachedLyrics(
+        title: String,
+        artist: String,
+        catalogTrackId: String?,
+        lyrics: String,
+        isSynced: Boolean,
+        source: String = "lrclib"
+    ) = withContext(Dispatchers.IO) {
+        val cleaned = lyrics
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .trim()
+        if (cleaned.isBlank()) return@withContext
+        val cleanCatalog = catalogTrackId?.trim()?.takeIf { it.isNotBlank() }
+        val primaryKey = buildLyricsCacheKey(title, artist, cleanCatalog)
+        val now = System.currentTimeMillis()
+        val existing = cachedLyricsDao.getByKey(primaryKey)
+        // Never downgrade synced cached lyrics to plain text
+        if (existing != null && existing.isSynced && !isSynced) return@withContext
+        cachedLyricsDao.upsert(
+            CachedLyricsEntity(
+                cacheKey = primaryKey,
+                title = title.trim(),
+                artist = artist.trim(),
+                catalogTrackId = cleanCatalog,
+                lyrics = cleaned,
+                isSynced = isSynced,
+                source = source,
+                fetchedAtMs = now
+            )
+        )
     }
 
     suspend fun findTrackByOutputPath(outputFilePath: String?): TrackEntity? = withContext(Dispatchers.IO) {

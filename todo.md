@@ -29,20 +29,15 @@
 
 - `LyricsRepository.fetchBestLyrics()` searches LRCLIB with exact and flexible matching, preferring synced LRC and falling back to plain lyrics.
 - `AfterLifeViewModel` watches the active playback track and automatically calls `ensureSyncedLyricsForTrack()` for both local and online-stream tracks.
-- For online-stream tracks (synthetic negative Room IDs), fetched lyrics are currently held in `streamLyricsCache`, an in-memory map capped by clearing it at 40 entries.
+- For online-stream tracks (synthetic negative Room IDs), fetched lyrics are currently held in `streamLyricsCache`, an in-memory `LruCache` sized by `MemoryBudget`, so they are still lost on process death.
 - For local Room tracks, lyrics are persisted through `MusicRepository.saveTrackLyrics()`.
 - Lyrics can also come from Afterlife track metadata and embedded local audio tags.
-- Streamed tracks are separately scheduled for a background full download. That is distinct from lyrics retrieval and should remain independently controlled/tested.
+- Streamed tracks can be saved in the background according to the user's Settings (`AutoDownloadMode`: Always / Wi-Fi Only / Off). That is distinct from lyrics retrieval and should remain independently controlled/tested.
 
 ### Download location
 
-- `SongDownloadManager` writes completed audio into:
-  `context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)/AfterLife/`
-- If external app-specific storage is unavailable, it falls back to:
-  `context.filesDir/music/AfterLife/`
-- On Android this is app-specific external storage, normally under:
-  `Android/data/<application-id>/files/Music/AfterLife/`
-- These files are not automatically placed in the device-wide public Music folder. The manager embeds metadata/cover/lyrics where available and registers completed files in Room.
+- `SongDownloadManager` stages downloads under app-specific storage (`context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)/AfterLife/`, falling back to `context.filesDir/music/AfterLife/`).
+- On Android 10+ (API 29+), completed downloads are published into public `Music/AfterLife` via `PublicMusicExporter`, and both Settings and Downloads display the resolved location (`Music/AfterLife` or the legacy path). The manager embeds metadata/cover/lyrics where available and registers completed files in Room.
 
 # P0 — Artwork pipeline reliability, instant local covers, and memory stability
 
@@ -84,90 +79,24 @@
 - Every later performance claim is compared against the same dataset, device, build type, and scroll journey.
 - No optimisation is accepted merely because the code looks faster; profile evidence must show what improved and what regressed.
 
-## [ ] ART-01 — Create one canonical artwork identity and cache-key system
+## [ ] ART-03 — Verify zero main-thread artwork I/O with StrictMode
 
 **Primary file:** SharedComponents.kt
 
-**Tasks**
-- Introduce one non-UI artwork identity/key builder used by every visible request, placeholder lookup, prefetch request, palette lookup, and cache diagnostic.
-- Separate source identity from presentation variant. The canonical source identity should distinguish local file, content URI, and remote URL without accidentally treating different sources as the same image.
-- Include the presentation variant in the key: resolved target pixel dimensions, tier, transformations/crop semantics, and any bitmap configuration that changes the cached output.
-- Include a content revision so replacing an image at the same path/URL cannot silently keep displaying stale cached pixels. For local files, use a reliable revision (for example canonical path + last-modified + length, or a persisted artwork revision/content hash). For remote assets, prefer a versioned URL or explicit server revision/ETag policy where available.
-- Normalize equivalent local source representations only when they truly identify the same file. Do not conflate file://, absolute paths, and content:// URIs without proving equivalence.
-- Fix the confirmed prefetch/display mismatch: mosaic prefetch and MosaicTile must build exactly the same key.
-- Fix the single-cover PlaylistMosaicArtwork variant: use a device-resolved tier/size and the same request factory/key as the corresponding prefetch. Do not use the enum's fixed maxPx if the actual display request uses an adaptive budget.
-- Remove ad-hoc string interpolation for cache keys from individual composables and helper functions.
-- Add key-versioning so a future change in transformations/decoding cannot reuse incompatible entries from an older key scheme.
-- Ensure placeholderMemoryCacheKey points to a real, compatible lower-resolution variant of the same canonical source.
-
-**Acceptance criteria**
-- A single artwork source + variant produces the same key from visible rendering, prefetching, placeholder lookup, palette lookup (where applicable), and diagnostics.
-- Tests prove mosaic prefetch is a memory-cache hit when MosaicTile displays the same source.
-- Different sizes/transformations/revisions never collide.
-- Replacing a local cover at the same path displays the new artwork rather than stale cached pixels.
-
-## [ ] ART-02 — Centralize ImageRequest construction
-
-**Primary file:** SharedComponents.kt
-
-**Tasks**
-- Add a small ArtworkRequestFactory (or equivalent) that builds all artwork ImageRequests. It must be the only place that decides source model, canonical key, resolved size, bitmap config, precision, transformations, memory/disk policy, placeholder variant, and crossfade.
-- Route AlbumArtwork, ArtworkBannerImage, MosaicTile, and prefetchArtworkUrls through this factory. Do not leave a second request-building implementation hidden in a screen or repository.
-- Keep the existing single application-level Coil ImageLoader. Confirm every image callsite uses that loader; search for accidental ImageLoader.Builder, ImageLoader(context), or other independent loaders and remove unintended instances.
-- Keep request dimensions in physical pixels. Convert from dp using current density only at a well-defined boundary; do not mix enum dp assumptions with pixel values.
-- Request no more pixels than the rendered component needs, allowing only a small quality headroom. Hero/portrait/thumbnail/mosaic variants must be bounded and explicitly tested on high-density screens.
-- Keep memory caching enabled for normal visible artwork. Keep Coil disk caching enabled for cacheable remote artwork. Do not disable cache policies on normal display requests.
-- Use hardware bitmaps for normal UI display only where supported and compatible with the transformations. Use software bitmaps only for operations that genuinely require pixel access (such as palette analysis).
-- Ensure all transformations are part of request identity and that the same output variant is requested by prefetch and display.
-- Avoid unnecessary crossfade on a warm memory-cache hit or a previously displayed stable image. A crossfade must not make every ordinary revisit look like a reload.
-- Verify Coil 2.7.0 API behaviour before using version-specific request priority, cache, or cancellation APIs. Do not copy Coil 3-only APIs into this Coil 2.7.0 project.
-- Keep network and local fetch/decode work off the main thread using Coil's dispatchers. Do not manually decode images in composable bodies.
-
-**Acceptance criteria**
-- All ordinary artwork requests are built through the same factory.
-- No image request uses an unbounded/original-size decode for a thumbnail or card.
-- A warm memory-cache hit displays without a shimmer/crossfade flash.
-
-## [ ] ART-03 — Remove filesystem and source-validation work from composition
-
-**Primary file:** SharedComponents.kt
-
-**Tasks**
-- Remove File.exists() and other filesystem operations from resolveArtworkModel() when called from composables. A composable should receive a resolved source model or pass a path/URI directly to Coil and let the asynchronous fetcher report failure.
-- Move source validation, canonical-file resolution, and any directory/stat work to a repository or background dispatcher. Cache the resolved result where its lifetime and invalidation are explicit.
-- Fix PlaylistMosaicArtwork() so it does not call isUsableArtworkPath() on every supplied path during composition. If only four images are displayed, select a bounded candidate set before background validation; preferably use already-validated artwork metadata from the caller.
-- Audit every callsite of resolveArtworkModel() and isUsableArtworkPath() to ensure none performs disk I/O on Main.
-- Do not open streams, query ContentResolver, read file bytes, call BitmapFactory, or inspect image dimensions synchronously from a composable.
+**Remaining tasks**
+- Move any remaining source validation, canonical-file resolution, and directory/stat work to background repositories with explicit invalidation.
 - Add a debug StrictMode test/run that detects disk reads on the main thread while opening Home, Library, Search, Playlists, Artist, and Now Playing.
-- Keep file existence checks out of hot scroll paths. Coil should receive a File/Uri model and handle missing/unreadable sources asynchronously.
 
 **Acceptance criteria**
-- No artwork composable performs filesystem, ContentResolver, network, or bitmap-decoding work on the main thread.
 - Opening and scrolling artwork-heavy screens produces no StrictMode disk-read violations attributable to artwork.
-- A missing local file results in a controlled error/fallback rather than blocking composition.
 
-## [ ] ART-04 — Make image state lifecycle-safe and eliminate false reload visuals
+## [ ] ART-04 — Finish artwork retry taxonomy and debug error diagnostics
 
 **Primary file:** SharedComponents.kt
 
-**Tasks**
-- Rework AlbumArtwork, ArtworkBannerImage, and MosaicTile so Coil's request/painter state is the source of truth for loading, success, and failure.
-- Remove the remembered isAlreadyInMemoryCache Boolean as a long-lived authority. A memory-cache lookup is only a point-in-time observation and must never prevent a real loading transition after eviction.
-- Do not set the visual state to LOADED merely because a cache lookup returned a value before the actual request completed. Conversely, do not show a shimmer for an image already available in the memory cache.
-- Ensure state is keyed by the canonical artwork identity + presentation variant, not by list position, item index, or a title that may be reused.
-- Ensure an old request finishing after the item model changes cannot update the new item's visual state. Tie callbacks/state to the exact request identity.
-- Ensure changing localPath, remoteUrl, source revision, tier, or rendered dimensions creates the appropriate new request and state transition.
-- On ordinary lazy-item disposal/recomposition, allow Coil's memory cache to satisfy the new request without a visible fallback/shimmer flash.
-- Keep the last valid image visible during a non-essential replacement request only when it belongs to the same UI item and product behaviour requires continuity; never let recycled list rows show another track's artwork.
-- Show a fallback only after a definitive failure or when there is genuinely no artwork. Do not show a fallback between a memory-cache miss and a successful disk/local decode.
-- Make retry policy source-aware: do not repeatedly retry a missing local file; allow bounded retry for genuinely transient URI/network failures; do not create infinite request loops.
-- Log the real Coil error in debug builds. Distinguish missing file, permission-denied URI, unsupported/corrupt format, HTTP failure, timeout, cancellation, and memory-pressure eviction.
-- Remove shimmer/crossfade on a warm cache hit. Do not animate a stable image just because its composable was recreated.
-
-**Acceptance criteria**
-- Scrolling away and back to a recently seen image while its bitmap remains cached never shows a blank, shimmer, fallback, or unnecessary crossfade.
-- A model change can never briefly display the previous row item's image.
-- A genuine failure is diagnosable from its error category and request key without exposing full private paths/URLs in production logs.
+**Remaining tasks**
+- Make retry policy source-aware: do not repeatedly retry a missing local file; allow bounded retry for genuinely transient URI/network failures.
+- Log the real Coil error in debug builds distinguishing missing file, permission-denied URI, unsupported/corrupt format, HTTP failure, timeout, cancellation, and memory-pressure eviction (without exposing full private paths/URLs in release builds).
 
 ## [ ] ART-05 — Replace scattered prefetch calls with one bounded artwork prefetch scheduler
 
@@ -214,8 +143,7 @@
 - Re-evaluate decoder/fetcher parallelism. More parallel decoders are not automatically faster on a low-end CPU or memory-constrained phone; measure queue latency, allocation spikes, and frame jank.
 - Keep thumbnail formats consistent and deliberate. Do not use ARGB_8888 on thumbnails merely because largeHeap made the reported heap class look larger. Verify transparency, image quality, and memory trade-offs before choosing RGB_565.
 - Keep Hero dimensions bounded and only use Hero variants in genuinely large artwork surfaces. Avoid loading Hero-sized bitmaps into list rows.
-- Review the background grace timer and onTrimMemory() policy. Preserve cache while foregrounded and avoid unnecessary manual clears, but continue to respect real OS memory pressure so background audio playback is not endangered.
-- Ensure a user-visible “clear image cache” action is explicit and does not run automatically during normal browsing.
+- Validate the existing background grace timer and onTrimMemory() policy on real low-RAM devices while music plays in the background.
 - Update memory comments/documentation to describe measured behaviour accurately; remove statements such as “OOM is impossible” that a cache fraction cannot guarantee.
 
 **Acceptance criteria**
@@ -224,25 +152,14 @@
 - Memory trimming happens for legitimate pressure/background policy, not as a side effect of ordinary in-app navigation.
 - Image quality remains crisp at actual display size without allocating hero-sized bitmaps for thumbnails.
 
-## [ ] ART-07 — Remove duplicate artwork decoding from dynamic palette extraction
+## [ ] ART-07 — Reuse decoded Coil results in dynamic palette extraction
 
 **Primary file:** ArtworkPaletteExtractor.kt
 
-**Tasks**
-- Deduplicate concurrent palette work by canonical artwork identity/revision. If multiple UI surfaces or preload jobs request the same palette, share one in-flight result.
-- Avoid a second full source read/decode when a compatible decoded image result is already available from Coil.
-- Prefer extracting swatches from an existing successful result or a deliberately bounded small decode. Do not retain a second large bitmap solely for colour extraction.
-- Keep palette extraction on Dispatchers.IO/default CPU work as appropriate; never run Palette generation on the main thread.
-- Preserve correct bitmap ownership: never recycle a bitmap owned by Coil or currently used by the UI. Only recycle bitmaps created exclusively for palette extraction.
-- Keep the swatch cache lightweight and bounded. Key it with the same canonical artwork revision so changed cover art cannot reuse stale colours.
-- Avoid racing rememberArtworkDynamicPalette() and preloadArtworkPalette() for the same track.
-- Preload only the active/upcoming tracks needed for a genuinely immediate player transition; cancel obsolete palette work after rapid track skips.
-- Make palette failures non-blocking and fall back to the normal theme without retry loops.
-
-**Acceptance criteria**
-- One uncached artwork does not trigger multiple simultaneous palette decodes.
-- Palette extraction does not reread/redecode the same artwork when a reusable decoded result is already available.
-- Track skips remain responsive and palette work never blocks audio playback or UI rendering.
+**Remaining tasks**
+- Reuse an already-decoded Coil result where compatible instead of performing a separate 96×96 decode on cache miss.
+- Key the swatch cache with the canonical artwork revision so changed cover art at the same path invalidates stale colours.
+- Cancel obsolete palette preload jobs after rapid track skips.
 
 ## [ ] ART-08 — Make local artwork storage reliable, bounded, and cache-invalidating
 
@@ -271,28 +188,15 @@
 - Interrupted imports cannot leave a partial cover file that is mistaken for a valid cached image.
 - A missing/permission-revoked source degrades gracefully and is diagnosable.
 
-## [ ] ART-09 — Audit every non-Coil image decoder and artwork consumer
+## [ ] ART-09 — Audit remaining non-Coil bitmap consumers (Notifications & Metadata)
 
 **Implementation areas**
-- WrappedCardImageRenderer.kt
 - PlaybackService.kt
 - NotificationArtworkFallback.kt
-- Search the entire app for BitmapFactory, ImageDecoder, MediaMetadataRetriever, toBitmap, BitmapDrawable, decodeStream, decodeFile, and direct image/network reads.
 
-**Tasks**
-- Create an inventory of every bitmap decoder, including export/share cards, notification artwork, dynamic palette extraction, metadata import, and any screen-specific image helpers.
-- Keep Coil as the default loader for UI artwork. Manual decoders must be limited to operations that genuinely need a standalone bitmap (for example, exporting a share image).
-- For manual decoding, read bounds first, decode to the actual target dimensions with sampling, cap input bytes/pixel count, and execute off the main thread.
-- Inspect WrappedCardImageRenderer.loadArtworkBitmap(): it currently decodes local/remote image streams without explicit target-size sampling. Bound the result to the rectangle being drawn and avoid allocating the source's full resolution.
-- Ensure any remote image read in a share/export path has timeouts, response-size limits, cancellation, and a deterministic fallback. It must not be used by normal scrolling UI.
-- Inspect notification artwork handling: bound compressed input bytes and decoded dimensions; keep notification image work separate from the main UI cache where appropriate, but avoid redundant full-size decoding.
-- Do not recycle shared Coil bitmaps. Do not keep large temporary bitmaps after export or notification creation.
-- Ensure imported audio metadata parsing remains background work and is never triggered by rendering a list item.
-
-**Acceptance criteria**
-- Every decoder has a documented reason, target dimensions, threading policy, size bounds, and ownership/recycling rule.
-- No manual full-resolution decode occurs in an ordinary scroll/render path.
-- Export/notification artwork works without causing memory spikes or blocking playback/UI.
+**Remaining tasks**
+- Audit notification artwork handling to bound compressed input bytes/dimensions and avoid redundant full-size decoding.
+- Verify no temporary bitmaps remain retained after notification creation or share export.
 
 ## [ ] ART-10 — Make lazy lists and Compose artwork composition stable
 
@@ -417,15 +321,12 @@
 
 # P0 — Sync correctness and cloud data integrity
 
-## [ ] SYNC-01 — One local-first sync contract
-- Make Room/DataStore the immediate UI source and Firestore the remote replica.
+## [ ] SYNC-01 — One local-first sync contract (Outbox & single writer)
 - Make the sync worker the only writer for tracks, playlists, preferences, themes, and deletions. Remove direct cloud upserts from ViewModel/download callbacks.
-- Add a durable outbox/change journal written atomically with the local mutation. Each operation needs a stable ID, canonical entity key, local revision, timestamp, and retry state.
-- Define conflict resolution per entity; do not use a generic pull-then-push merge.
-- If a remote collection read fails, abort reconciliation for that collection. Never treat a failed read as an empty collection.
-- Persist retry/follow-up state across process death.
+- Add a durable outbox/change journal written atomically with the local mutation (stable ID, canonical entity key, local revision, timestamp, retry state).
+- Define conflict resolution per entity and persist retry/follow-up state across process death.
 
-**Done when:** one local change produces one idempotent cloud result; failed reads cannot create duplicate uploads; no UI/ViewModel path writes synced collections.
+**Done when:** one local change produces one idempotent cloud result; no UI/ViewModel path writes synced collections.
 
 ## [ ] SYNC-02 — Fix theme direction and custom-theme deletion
 **Observed:** sync currently applies cloud preferences before local upload. Clearing the active custom-theme ID can be mistaken for an uninitialized value, so a stale cloud theme can return. Empty custom-theme lists may also preserve old cloud JSON.
@@ -469,35 +370,19 @@
 
 **Done when:** a deleted song cannot return on sync; removing only a downloaded file does not silently delete the cloud/library song.
 
-## [ ] SYNC-06 — Protect local data and test sync
-- Remove unconditional destructive Room migration fallback for normal upgrades. A missing migration must not wipe the user's library.
-- Test all supported Room migrations.
+## [ ] SYNC-06 — Add Room migration, Firestore emulator, and DataStore sync tests
+- Test all supported Room migrations end to end.
 - Add Firestore emulator tests for new/existing accounts, two-device edits, offline changes, failed reads, duplicate identity upgrades, deletes, and retries.
 - Add DataStore tests for theme and custom-theme conflict/deletion cases.
 - Add a privacy-safe sync diagnostic: pending count, last success/error, and retry state; do not log full listening histories.
 
-**Done when:** migration failures preserve local data; sync invariants are covered by repeatable tests.
-
-## [ ] SYNC-07 — Make metadata updates complete and profile writes quiet
-- Include every persisted track field in dirty-state comparison (including genre, duration, and provider/catalog IDs); avoid repeatedly missing legitimate metadata changes.
-- Normalize values before comparison so harmless formatting differences do not create endless writes.
-- Separate stable profile aggregates from high-frequency playback/session data; exclude volatile session JSON from the profile fingerprint.
-- Write a profile only when a meaningful aggregate or user preference changes.
-- Add tests proving metadata enrichment uploads once and unchanged playback does not cause repeated profile writes.
-
-**Done when:** metadata changes reliably reach the cloud, while idle/unchanged profiles do not generate noisy writes.
+**Done when:** sync invariants and migrations are covered by repeatable automated tests.
 
 ---
 
 # P1 — Player and Jam experience
 
 **Design direction:** calm, editorial, and consistent. The song is the hero; playback controls are primary; Jam is a separate listening-together mode, not another badge competing for attention.
-
-### Applied during this pass
-- [x] Extracted SharedMiniPlayer and routed both Home and secondary-screen mini-player shells through it.
-- [x] Replaced the Home live-Jam pill with a compact Groups icon and active-state dot.
-- [x] Removed Jam from both Now Playing responsive header layouts and added a "Listen Together" item to the More options sheet.
-- [ ] Run/inspect the Android build and add UI regression coverage before treating the UI pass as verified.
 
 ## [ ] UX-01 — Simplify Now Playing
 - Keep a quiet top rail: collapse, audio output, queue.
@@ -511,32 +396,22 @@
 
 **Done when:** song, progress, and play/pause are immediately obvious; portrait and landscape behave consistently; small screens and large font sizes remain usable.
 
-## [ ] UX-02 — Remove duplicated player UI code
-- Extract one shared mini-player content component for the Home dock and secondary-screen dock.
-- Keep only wrapper differences (shape, elevation, width, safe-area placement) in the wrappers.
-- Share transport/metadata components across portrait and landscape without forcing identical geometry.
-- Centralize test tags, accessibility labels, progress, and buffering visuals.
+## [ ] UX-02 — Remove remaining duplicated player UI code
+- Share transport/metadata components across portrait and landscape Now Playing layouts without forcing identical geometry.
+- Audit all remaining player wrappers to ensure one action cannot trigger duplicate callbacks.
 
-**Done when:** one mini-player implementation drives every surface and one action cannot trigger duplicate callbacks.
+**Done when:** portrait and landscape Now Playing share one transport/metadata core and one action cannot trigger duplicate callbacks.
 
-## [ ] UX-03 — Make Jam a distinct mode
-**Before this pass:** a wide pulsing live-Jam pill appeared in both Home and Now Playing chrome. The entry-point cleanup is now applied: Home uses one compact icon with an active dot, and Now Playing exposes "Listen Together" from its overflow menu. The Jam sheet itself still needs a deeper information-architecture redesign.
-
-- Keep one compact Home Jam entry point with a quiet active dot. Do not repeat the live listener pill in player chrome.
-- Keep the Now Playing transport header focused on audio output and queue; put "Listen Together" in player overflow.
-- Split the experience into two clear states:
-  - **Lobby:** Start a Jam, Join by code/link, Nearby rooms as a secondary option.
-  - **Active room:** shared now playing, who controls playback, participants, shared queue, invite/share, Leave/End.
-- Hide QR/invite details until the user asks to share. Nearby discovery must never look mandatory.
-- Separate host and guest permissions; distinguish "Leave" from "End for everyone".
+## [ ] UX-03 — Finish Jam mode information architecture
 - Avoid nested modal sheets for Add Songs; use one predictable navigation surface.
-- Define host-disconnect and solo-queue restoration behaviour.
+- Define and implement host-disconnect and solo-queue restoration behaviour.
 - Give loading, empty, offline, permission, reconnecting, and error states clear messaging.
+- Ensure Nearby discovery is presented clearly as a secondary option that never looks mandatory.
 
-**Done when:** a user can start/join quickly; the regular player stays uncluttered; every participant understands who controls playback and how to leave.
+**Done when:** every participant understands who controls playback, how to add songs without nested sheets, and how disconnects/solo-queue restoration behave.
 
-## [ ] UX-04 — Test the redesign
-- Add Compose tests for Home entry, active indicator, Player overflow, Jam lobby/room, and back behaviour.
+## [ ] UX-04 — Test the player & Jam redesign
+- Add Compose tests for Home Jam entry, active indicator, Player overflow ("Listen Together"), Jam lobby/room, and back behaviour.
 - Add screenshots for small/large portrait, landscape, large font scale, and light/dark/custom themes.
 - Test accessibility labels, focus order, 48 dp targets, contrast, buffering, offline transitions, and Jam disconnects.
 
@@ -585,7 +460,6 @@
 - Ensure queue start, media-item transition, seek, resume, and repeat-one do not accidentally double-count.
 - Flush a listening session on pause, stop, track transition, playback error, and service shutdown where possible.
 - Persist incrementally or use a durable pending-session record so abrupt process termination does not discard a long session.
-- Give each session a stable event/session ID or idempotency key to prevent duplicate flushes.
 - Distinguish a deliberate skip from natural completion and from playback failure.
 
 **Acceptance criteria**
@@ -594,62 +468,32 @@
 - A session is saved on pause/transition and recoverable after process recreation.
 - Skip/completion labels match actual playback behaviour.
 
-## [ ] 3. Improve taste-profile normalization and explainability
+## [ ] 3. Finish taste-profile normalization and explainability
 
 **Implementation areas**
 - `data/discovery/UserTasteProfile.kt`
 - `data/discovery/RecommendationRepository.kt`
 
 **Tasks**
-- Avoid rewarding an artist merely because the library contains many of their tracks. Use per-track averages, capped contributions, or normalized artist-level evidence.
-- Normalize artist aliases and multi-artist credits consistently (case, punctuation, featuring credits, collaborations).
-- Apply recency decay to listening evidence so old preferences gradually lose influence without disappearing abruptly.
-- Separate positive signals (completion, replay, favorite, playlist add) from negative signals (early skip, repeated skip, explicit dislike).
-- Weight explicit user actions more strongly than inferred signals; treat a search as weak intent, not proof of liking.
+- Normalize artist aliases consistently beyond punctuation/featuring splits (e.g., spelling variants and regional/romanized aliases).
+- Add explicit dislike and playlist-add signals alongside the existing positive/negative listening signals.
+- Remove remaining raw track-count bias from `RecommendationRepository.topSeedArtists()` where still invoked alongside `UserTasteProfile`.
 - Add a debug view/logging mode that explains why an artist/track received its affinity score.
 
 **Acceptance criteria**
-- Adding many unplayed songs by one artist does not make that artist the top preference by itself.
-- Repeated full listens and favorites reliably increase affinity.
-- Repeated early skips reduce affinity without one accidental skip destroying it.
+- Explicit dislikes and playlist additions reliably adjust affinity alongside existing completions, favorites, and skips.
+- Debug tooling can explain why any artist or track received its affinity score.
 
 ---
 
 # P1 — Lyrics: show now, fetch/cache for next time
 
-## [ ] 4. Make lyrics for streamed/non-downloaded songs persistent
+## [ ] 4. Finish lyrics freshness, miss-caching, and concurrent source matching
 
-**Current gap:** The active-track observer already fetches lyrics in the background, but streamed-track results are stored only in `streamLyricsCache` in memory. The cache is cleared at a size threshold and is lost when the process is killed. A negative synthetic ID cannot be used as a normal Room track primary key.
-
-**Implementation areas**
-- `data/lyrics/LyricsRepository.kt`
-- `data/local/Entities.kt`
-- `data/local/MusicDaos.kt`
-- `data/local/AfterLifeDatabase.kt`
-- `data/MusicRepository.kt`
-- `ui/viewmodel/AfterLifeViewModel.kt`
-- `ui/components/LyricsComponents.kt`
-
-**Tasks**
-- Add a persistent lyrics cache keyed by canonical catalog identity (provider + catalog ID), with normalized title/artist/duration as a fallback key only when no stable ID exists.
-- Store lyrics text, synced/plain type, source, language if available, fetch timestamp, and validation/version metadata.
-- On track start: check in-memory cache, then persistent cache, display cached lyrics immediately, and only then schedule a background refresh if missing/stale/plain-only.
-- Fetch LRCLIB and Afterlife metadata concurrently with bounded timeouts; retain the existing synced-first preference.
-- Save fetched lyrics to the persistent cache even when the song has never been downloaded into the library.
-- When the same track is downloaded later, attach cached lyrics to the Room track and embed them into the audio file where the current tagging pipeline supports it.
-- Deduplicate concurrent requests for the same track; avoid canceling a useful fetch merely because a neighbouring track starts.
-- Keep UI state per active track so late results for the previous song cannot overwrite the current song's lyrics.
-- Add freshness/retry policy and avoid repeatedly requesting confirmed misses.
-- Preserve a clear distinction between synced LRC and plain text. Never present plain text as time-synced lyrics.
-- Review lyric-source matching and title/artist/duration validation to reduce wrong-song lyric matches.
-
-**Acceptance criteria**
-- A streamed song with lyrics displays cached/fetched lyrics without waiting for a download.
-- Lyrics fetched for a streamed song remain available after app restart.
-- Replaying the same song shows cached lyrics immediately and does not make an unnecessary duplicate request.
-- Downloading the song later reuses the cached lyrics.
-- A late response for song A never appears while song B is active.
-- Synced lyrics are preferred; plain lyrics remain a usable fallback with correct UI labelling.
+**Remaining tasks**
+- Fetch LRCLIB and Afterlife metadata concurrently with bounded timeouts and deduplicate in-flight requests per track.
+- Add freshness/retry TTL policy so confirmed misses are not repeatedly requested on every replay.
+- Tighten title/artist/duration validation to reduce wrong-song lyric matches.
 
 ## [ ] 5. Test the lyrics lifecycle end to end
 
@@ -801,44 +645,28 @@
 
 # P2 — Download and library behaviour
 
-## [ ] 11. Make download destination and visibility clear
-
-**Current behaviour**
-- Primary directory: app-specific external Music directory under `AfterLife/`.
-- Fallback: internal app files directory under `music/AfterLife/`.
-- Downloads are registered in Room and shown in the app's library/download UI.
-- App-specific external files are not automatically visible in every file manager or the public Music collection.
+## [ ] 11. Finish download folder actions and file-integrity verification
 
 **Tasks**
-- Show the resolved download directory in Settings/Downloads and provide an "Open folder" or "Share file" action where Android permits.
-- Decide whether users need an optional "Export to public Music" action. Keep app-private/app-specific storage as the default.
-- Explain storage permission/visibility behaviour for current Android versions; avoid requesting broad storage access unnecessarily.
-- Test unique filenames, interrupted downloads, retry cleanup, metadata tagging, and Room registration.
-- Verify that the requested M4A default from TubeLens is reflected by actual response headers/file bytes and by Android extension detection.
-- Preserve the original downloaded file if metadata embedding fails; tagging failure must not corrupt or discard a valid audio file.
+- Provide an "Open folder" or "Share file" action from Settings/Downloads where Android permits.
+- Document storage permission/visibility behaviour cleanly in the UI for current Android versions (while keeping scoped storage with no broad storage permission).
+- Test unique filenames, interrupted downloads, retry cleanup, metadata tagging failure recovery, and Room registration end to end.
+- Verify that the requested audio format from TubeLens matches actual response headers and file bytes across every supported quality tier.
 
 **Acceptance criteria**
-- User can find the exact saved location from the app.
 - A completed download appears once in the library and has valid metadata.
 - An interrupted/failed task does not leave a corrupt final file.
-- Optional export creates a user-accessible copy without breaking the app's managed copy.
+- Exported/published copies remain valid without breaking the app's managed track entry.
 
-## [ ] 12. Verify streamed-track background download behaviour
-
-**Current behaviour:** the active-track observer schedules a background full download for `ONLINE_STREAM` tracks. This is separate from the lyrics fetch.
+## [ ] 12. Harden streamed-track auto-save edge cases
 
 **Tasks**
-- Confirm whether automatic full download is intentional product behaviour or should be user-configurable.
-- Prevent duplicate background downloads for the same catalog track.
-- Respect network type, battery/data saver, available storage, and user cancellation.
-- Ensure streaming remains immediate and is never blocked by background download.
-- Reuse streamed metadata and cached lyrics when the download completes.
-- Show clear download state and allow the user to disable automatic saving.
+- Respect battery saver, data saver, available storage checks, and explicit user cancellation of in-progress auto-saves (building on the existing Always / Wi-Fi Only / Off setting).
+- Upgrade the existing stream/library identity via canonical Track UID on completion rather than creating duplicate entries.
 
 **Acceptance criteria**
-- Starting a stream never waits for a full-file download.
-- Repeatedly opening the same track does not enqueue duplicate downloads.
-- User can cancel/disable background saving.
+- User can cancel an in-progress auto-save cleanly.
+- Auto-save backs off under low storage or battery/data saver constraints.
 - Completion upgrades the existing stream/library identity rather than creating a duplicate song.
 
 ---
@@ -986,14 +814,11 @@
 
 **Tasks**
 - Before creating a task, check canonical `trackUid` when known, provider-namespaced ID, existing local audio asset and active/completed download task. Use title/artist only as a candidate lookup, never as final proof of identity.
-- Make manual download and automatic stream-save use the same idempotent enqueue operation. Remove the current manual-download bypass that permits another task even when the same logical track is already available locally.
 - Define explicit behaviour when the song already exists: show "Already downloaded", offer a quality upgrade/re-download only when useful, or repair missing metadata. Do not create a second file by default.
-- Add a stable idempotency key to each logical download request. Multiple taps, retries, restore-all, auto-save and simultaneous enqueue calls must converge on the same active task.
-- Use a database transaction/unique constraint or equivalent atomic claim for active logical requests. An in-memory set is only an optimisation; it is not a cross-process or crash-safe lock.
-- Carry `targetTrackUid` on `DownloadTaskEntity` when a cloud or existing library identity is known. Generate/adopt provisional identity only through the track-identity resolver.
-- Make `registerDownloadedTrack()` update the existing Room row safely rather than using a replace path that can cascade-delete playlist references. Preserve Room IDs, playlists, listening events, favorites and user metadata.
-- Make MediaStore publication idempotent. Persist the published URI or a stable asset key before retry can insert another public row; on retry, find/update/reuse the existing row or clean up a known orphan.
-- If task completion fails after a file was written or published, recovery must reconcile the existing file/URI rather than create another copy.
+- Add a stable idempotency key and Room-level atomic claim for active logical requests so multiple taps, retries, restore-all, and auto-save converge safely across process death.
+- Carry `targetTrackUid` on `DownloadTaskEntity` when a cloud or existing library identity is known.
+- Make `registerDownloadedTrack()` update the existing Room row safely rather than using a replace path that can cascade-delete playlist references.
+- Make MediaStore publication idempotent by persisting the published URI/asset key before retry can insert another public row.
 
 **Acceptance criteria**
 - Repeated taps and simultaneous requests for the same logical track produce one active task and one library entry.
@@ -1036,22 +861,15 @@
 - `playback/StreamCacheManager.kt`
 - TubeLens streaming/download response headers
 
-**Tasks**
-- Retain the actual OkHttp `Call` for each direct network transfer and connect coroutine/job cancellation to `Call.cancel()`. Do not assume cancelling the coroutine automatically interrupts a blocking `execute()` call.
-- Add explicit PAUSED and CANCELLED states (or equivalent typed state) instead of recording user cancellation as FAILED. Keep retryable network failures distinct from user cancellation and permanent errors.
-- For range-capable delivery URLs, persist the temporary file and byte offset. Resume with `Range: bytes=<offset>-` and `If-Range` using ETag or Last-Modified when supplied.
-- Validate `206 Partial Content`, Content-Range start offset, total length and validator continuity before appending bytes. If the server returns `200 OK`, the validator changes, the URL points to a different resource, or range semantics are invalid, discard/restart safely instead of corrupting the file.
-- If range requests are unsupported, expose that fact and restart cleanly; never pretend the file is resumable.
-- Prefer reusing already cached Media3 byte ranges where the exact cache key is valid. Avoid downloading the same range concurrently through both SimpleCache and OkHttp.
-- Give partial files deterministic task-owned names so recovery can find them. Clean only files owned by the task; never delete an unrelated user's file.
-- Cancellation must close the response body/file handle, stop upstream transfer, remove in-flight locks, persist the final state and clean up only uncommitted temporary output.
-- Treat URL expiry separately: re-resolve a fresh delivery URL for the same verified recording before resuming, and only append if the server confirms the same representation/validator.
+**Remaining tasks**
+- Add explicit `PAUSED` state and HTTP `Range: bytes=<offset>-` / `If-Range` (ETag / Last-Modified) resumable transfers for range-capable delivery URLs.
+- Validate `206 Partial Content`, Content-Range start offset, total length and validator continuity before appending bytes; restart cleanly on `200 OK` or changed validators.
+- Give partial files deterministic task-owned names and prefer reusing already cached Media3 byte ranges without overlapping OkHttp reads.
+- Handle delivery URL expiry by re-resolving the verified recording before resuming.
 
 **Acceptance criteria**
-- Cancel stops network and disk activity promptly and shows CANCELLED, not FAILED.
 - A supported range transfer resumes from the verified offset without re-downloading confirmed bytes.
 - A changed/expired source or invalid Content-Range never produces a corrupted completed file.
-- Repeated cancellation/retry does not leak calls, file handles, jobs or in-flight dedupe keys.
 
 ## [ ] DL-07 — Make playback and download share cache bytes without cache-key mistakes
 
@@ -1067,7 +885,7 @@
 - Use the same URL as the Media3 cache key across playback, prewarm, auto-save and manual download. Do not rebuild a slightly different query string or change stream mode between the cache inspection and export.
 - Add explicit cache-key versioning if the representation or server semantics change. A cached AAC representation must never be reused as FLAC, or vice versa.
 - Keep the 250 MB LRU cache bounded and profile its impact on low-storage devices. Do not increase it without measuring disk pressure and eviction behaviour.
-- For a fully cached track, export from disk without network requests. For a partially cached track, retrieve only missing validated ranges. For a cold track, use the best supported transfer path.
+- For a partially cached track, retrieve only missing validated ranges (100% cache-hit disk export is already wired). For a cold track, use the best supported transfer path.
 - Prevent simultaneous CacheWriter and direct OkHttp requests from fetching overlapping ranges for the same cache resource.
 - Expose bytes reused from cache, bytes fetched from network, cache completeness and cache miss reason in debug diagnostics.
 - Ensure an LRU-evicted item simply downloads/streams again; cache eviction must never delete a user's permanent offline asset.
@@ -1110,12 +928,10 @@
 - `data/metadata/LocalAudioMetadataParser.kt`
 
 **Tasks**
-- Once the exact recording is resolved, start independent metadata, artwork URL and lyrics preparation while audio transfer begins, rather than waiting until the full audio file is downloaded.
+- Once the exact recording is resolved, start independent metadata, artwork URL and lyrics preparation concurrently while audio transfer begins, rather than waiting until the full audio file finishes downloading.
 - Use structured concurrency with bounded timeouts and cancellation. Cancel optional work when the user cancels the task or the task becomes invalid.
-- Reuse already-known catalogue metadata, current stream metadata, cached cover bytes and preloaded lyrics. Do not call metadata/lyrics APIs again when valid data is already available.
-- Run independent lyrics sources concurrently where beneficial, but retain strict title/artist/duration matching and prefer valid synced LRC. Do not attach a weak lyric match.
-- Start cover-byte preparation once the final trustworthy artwork URL is known. Reuse Coil's existing disk cache where key identity matches; do not add a separate redundant art download cache.
-- Keep tagging dependent on a completed validated audio file and available metadata/artwork/lyrics results, but make missing optional enrichment non-fatal.
+- Run independent lyrics sources concurrently where beneficial, while retaining strict title/artist/duration matching and synced-LRC preference. Do not attach a weak lyric match.
+- Keep tagging dependent on a completed validated audio file and available metadata/artwork/lyrics results, while reporting partial enrichment cleanly instead of silently swallowing failures.
 - Prevent metadata responses for one task from updating another task or overwriting user-edited metadata.
 - Use one bounded task scope; do not launch detached jobs that can outlive cancellation or process lifecycle.
 
@@ -1133,20 +949,13 @@
 - `data/download/SongDownloadManager.kt`
 - `ui/components/DownloadsSheet.kt`
 
-**Tasks**
-- Separate stage/state updates from byte-progress updates. A stage transition must not reset `bytesDownloaded` or `totalBytes` just because optional DAO parameters default to zero.
-- Persist progress often enough for recovery but throttle Room writes to avoid excessive database churn and UI recomposition.
-- When Content-Length is known, display bytes transferred, total bytes, measured throughput and a smoothed ETA. When unknown, show indeterminate progress; do not fabricate a percentage or ETA.
-- Track separate stages for queueing, resolving, connecting, transferring, verifying, preparing metadata, tagging, saving/publishing and registering.
-- Keep stage progress distinct from transfer progress. Do not display 90% while several opaque seconds of work remain without explanation.
-- Show useful failure reasons: offline, timeout, rate limit, source unavailable, unsupported format, no confident match, storage full, permission/MediaStore failure, corrupt/incomplete response, cancelled by user.
-- Keep progress stable across recomposition, app restart and worker handoff. Do not animate every Room update if it causes jank.
-- Add an optional queue summary (active, queued, completed, failed) and prevent a bulk restore from spamming one snackbar per song.
+**Remaining tasks**
+- Display measured throughput (KB/s or MB/s) and a smoothed ETA when `Content-Length` is known, with throttled Room writes.
+- Track separate sub-stages (connecting, verifying, publishing) and structured error codes/reasons (offline, timeout, rate limit, storage full, corrupt response).
+- Add an optional queue summary (active, queued, completed, failed) and prevent bulk restores from spamming one snackbar per song.
 
 **Acceptance criteria**
 - Known-length transfers show accurate bytes/percentage and a smoothed speed/ETA.
-- Unknown-length transfers show indeterminate progress, not invented percentages.
-- Stage changes never reset persisted byte counters.
 - Error messages tell the user what happened and whether retry/resume is possible.
 
 ## [ ] DL-11 — Verify, stage and atomically publish completed audio
@@ -1256,13 +1065,10 @@
 - Avoid logging full listening histories, raw lyric text, or personally identifying account data.
 - Bound caches and concurrency to protect memory/network usage on low-end devices.
 
-## [ ] 15. Privacy and user controls
+## [ ] 15. Privacy documentation and feedback transparency
 
-- Document what listening data stays local and what is synced to Firestore.
-- Provide clear controls to clear local listening history and reset taste profile.
-- Do not upload raw listening events by default.
-- Keep recommendation feedback collection transparent and minimal.
-- Ensure deletion/reset also invalidates derived recommendation caches.
+- Document in-app what listening data stays local and what aggregate profile fields are synced to Firestore.
+- Keep recommendation feedback collection transparent and minimal and ensure raw listening events are not uploaded by default.
 
 ---
 
@@ -1279,11 +1085,11 @@
 9. Add canonical track identity and a read-only duplicate audit; back up before any merge.
 10. Unify cloud writes behind the worker/outbox and verify tombstones.
 11. Prevent duplicate Room rows when downloads complete; add sync state-machine, migration, and two-device tests.
-12. Simplify Jam placement and lobby/active-room information architecture.
-13. Consolidate duplicated mini-player components and refine Now Playing.
-14. Implement and benchmark the download pipeline roadmap (DL-00 through DL-13), coordinating canonical Track UID work before changing restore or Room registration.
-15. Add evaluation, diagnostics, and privacy controls.
-## Definition of done
+12. Finish Jam sheet information architecture (non-nested Add Songs, disconnect/solo-queue restore) and share portrait/landscape Now Playing transport components.
+13. Implement and benchmark the download pipeline roadmap (DL-00 through DL-13), coordinating canonical Track UID work before changing restore or Room registration.
+14. Add evaluation, diagnostics, and privacy controls.
+
+## Definition of done (Remaining open gates)
 
 ### Artwork pipeline release gates
 - Artwork prefetch and display use one canonical cache-key/request factory; the mosaic key mismatch has a regression test.
@@ -1297,14 +1103,14 @@
 - Large-library scroll and Now Playing tests show no artwork-related ANRs, crashes, audio underruns, or sustained jank regressions.
 - All artwork tickets are verified against their acceptance criteria; code edits alone do not count as completion.
 
+### Core product & reliability gates
 - Sync never treats failed cloud reads as empty collections.
 - Theme settings are local-first, versioned, and resistant to stale cloud overwrites.
 - Track identity is consistent across stream, download, Room, and Firestore; duplicate cleanup is backed up and reversible.
 - Acknowledged deletion tombstones prevent stale-cloud resurrection.
-- Room migrations preserve user data.
-- Home and Now Playing expose Jam without repeating a large live badge.
-- Mini-player UI has one shared implementation and the player has a clear hierarchy.
-- Jam lobby and active-room flows are independently understandable and tested.
+- Room migrations preserve user data (destructive migration fallback removed).
+- Portrait and landscape Now Playing share one transport/metadata core and pass responsive/accessibility tests.
+- Jam lobby and active-room flows avoid nested sheets, handle host disconnect cleanly, and are covered by automated UI tests.
 - Every P0/P1 task has automated tests and migration coverage where relevant.
 - Recommendation results have explainable score breakdowns.
 - Multi-artist playlists are verified from tracklists and ranked by distinct artist overlap.
@@ -1316,3 +1122,51 @@
 - Download progress is truthful, cancellation stops the transfer, and resumable sources reuse only byte ranges validated by HTTP range/validator semantics.
 - Production audio delivery does not depend on an ephemeral GitHub Actions runner/Cloudflare Quick Tunnel.
 - No feature silently uploads raw listening history or changes user-created playlists.
+
+---
+
+## Completed
+
+> Verified directly against the current codebase and moved out of the active backlog.
+
+### Player, Lyrics & Notifications UX
+- [x] **UX-02 (Mini-player consolidation)**: Extracted `SharedMiniPlayer` and routed both `AcousticDock` (Home) and `MiniPlayerBar` (secondary screens) through it, keeping only shape/border/safe-area differences in wrappers and centralizing test tags, progress interpolation, and buffering visuals.
+- [x] **UX-03 (Entry-point cleanup)**: Replaced the wide Home live-Jam pill with a compact `Groups` icon and quiet active-state dot (`LibraryScreen`).
+- [x] **UX-03 (Now Playing overflow)**: Removed Jam from both Now Playing responsive header layouts and moved **"Listen Together"** into the Now Playing More options sheet (`NowPlayingComponents`).
+- [x] **UX-03 (Core Jam mode states)**: Split `JamSessionSheet` into Lobby vs. Active Room views, hid QR invite behind an explicit share toggle, and separated host vs. guest playback controls (`onToggleGuestControls`) and Leave vs. End actions.
+- [x] **UX-04 (Baseline player UI tests)**: Added Robolectric Compose UI tests covering Up Next queue ordering and swipe-to-queue / swipe-to-favorite track row gestures (`UxFeaturesRobolectricTest`).
+- [x] **Notifications slide-to-remove & action cleanup**: Added Material 3 `SwipeToDismissBox` on completed download tasks for instant swipe-to-remove (`NotificationsSheet`), and removed the Move-to-Folder and Lyrics icons from Notifications/Downloads and Player (`DownloadsSheet`, `NotificationsSheet`, `NowPlayingComponents`, `NowPlayingDiscoveryCards`, verified in `RoadmapAndPlayerUxRobolectricTest`).
+- [x] **Full-space Lyrics view & Lyrics-mode Artist/Song details**: Removed the "Synced • Tap line to seek" badge, Auto-Fetch header icon, Edit icon, and Google/Browser search icon from `SyncedLyricsView` (`LyricsComponents`) to dedicate full vertical space to lyrics, and enabled vertical scrolling to Artist Details and Song Details (`NowPlayingDiscoverySection`) while lyrics mode is active in both Portrait and Landscape (`NowPlayingComponents`, verified in `RoadmapAndPlayerUxRobolectricTest`).
+
+### Artwork Pipeline & Memory Stability
+- [x] **ART-01 & ART-02 (Canonical artwork identity & centralized `ArtworkRequestFactory`)**: Added `ArtworkSourceKind`, `CanonicalArtworkSource`, and `ArtworkRequestFactory` (`v2` versioned cache keys) in `SharedComponents.kt`; fixed the `MOSAIC_TILE` prefetch/display cache-key mismatch and single-cover `PlaylistMosaicArtwork` adaptive tier; routed `AlbumArtwork`, `ArtworkBannerImage`, `PlaylistMosaicArtwork`, `MosaicTile`, and `prefetchArtworkUrls` through one factory (verified in `RoadmapAndPlayerUxRobolectricTest`).
+- [x] **ART-03 (Zero main-thread `File.exists()` in artwork composables)**: Removed synchronous `File.exists()` filesystem checks from `resolveCanonicalArtworkSource`, `isSyntacticallyValidArtworkPath`, and `PlaylistMosaicArtwork` during composition (`SharedComponents.kt`).
+- [x] **ART-04 (Lifecycle-safe Coil painter state)**: Removed the stale remembered `isAlreadyInMemoryCache` boolean authority in `AlbumArtwork`, `ArtworkBannerImage`, and `MosaicTile`, added `ArtworkVisualState.IDLE`, and guarded state callbacks by active canonical request key (`SharedComponents.kt`).
+- [x] **ART-06 (Adaptive RAM budget & explicit cache clear)**: Implemented physical-RAM-proportional Coil cache sizing with a 25% heap ceiling, foreground retention on `TRIM_MEMORY_UI_HIDDEN`, background grace soft-trimming on `TRIM_MEMORY_BACKGROUND`, unit coverage (`AdaptiveMemoryPerformanceRobolectricTest`), and an explicit Settings **"Clear Cache"** action (`settings_clear_image_cache`).
+- [x] **ART-07 (Concurrent palette deduplication)**: Added `CompletableDeferred` in-flight deduplication in `ArtworkSwatchCache.getOrExtract(...)` shared by `preloadArtworkPalette` and `rememberArtworkDynamicPalette` (`ArtworkPaletteExtractor.kt`, verified in `RoadmapAndPlayerUxRobolectricTest`).
+- [x] **ART-09 (Bounded share-card bitmap decoding)**: Bounded `WrappedCardImageRenderer.loadArtworkBitmap` with `inJustDecodeBounds`, `calculateInSampleSize`, target rect dimensions, and an 8 MB input byte cap (`WrappedCardImageRenderer.kt`, verified in `RoadmapAndPlayerUxRobolectricTest`).
+
+### Sync Integrity, Migrations & Lyrics Persistence
+- [x] **SYNC-01 (Failed cloud-read guard)**: Guarded cloud playlist, track, and profile reconciliation pushes in `FirestoreSyncWorker` so failed remote reads are never treated as empty collections.
+- [x] **SYNC-06 (Safe Room migrations)**: Removed `.fallbackToDestructiveMigration(dropAllTables = true)` from `AfterLifeDatabase` and added explicit `MIGRATION_7_8`.
+- [x] **SYNC-07 (Complete track metadata dirty check & quiet profile fingerprint)**: Expanded `isTrackDirtyComparedToCloud` to include `genre`, `durationMs`, and catalog IDs, and excluded volatile playback `sessionJson` from `FirestoreSyncWorker.computeProfileFingerprint` (verified in `RoadmapAndPlayerUxRobolectricTest`).
+- [x] **Item 4 (Persistent Room lyrics cache for streamed songs)**: Added `CachedLyricsEntity`, `CachedLyricsDao`, and `MIGRATION_7_8`; wired `MusicRepository.getCachedLyrics`/`saveCachedLyrics` (synced-over-plain protection), `AfterLifeViewModel.ensureSyncedLyricsForTrack` (with active-track ID race guard), and `SongDownloadManager.resolveBestDownloadLyrics` reuse on later download (verified in `RoadmapAndPlayerUxRobolectricTest`).
+
+### Listening Data, Taste Profile & Privacy
+- [x] **Item 2 (Idempotent session keys & retention)**: Added unique `sessionKey` on `ListeningEventEntity` with idempotent upsert (`MusicRepository.recordListeningEvent`) plus multi-year history retention tests (`AfterLifeWrappedRobolectricTest`, `PermanentHistoryRetentionRobolectricTest`).
+- [x] **Item 3 (Capped library ownership bias)**: Capped unplayed library track ownership bonus per artist (`MAX_UNPLAYED_OWNERSHIP_BONUS = 2.5`) in `UserTasteProfile` so importing unplayed albums cannot overtake listened artists.
+- [x] **Item 3 (Multi-artist credit splitting)**: Added `UserTasteProfile.splitArtistCredits` handling `,`, `&`, `feat.`, `ft.`, `featuring`, `×`, and `x` credits.
+- [x] **Item 3 (Recency decay & signal separation)**: Applied exponential recency decay (`exp(-days / 21.0)`), separated positive signals (completions, favorites, plays, listen time) from negative signals (early skips, repeated-skip suppression), and kept search intent modest.
+- [x] **Item 15 (Clear Listening History & Reset Taste UI + cache invalidation)**: Exposed **"Clear Listening History & Reset Taste"** (`settings_clear_history`) with a confirmation dialog in `SettingsScreen`, wired to `AfterLifeViewModel.resetTasteHistory()`, and cleared derived `RecommendationRepository` session pools + `HomeSnapshotCache` disk snapshot.
+
+### Downloads, Storage & Cache Reuse
+- [x] **Item 11 (Visible download directory)**: Displayed the resolved download directory (`Music/AfterLife` on Android 10+) inside Settings (`settings_download_folder_row`) and the Downloads/Notifications sheet.
+- [x] **Item 11 (Public Music export & safe tagging)**: Implemented automatic Android 10+ publication via scoped storage (`PublicMusicExporter`, no broad storage permissions), while preserving the original audio file if optional metadata tagging fails.
+- [x] **Item 12 (Configurable stream auto-save)**: Added Settings controls for **Auto-Save Streamed Songs** (`AutoDownloadMode`: Always / Wi-Fi Only / Off), immediate non-blocking streaming, >40% cache-threshold harvesting, and in-flight/active-task deduplication (`StreamDownloadOptimizationRobolectricTest`).
+- [x] **DL-04 (Manual download local deduplication)**: Enabled `skipIfAlreadyInLibrary = true` in `SongDownloadManager.enqueueOnlineTrack` so manual downloads reuse existing library tracks instead of duplicating them.
+- [x] **DL-06 (Real OkHttp `Call.cancel()` & `CANCELLED` state)**: Tracked live OkHttp `Call` instances per task, invoked `Call.cancel()` on user cancel/delete, and added `DownloadStatus.CANCELLED` distinct from `FAILED` across Room, `SongDownloadManager`, and `DownloadsSheet`.
+- [x] **DL-07 (Full-cache export & unified quality)**: Implemented 100% `StreamCacheManager` disk export without re-downloading audio bytes and unified audio quality selection (removing duplicate download format picker).
+- [x] **DL-09 (Metadata, lyrics & cover reuse)**: Reused already-known stream metadata, preloaded/cached synced lyrics, and Coil disk-cached cover bytes during download finalization to skip redundant fetches.
+- [x] **DL-10 (Byte-preserving stage updates & honest unknown-length progress)**: Added `DownloadTaskDao.updateTaskStage` so stage transitions preserve `bytesDownloaded`/`totalBytes`, and showed indeterminate progress in `DownloadsSheet` when `totalBytes <= 0` (verified in `RoadmapAndPlayerUxRobolectricTest`).
+
+

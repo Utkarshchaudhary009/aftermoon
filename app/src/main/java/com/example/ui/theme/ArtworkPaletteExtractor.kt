@@ -28,9 +28,11 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
 data class ArtworkDynamicPalette(
@@ -63,6 +65,7 @@ internal data class ExtractedSwatches(
 
 internal object ArtworkSwatchCache {
     private val cache = LruCache<String, ExtractedSwatches>(500)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ExtractedSwatches?>>()
 
     fun configureMaxSize(maxEntries: Int) {
         synchronized(cache) {
@@ -78,7 +81,43 @@ internal object ArtworkSwatchCache {
 
     fun put(key: String, value: ExtractedSwatches) = synchronized(cache) { cache.put(key, value) }
 
-    fun clear() = synchronized(cache) { cache.evictAll() }
+    fun clear() {
+        synchronized(cache) { cache.evictAll() }
+        inFlight.clear()
+    }
+
+    /**
+     * Deduplicates concurrent palette extractions for the same canonical artwork key so
+     * preload jobs and active UI surfaces share a single decode instead of racing.
+     */
+    suspend fun getOrExtract(
+        key: String,
+        extractor: suspend () -> ExtractedSwatches?
+    ): ExtractedSwatches? {
+        val normalized = key.trim()
+        if (normalized.isEmpty()) return null
+        get(normalized)?.let { return it }
+
+        val newDeferred = CompletableDeferred<ExtractedSwatches?>()
+        val existing = inFlight.putIfAbsent(normalized, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+
+        return try {
+            val extracted = extractor()
+            if (extracted != null) {
+                put(normalized, extracted)
+            }
+            newDeferred.complete(extracted)
+            extracted
+        } catch (t: Throwable) {
+            newDeferred.complete(null)
+            throw t
+        } finally {
+            inFlight.remove(normalized, newDeferred)
+        }
+    }
 }
 
 /**
@@ -88,9 +127,9 @@ internal object ArtworkSwatchCache {
 suspend fun preloadArtworkPalette(context: Context, coverArtPath: String?) {
     val normalizedKey = coverArtPath?.trim().orEmpty()
     if (normalizedKey.isEmpty()) return
-    if (ArtworkSwatchCache.get(normalizedKey) != null) return
-    val swatches = extractSwatchesFromArtwork(context, normalizedKey) ?: return
-    ArtworkSwatchCache.put(normalizedKey, swatches)
+    ArtworkSwatchCache.getOrExtract(normalizedKey) {
+        extractSwatchesFromArtwork(context, normalizedKey)
+    }
 }
 
 private fun defaultDynamicPalette(colorScheme: ColorScheme): ArtworkDynamicPalette {
@@ -146,9 +185,10 @@ fun rememberArtworkDynamicPalette(coverArtPath: String?): ArtworkDynamicPalette 
             targetPalette = buildDynamicPalette(cached, fallback)
             return@LaunchedEffect
         }
-        val swatches = extractSwatchesFromArtwork(context, normalizedKey)
+        val swatches = ArtworkSwatchCache.getOrExtract(normalizedKey) {
+            extractSwatchesFromArtwork(context, normalizedKey)
+        }
         if (swatches != null) {
-            ArtworkSwatchCache.put(normalizedKey, swatches)
             targetPalette = buildDynamicPalette(swatches, fallback)
         } else {
             targetPalette = fallback

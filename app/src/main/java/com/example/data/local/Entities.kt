@@ -17,6 +17,7 @@ object DownloadStatus {
     const val DOWNLOADING = "DOWNLOADING"
     const val TAGGING = "TAGGING"
     const val COMPLETED = "COMPLETED"
+    const val CANCELLED = "CANCELLED"
     const val FAILED = "FAILED"
 }
 
@@ -183,4 +184,23 @@ data class WrappedMonthlyRollupEntity(
     val genreStatsJson: String = "",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "cached_lyrics",
+    indices = [
+        Index(value = ["catalogTrackId"]),
+        Index(value = ["fetchedAtMs"])
+    ]
+)
+data class CachedLyricsEntity(
+    @PrimaryKey val cacheKey: String,
+    val title: String,
+    val artist: String,
+    val catalogTrackId: String? = null,
+    val lyrics: String,
+    val isSynced: Boolean,
+    val source: String = "lrclib",
+    val fetchedAtMs: Long = System.currentTimeMillis()
+)
+
 

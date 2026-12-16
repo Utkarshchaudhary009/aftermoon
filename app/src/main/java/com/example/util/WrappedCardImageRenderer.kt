@@ -424,7 +424,12 @@ object WrappedCardImageRenderer {
         cornerRadius: Float,
         fallbackColor: Int
     ) {
-        val artBitmap = loadArtworkBitmap(context, artPath)
+        val artBitmap = loadArtworkBitmap(
+            context = context,
+            path = artPath,
+            reqWidthPx = rect.width().toInt().coerceAtLeast(128),
+            reqHeightPx = rect.height().toInt().coerceAtLeast(128)
+        )
         val clipPath = Path().apply { addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW) }
         canvas.save()
         canvas.clipPath(clipPath)
@@ -458,8 +463,17 @@ object WrappedCardImageRenderer {
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, borderPaint)
     }
 
-    private fun loadArtworkBitmap(context: Context, path: String?): Bitmap? {
+    private const val MAX_ARTWORK_INPUT_BYTES = 8 * 1024 * 1024
+
+    private fun loadArtworkBitmap(
+        context: Context,
+        path: String?,
+        reqWidthPx: Int = 760,
+        reqHeightPx: Int = 760
+    ): Bitmap? {
         if (path.isNullOrBlank()) return null
+        val maxW = reqWidthPx.coerceIn(64, CARD_WIDTH)
+        val maxH = reqHeightPx.coerceIn(64, CARD_WIDTH)
         return runCatching {
             when {
                 path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true) -> {
@@ -469,27 +483,81 @@ object WrappedCardImageRenderer {
                     }
                     try {
                         if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                            val bytes = conn.inputStream.use { readBoundedBytes(it, MAX_ARTWORK_INPUT_BYTES) }
+                                ?: return@runCatching null
+                            decodeSampledByteArray(bytes, maxW, maxH)
                         } else null
                     } finally {
                         conn.disconnect()
                     }
                 }
                 path.startsWith("content://", ignoreCase = true) -> {
-                    context.contentResolver.openInputStream(Uri.parse(path))?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
+                    val bytes = context.contentResolver.openInputStream(Uri.parse(path))?.use {
+                        readBoundedBytes(it, MAX_ARTWORK_INPUT_BYTES)
+                    } ?: return@runCatching null
+                    decodeSampledByteArray(bytes, maxW, maxH)
                 }
                 else -> {
                     val filePath = if (path.startsWith("file://", ignoreCase = true)) {
                         Uri.parse(path).path
                     } else path
-                    if (!filePath.isNullOrBlank() && File(filePath).exists()) {
-                        BitmapFactory.decodeFile(filePath)
+                    val file = filePath?.takeIf { it.isNotBlank() }?.let(::File)
+                    if (file != null && file.exists() && file.length() in 1L..MAX_ARTWORK_INPUT_BYTES.toLong()) {
+                        decodeSampledFile(file.absolutePath, maxW, maxH)
                     } else null
                 }
             }
         }.getOrNull()
+    }
+
+    internal fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, reqWidth: Int, reqHeight: Int): Int {
+        if (srcWidth <= 0 || srcHeight <= 0 || reqWidth <= 0 || reqHeight <= 0) return 1
+        var inSampleSize = 1
+        if (srcHeight > reqHeight || srcWidth > reqWidth) {
+            val halfHeight = srcHeight / 2
+            val halfWidth = srcWidth / 2
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
+    private fun decodeSampledFile(filePath: String, reqWidth: Int, reqHeight: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(filePath, opts)
+    }
+
+    private fun decodeSampledByteArray(bytes: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun writeBitmapToShareCache(

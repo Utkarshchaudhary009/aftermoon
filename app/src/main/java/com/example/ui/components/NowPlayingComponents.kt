@@ -858,13 +858,6 @@ fun FullScreenNowPlayingSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Lyrics,
-                                                contentDescription = null,
-                                                tint = dynamicPalette.onAccent,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
                                             Text(
                                                 text = "Show Album Cover",
                                                 style = MaterialTheme.typography.labelLarge,
@@ -875,24 +868,45 @@ fun FullScreenNowPlayingSheet(
                                     }
                                 }
 
-                                // Right pane: full-height live synced lyrics
-                                Box(
+                                // Right pane: full-height live synced lyrics + scrollable artist & song details below
+                                val landscapeLyricsScrollState = rememberScrollState()
+                                Column(
                                     modifier = Modifier
                                         .weight(0.58f)
                                         .fillMaxHeight()
+                                        .verticalScroll(landscapeLyricsScrollState)
                                 ) {
-                                    MaterialTheme(colorScheme = lyricsColorScheme) {
-                                        SyncedLyricsView(
-                                            track = track,
-                                            positionMs = displayedPositionMs,
-                                            isFetchingLyrics = isFetchingLyrics,
-                                            onSeekTo = onSeekTo,
-                                            onAutoFetchLyrics = { onAutoFetchLyrics(track) },
-                                            onOpenGoogleBrowser = { onOpenLyricsBrowser(track) },
-                                            onOpenEditLyrics = { showEditLyricsDialog = true },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(availableBodyHeight)
+                                    ) {
+                                        MaterialTheme(colorScheme = lyricsColorScheme) {
+                                            SyncedLyricsView(
+                                                track = track,
+                                                positionMs = displayedPositionMs,
+                                                isFetchingLyrics = isFetchingLyrics,
+                                                onSeekTo = onSeekTo,
+                                                onAutoFetchLyrics = { onAutoFetchLyrics(track) },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
+
+                                    NowPlayingDiscoverySection(
+                                        track = track,
+                                        parsedArtists = parsedArtists,
+                                        artistAvatarUrls = artistAvatarUrls,
+                                        settledArtistAvatars = settledArtistAvatars,
+                                        artistSpotlights = artistSpotlights,
+                                        dynamicPalette = dynamicPalette,
+                                        activeLyricsPreview = activePreviewLine,
+                                        onOpenIndividualArtist = onOpenArtist,
+                                        onEnsureArtistSpotlight = onEnsureArtistSpotlight,
+                                        onOpenLyrics = {
+                                            coroutineScope.launch { landscapeLyricsScrollState.animateScrollTo(0) }
+                                        }
+                                    )
                                 }
                             } else {
                                 // Left pane: height-bounded Hero Artwork with live swipe-to-skip physics
@@ -1253,13 +1267,6 @@ fun FullScreenNowPlayingSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Lyrics,
-                                                contentDescription = null,
-                                                tint = dynamicPalette.accent,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
                                             AnimatedContent(
                                                 targetState = landscapeLyricsText,
                                                 transitionSpec = {
@@ -1300,15 +1307,12 @@ fun FullScreenNowPlayingSheet(
                         }
                     }
                 } else {
-                    // Portrait: Spotify-Style Scrollable Editorial Now Playing
+                    // Portrait: Spotify-Style Scrollable Editorial Now Playing (scrolls to Artist & Song details in both cover & lyrics modes)
                     val viewportHeight = maxHeight
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(
-                                if (!showLyricsView) Modifier.verticalScroll(portraitScrollState)
-                                else Modifier
-                            ),
+                            .verticalScroll(portraitScrollState),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                     Column(
@@ -1399,8 +1403,6 @@ fun FullScreenNowPlayingSheet(
                                             isFetchingLyrics = isFetchingLyrics,
                                             onSeekTo = onSeekTo,
                                             onAutoFetchLyrics = { onAutoFetchLyrics(track) },
-                                            onOpenGoogleBrowser = { onOpenLyricsBrowser(track) },
-                                            onOpenEditLyrics = { showEditLyricsDialog = true },
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -1738,11 +1740,6 @@ fun FullScreenNowPlayingSheet(
                             animationSpec = tween(240),
                             label = "lyrics_bar_bg"
                         )
-                        val lyricsBarIconTint by animateColorAsState(
-                            targetValue = if (showLyricsView) dynamicPalette.onAccent else dynamicPalette.accent,
-                            animationSpec = tween(240),
-                            label = "lyrics_bar_icon"
-                        )
                         val lyricsBarTextTint by animateColorAsState(
                             targetValue = if (showLyricsView) dynamicPalette.onAccent else dynamicPalette.onBackground,
                             animationSpec = tween(240),
@@ -1772,13 +1769,6 @@ fun FullScreenNowPlayingSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lyrics,
-                                    contentDescription = null,
-                                    tint = lyricsBarIconTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
                                 AnimatedContent(
                                     targetState = lyricsBarLabel,
                                     transitionSpec = {
@@ -1798,78 +1788,74 @@ fun FullScreenNowPlayingSheet(
                             }
                         }
 
-                        if (!showLyricsView) {
-                            Spacer(Modifier.height(10.dp))
-                            val cueTransition = rememberInfiniteTransition(label = "explore_cue_float")
-                            val chevronOffsetDp by cueTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = 3.5f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "explore_chevron_offset"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        coroutineScope.launch {
-                                            val target = with(density) { (viewportHeight * 0.72f).roundToPx() }
-                                            portraitScrollState.animateScrollTo(target)
-                                        }
+                        Spacer(Modifier.height(10.dp))
+                        val cueTransition = rememberInfiniteTransition(label = "explore_cue_float")
+                        val chevronOffsetDp by cueTransition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 3.5f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "explore_chevron_offset"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    coroutineScope.launch {
+                                        val target = with(density) { (viewportHeight * 0.72f).roundToPx() }
+                                        portraitScrollState.animateScrollTo(target)
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .testTag("now_playing_scroll_cue"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = if (parsedArtists.size > 1) {
-                                        "Explore ${parsedArtists.size} artists & song"
-                                    } else {
-                                        "Explore artist & song"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.80f)
-                                )
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = "Scroll for artist and song details",
-                                    tint = dynamicPalette.onBackgroundMuted.copy(alpha = 0.80f),
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .graphicsLayer {
-                                            translationY = chevronOffsetDp.dp.toPx()
-                                        }
-                                )
-                            }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("now_playing_scroll_cue"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (parsedArtists.size > 1) {
+                                    "Explore ${parsedArtists.size} artists & song"
+                                } else {
+                                    "Explore artist & song"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.80f)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Scroll for artist and song details",
+                                tint = dynamicPalette.onBackgroundMuted.copy(alpha = 0.80f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer {
+                                        translationY = chevronOffsetDp.dp.toPx()
+                                    }
+                            )
                         }
 
                         Spacer(Modifier.weight(0.25f))
                     }
 
-                    if (!showLyricsView) {
-                        NowPlayingDiscoverySection(
-                            track = track,
-                            parsedArtists = parsedArtists,
-                            artistAvatarUrls = artistAvatarUrls,
-                            settledArtistAvatars = settledArtistAvatars,
-                            artistSpotlights = artistSpotlights,
-                            dynamicPalette = dynamicPalette,
-                            activeLyricsPreview = activePreviewLine,
-                            onOpenIndividualArtist = onOpenArtist,
-                            onEnsureArtistSpotlight = onEnsureArtistSpotlight,
-                            onOpenLyrics = {
-                                coroutineScope.launch { portraitScrollState.scrollTo(0) }
-                                showLyricsView = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 520.dp)
-                                .padding(horizontal = 20.dp)
-                        )
-                    }
+                    NowPlayingDiscoverySection(
+                        track = track,
+                        parsedArtists = parsedArtists,
+                        artistAvatarUrls = artistAvatarUrls,
+                        settledArtistAvatars = settledArtistAvatars,
+                        artistSpotlights = artistSpotlights,
+                        dynamicPalette = dynamicPalette,
+                        activeLyricsPreview = activePreviewLine,
+                        onOpenIndividualArtist = onOpenArtist,
+                        onEnsureArtistSpotlight = onEnsureArtistSpotlight,
+                        onOpenLyrics = {
+                            coroutineScope.launch { portraitScrollState.animateScrollTo(0) }
+                            showLyricsView = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 520.dp)
+                            .padding(horizontal = 20.dp)
+                    )
                     }
                 }
             }

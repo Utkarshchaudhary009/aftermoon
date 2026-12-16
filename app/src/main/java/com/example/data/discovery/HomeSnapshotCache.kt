@@ -75,6 +75,12 @@ class HomeSnapshotCache(context: Context) {
         }
     }
 
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        runCatching {
+            if (cacheFile.exists()) cacheFile.delete()
+        }
+    }
+
     private fun serializeTrack(t: OnlineTrack): JSONObject = JSONObject().apply {
         put("id", t.id)
         put("title", t.title)
