@@ -193,20 +193,12 @@ class PlaybackController(
         val startedAt = activeSessionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         val wasCompleted = !isPlaybackError &&
             ((dur > 0L && listenedMs >= (dur * 0.60).toLong()) || listenedMs >= 45_000L)
-        val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
-        val event = ListeningEventEntity(
-            trackId = prev.id,
-            title = prev.title,
-            artist = prev.artist,
-            album = prev.album,
-            genre = prev.genre,
-            spotifyTrackId = prev.spotifyTrackId,
+        val event = buildListeningEvent(
+            track = prev,
             sessionKey = sessionKey,
             startedAt = startedAt,
-            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
             listenedMs = listenedMs,
-            trackDurationMs = dur,
+            durationMs = dur,
             wasCompleted = wasCompleted,
             wasSkipped = false,
             sourceContext = activeSessionContext
@@ -237,20 +229,12 @@ class PlaybackController(
                 (dur > 0L && listenedMs >= (dur * 0.60).toLong()) ||
                 listenedMs >= 45_000L
             val wasSkipped = isManualTransition && !wasCompleted && listenedMs < 25_000L
-            val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
-            val event = ListeningEventEntity(
-                trackId = prev.id,
-                title = prev.title,
-                artist = prev.artist,
-                album = prev.album,
-                genre = prev.genre,
-                spotifyTrackId = prev.spotifyTrackId,
+            val event = buildListeningEvent(
+                track = prev,
                 sessionKey = sessionKey,
                 startedAt = startedAt,
-                hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
-                dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
                 listenedMs = listenedMs,
-                trackDurationMs = dur,
+                durationMs = dur,
                 wasCompleted = wasCompleted,
                 wasSkipped = wasSkipped,
                 sourceContext = sourceCtx
@@ -265,6 +249,37 @@ class PlaybackController(
         } else if (nextTrack == null) {
             startNewSession(null, isCurrentlyPlaying = false)
         }
+    }
+
+
+    private fun buildListeningEvent(
+        track: TrackEntity,
+        sessionKey: String,
+        startedAt: Long,
+        listenedMs: Long,
+        durationMs: Long,
+        wasCompleted: Boolean,
+        wasSkipped: Boolean,
+        sourceContext: String
+    ): ListeningEventEntity {
+        val cal = Calendar.getInstance().apply { timeInMillis = startedAt }
+        return ListeningEventEntity(
+            trackId = track.id,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            genre = track.genre,
+            spotifyTrackId = track.spotifyTrackId,
+            sessionKey = sessionKey,
+            startedAt = startedAt,
+            hourOfDay = cal.get(Calendar.HOUR_OF_DAY),
+            dayOfWeek = cal.get(Calendar.DAY_OF_WEEK),
+            listenedMs = listenedMs,
+            trackDurationMs = durationMs,
+            wasCompleted = wasCompleted,
+            wasSkipped = wasSkipped,
+            sourceContext = sourceContext
+        )
     }
 
     private val playerListener = object : Player.Listener {

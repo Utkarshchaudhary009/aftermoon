@@ -1,12 +1,12 @@
 package com.example.data.jam
 
+import com.example.data.cloud.firestoreCause
 import android.util.Log
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.api.OnlineTrack
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.example.playback.PlaybackController
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -434,9 +434,7 @@ class JamSessionCoordinator(
         jamObserverJob = scope.launch {
             jamRepository.observeJam(jamCode)
                 .catch { err ->
-                    val fsErr = generateSequence(err) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
+                    val fsErr = err.firestoreCause()
                     if (fsErr == null && err is CancellationException) throw err
                     Log.w(TAG, "Jam listener error for $jamCode", fsErr ?: err)
                     detachFromJam()

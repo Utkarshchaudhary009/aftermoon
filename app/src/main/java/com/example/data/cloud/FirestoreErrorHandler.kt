@@ -7,6 +7,11 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
+fun Throwable.firestoreCause(): FirebaseFirestoreException? =
+    generateSequence(this) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+
 enum class OperationType(val value: String) {
     CREATE("create"),
     UPDATE("update"),

@@ -1541,7 +1541,6 @@ fun formatDuration(durationMs: Long): String {
     }
 }
 
-fun formatDurationSeconds(seconds: Long): String = formatDuration(seconds * 1000L)
 
 fun formatByteSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
