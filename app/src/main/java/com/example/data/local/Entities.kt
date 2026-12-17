@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -115,7 +116,7 @@ data class DownloadTaskEntity(
     val artist: String,
     val album: String = "",
     val releaseYear: String = "",
-    val durationMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val durationMs: Long = 0L,
     val spotifyTrackId: String? = null,
     val spotifyCoverUrl: String? = null,
     val ytThumbnailUrl: String? = null,

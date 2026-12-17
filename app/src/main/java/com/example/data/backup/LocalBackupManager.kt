@@ -7,9 +7,8 @@ import android.util.JsonToken
 import android.util.JsonWriter
 import com.example.data.MusicRepository
 import com.example.data.SongAvailabilityIndex
-import com.example.data.SongIdentity
-import com.example.data.SongTextNormalizer
 import com.example.data.discovery.AfterLifeWrappedEngine
+import com.example.data.findByPlaylistKey
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackEntity
@@ -144,7 +143,7 @@ class LocalBackupManager(
                         writer.name("trackKeys")
                         writer.beginArray()
                         pTracks.forEach { t ->
-                            writer.value(SongTextNormalizer.artistKey(t.title, t.artist))
+                            writer.value("${t.title.trim().lowercase()}|${t.artist.trim().lowercase()}")
                         }
                         writer.endArray()
                         writer.endObject()
@@ -456,11 +455,7 @@ class LocalBackupManager(
                             .map { it.id }
                             .toMutableSet()
                         for (rawKey in playlist.trackKeys) {
-                            val parts = rawKey.split("|", limit = 2)
-                            if (parts.size < 2) continue
-                            val matched = localIndex.find(
-                                SongIdentity(title = parts[0], artist = parts[1])
-                            ) ?: continue
+                            val matched = localIndex.findByPlaylistKey(rawKey) ?: continue
                             if (existingTrackIds.add(matched.id)) {
                                 musicRepository.addTrackToPlaylist(targetPlaylistId, matched.id)
                             }

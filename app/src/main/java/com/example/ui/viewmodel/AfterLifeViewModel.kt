@@ -34,6 +34,7 @@ import com.example.data.local.TrackSourceType
 import com.example.data.SongAvailabilityIndex
 import com.example.data.SongIdentity
 import com.example.data.SongIdentityMatcher
+import com.example.data.matchesPlaylistKey
 import com.example.data.toSongIdentity
 import com.example.data.api.ArtistProfileData
 import com.example.data.api.OnlineAlbum
@@ -54,6 +55,7 @@ import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.download.PublicMusicExporter
+import com.example.data.download.RestoreTrackRequest
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
 import com.example.data.update.AppUpdateChannel
@@ -1023,17 +1025,19 @@ class AfterLifeViewModel(
                 val missing = cloudTracks.filter { cloud ->
                     !localIndex.contains(cloud.toSongIdentity())
                 }
-                missing.forEach { cloud ->
-                    downloadManager.enqueueRestoreByQuery(
-                        title = cloud.title,
-                        artist = cloud.artist,
-                        album = cloud.album.orEmpty(),
-                        releaseYear = cloud.releaseYear.orEmpty(),
-                        trackId = cloud.itunesTrackId,
-                        coverUrl = cloud.coverUrl,
-                        durationMs = cloud.durationMs
-                    )
-                }
+                downloadManager.enqueueRestoreRequests(
+                    missing.map { cloud ->
+                        RestoreTrackRequest(
+                            title = cloud.title,
+                            artist = cloud.artist,
+                            album = cloud.album.orEmpty(),
+                            releaseYear = cloud.releaseYear.orEmpty(),
+                            trackId = cloud.itunesTrackId,
+                            coverUrl = cloud.coverUrl,
+                            durationMs = cloud.durationMs
+                        )
+                    }
+                )
             }
         }
         // Behavioral growth milestone: once a signed-out user saves/downloads 3+ songs (or 3+ favorites),
@@ -2757,17 +2761,19 @@ class AfterLifeViewModel(
             showSnackbar("All cloud tracks are already on this device")
             return
         }
-        missing.forEach { cloud ->
-            downloadManager.enqueueRestoreByQuery(
-                title = cloud.title,
-                artist = cloud.artist,
-                album = cloud.album.orEmpty(),
-                releaseYear = cloud.releaseYear.orEmpty(),
-                trackId = cloud.itunesTrackId,
-                coverUrl = cloud.coverUrl,
-                durationMs = cloud.durationMs
-            )
-        }
+        downloadManager.enqueueRestoreRequests(
+            missing.map { cloud ->
+                RestoreTrackRequest(
+                    title = cloud.title,
+                    artist = cloud.artist,
+                    album = cloud.album.orEmpty(),
+                    releaseYear = cloud.releaseYear.orEmpty(),
+                    trackId = cloud.itunesTrackId,
+                    coverUrl = cloud.coverUrl,
+                    durationMs = cloud.durationMs
+                )
+            }
+        )
         showSnackbar("Downloading ${missing.size} song${if (missing.size == 1) "" else "s"} to your Library")
     }
 
@@ -2837,17 +2843,19 @@ class AfterLifeViewModel(
             showSnackbar("All backed-up songs are already on this device")
             return
         }
-        missing.forEach { rec ->
-            downloadManager.enqueueRestoreByQuery(
-                title = rec.title,
-                artist = rec.artist,
-                album = rec.album,
-                releaseYear = rec.releaseYear,
-                trackId = rec.itunesTrackId,
-                coverUrl = rec.coverUrl,
-                durationMs = rec.durationMs
-            )
-        }
+        downloadManager.enqueueRestoreRequests(
+            missing.map { rec ->
+                RestoreTrackRequest(
+                    title = rec.title,
+                    artist = rec.artist,
+                    album = rec.album,
+                    releaseYear = rec.releaseYear,
+                    trackId = rec.itunesTrackId,
+                    coverUrl = rec.coverUrl,
+                    durationMs = rec.durationMs
+                )
+            }
+        )
         showSnackbar("Re-downloading ${missing.size} song(s) from backup")
     }
 
@@ -2932,14 +2940,8 @@ class AfterLifeViewModel(
         }
 
         // 3. Auto-relink into matching Cloud and Local Backup playlists
-        fun playlistKeyMatches(rawKey: String): Boolean {
-            val parts = rawKey.split("|", limit = 2)
-            if (parts.size < 2) return false
-            return SongIdentityMatcher.matches(
-                SongIdentity(title = parts[0], artist = parts[1]),
-                savedIdentity
-            )
-        }
+        fun playlistKeyMatches(rawKey: String): Boolean =
+            savedIdentity.matchesPlaylistKey(rawKey)
         val targetPlaylistSpecs = buildList {
             val cloudPlaylists = (cloudPlaylistsState.value as? UiLoadState.Success)?.data.orEmpty()
             cloudPlaylists.forEach { cp ->

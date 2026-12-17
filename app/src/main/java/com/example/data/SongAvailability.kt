@@ -9,7 +9,6 @@ import com.example.data.local.TrackEntity
 import com.example.util.ArtistCreditParser
 import java.text.Normalizer
 import java.util.Locale
-import kotlin.math.abs
 
 data class SongIdentity(
     val catalogId: String? = null,
@@ -27,8 +26,14 @@ object SongTextNormalizer {
         if (raw.isBlank()) return ""
         val decomposed = Normalizer.normalize(raw, Normalizer.Form.NFKD)
         val stripped = buildString(decomposed.length) {
+            var previousBase: Char? = null
             for (ch in decomposed) {
-                if (!isCombiningMark(ch)) append(ch)
+                if (isCombiningMark(ch)) {
+                    if (previousBase != null && !isLatinBase(previousBase)) append(ch)
+                } else {
+                    append(ch)
+                    previousBase = ch
+                }
             }
         }
         val lowered = stripped.lowercase(Locale.ROOT)
@@ -40,6 +45,7 @@ object SongTextNormalizer {
                     ch == '\uFF08' || ch == '\u3010' || ch == '\u300C' || ch == '\u300A' -> out.append('(')
                 ch == ')' || ch == ']' || ch == '}' || ch == '>' ||
                     ch == '\uFF09' || ch == '\u3011' || ch == '\u300D' || ch == '\u300B' -> out.append(')')
+                isCombiningMark(ch) -> out.append(ch)
                 ch.isLetterOrDigit() -> out.append(ch)
                 else -> out.append(' ')
             }
@@ -59,6 +65,9 @@ object SongTextNormalizer {
     fun artistKey(title: String, artist: String): String =
         "${normalize(title)}|${normalize(artist)}"
 
+    private fun isLatinBase(ch: Char): Boolean =
+        Character.UnicodeScript.of(ch.code) == Character.UnicodeScript.LATIN
+
     private fun isCombiningMark(ch: Char): Boolean {
         val type = Character.getType(ch)
         return type == Character.NON_SPACING_MARK.toInt() ||
@@ -69,7 +78,8 @@ object SongTextNormalizer {
 
 class SongAvailabilityIndex<T>(
     items: Iterable<T>,
-    private val identityOf: (T) -> SongIdentity
+    private val durationToleranceMs: Long = DEFAULT_DURATION_TOLERANCE_MS,
+    identityOf: (T) -> SongIdentity
 ) {
     private data class Entry<T>(
         val item: T,
@@ -101,12 +111,12 @@ class SongAvailabilityIndex<T>(
             val catalogMatches = byCatalogId[catalogId]
             if (!catalogMatches.isNullOrEmpty()) {
                 for (candidate in catalogMatches) {
-                    if (normalizedMatches(candidate.identity, normalized)) return candidate.item
+                    if (normalizedMatches(candidate.identity, normalized, durationToleranceMs)) return candidate.item
                 }
             }
         }
         for (candidate in candidatesFor(normalized)) {
-            if (normalizedMatches(candidate.identity, normalized)) return candidate.item
+            if (normalizedMatches(candidate.identity, normalized, durationToleranceMs)) return candidate.item
         }
         return null
     }
@@ -124,7 +134,7 @@ class SongAvailabilityIndex<T>(
         val results = ArrayList<T>(candidates.size)
         val seen = HashSet<T>()
         for (candidate in candidates) {
-            if (normalizedMatches(candidate.identity, normalized) &&
+            if (normalizedMatches(candidate.identity, normalized, durationToleranceMs) &&
                 seen.add(candidate.item)
             ) {
                 results.add(candidate.item)
@@ -146,52 +156,99 @@ class SongAvailabilityIndex<T>(
 }
 
 object SongIdentityMatcher {
-    fun matches(first: SongIdentity, second: SongIdentity): Boolean =
-        normalizedMatches(first.normalized(), second.normalized())
+    fun matches(
+        first: SongIdentity,
+        second: SongIdentity,
+        durationToleranceMs: Long = DEFAULT_DURATION_TOLERANCE_MS
+    ): Boolean = normalizedMatches(first.normalized(), second.normalized(), durationToleranceMs)
 }
 
 private data class NormalizedSongIdentity(
     val catalogId: String?,
-    val title: String,
-    val artist: String,
-    val primaryArtist: String,
+    val titles: List<String>,
+    val artistAliases: List<String>,
     val durationMs: Long
 ) {
     fun matchKeys(): List<String> {
-        if (title.isBlank()) return emptyList()
-        val keys = ArrayList<String>(2)
-        if (artist.isNotBlank()) keys.add("$title|$artist")
-        if (primaryArtist.isNotBlank() && primaryArtist != artist) {
-            keys.add("$title|$primaryArtist")
+        if (titles.isEmpty() || artistAliases.isEmpty()) return emptyList()
+        val keys = ArrayList<String>(titles.size * artistAliases.size)
+        for (title in titles) {
+            for (artist in artistAliases) {
+                keys.add("$title|$artist")
+            }
         }
         return keys
     }
 }
 
-private const val DURATION_TOLERANCE_MS = 3_000L
+private const val DEFAULT_DURATION_TOLERANCE_MS = 3_000L
+
+private val TITLE_FEATURED_BRACKET_REGEX = Regex(
+    """[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^\)\]]+)[\)\]]""",
+    RegexOption.IGNORE_CASE
+)
+private val TITLE_FEATURED_TRAILING_REGEX = Regex(
+    """(?:\s+-\s+|\s+)(?:feat\.?|ft\.?|featuring)\s+(.+)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun titleFeaturedCredits(titleRaw: String): List<String> {
+    val bracketed = TITLE_FEATURED_BRACKET_REGEX.findAll(titleRaw)
+        .map { it.groupValues[1] }
+        .toList()
+    val rawCredits = bracketed.toMutableList()
+    if (bracketed.isEmpty()) {
+        TITLE_FEATURED_TRAILING_REGEX.find(titleRaw)?.let { match ->
+            rawCredits.add(
+                match.groupValues[1]
+                    .substringBefore(" (")
+                    .substringBefore(" [")
+            )
+        }
+    }
+    return rawCredits.flatMap { ArtistCreditParser.parseArtists(it, null) }
+}
+
+private fun stripTitleFeaturedCredits(titleRaw: String): String {
+    val hasBracketed = TITLE_FEATURED_BRACKET_REGEX.containsMatchIn(titleRaw)
+    var stripped = TITLE_FEATURED_BRACKET_REGEX.replace(titleRaw, " ")
+    if (!hasBracketed) {
+        stripped = TITLE_FEATURED_TRAILING_REGEX.replace(stripped, " ")
+    }
+    return stripped.trim().trimEnd('-', '\u2013', '\u2014').trim()
+}
 
 private fun SongIdentity.normalized(): NormalizedSongIdentity {
     val cleanCatalogId = catalogId?.trim()?.takeIf { it.isNotBlank() }
     val cleanTitle = SongTextNormalizer.normalize(title)
+    val cleanStrippedTitle = SongTextNormalizer.normalize(stripTitleFeaturedCredits(title))
+    val titles = listOf(cleanTitle, cleanStrippedTitle)
+        .filter { it.isNotBlank() }
+        .distinct()
     val cleanArtist = SongTextNormalizer.normalize(artist)
-    val cleanPrimaryArtist = if (artist.isBlank() || cleanArtist.isEmpty()) {
-        cleanArtist
+    val primaryArtist = if (artist.isBlank()) {
+        ""
     } else {
-        val primary = ArtistCreditParser.parseArtists(artist).firstOrNull()
-        if (primary.isNullOrBlank()) cleanArtist else SongTextNormalizer.normalize(primary)
+        ArtistCreditParser.parseArtists(artist).firstOrNull()
+            ?.let(SongTextNormalizer::normalize)
+            .orEmpty()
     }
+    val featuredArtists = titleFeaturedCredits(title).map(SongTextNormalizer::normalize)
+    val artistAliases = (listOf(cleanArtist, primaryArtist) + featuredArtists)
+        .filter { it.isNotBlank() }
+        .distinct()
     return NormalizedSongIdentity(
         catalogId = cleanCatalogId,
-        title = cleanTitle,
-        artist = cleanArtist,
-        primaryArtist = cleanPrimaryArtist,
+        titles = titles,
+        artistAliases = artistAliases,
         durationMs = durationMs.coerceAtLeast(0L)
     )
 }
 
 private fun normalizedMatches(
     candidate: NormalizedSongIdentity,
-    query: NormalizedSongIdentity
+    query: NormalizedSongIdentity,
+    durationToleranceMs: Long
 ): Boolean {
     if (!candidate.catalogId.isNullOrBlank() &&
         !query.catalogId.isNullOrBlank() &&
@@ -199,19 +256,52 @@ private fun normalizedMatches(
     ) {
         return true
     }
-    if (candidate.title.isBlank() || query.title.isBlank()) return false
-    if (candidate.title != query.title) return false
-    val candidateArtists = listOf(candidate.artist, candidate.primaryArtist).filter { it.isNotBlank() }
-    val queryArtists = listOf(query.artist, query.primaryArtist).filter { it.isNotBlank() }
-    if (candidateArtists.isEmpty() || queryArtists.isEmpty()) return false
-    if (candidateArtists.none { it in queryArtists }) return false
-    return durationCompatible(candidate.durationMs, query.durationMs)
+    if (candidate.titles.isEmpty() || query.titles.isEmpty()) return false
+    if (candidate.titles.none { it in query.titles }) return false
+    if (candidate.artistAliases.isEmpty() || query.artistAliases.isEmpty()) return false
+    if (candidate.artistAliases.none { it in query.artistAliases }) return false
+    return durationCompatible(candidate.durationMs, query.durationMs, durationToleranceMs)
 }
 
-private fun durationCompatible(first: Long, second: Long): Boolean =
-    first <= 0L || second <= 0L || abs(first - second) <= DURATION_TOLERANCE_MS
+private fun durationCompatible(first: Long, second: Long, toleranceMs: Long): Boolean {
+    if (first <= 0L || second <= 0L) return true
+    val diff = if (first >= second) first - second else second - first
+    return diff <= toleranceMs
+}
 
 fun SongIdentity.matchKey(): String = SongTextNormalizer.artistKey(title, artist)
+
+fun SongIdentity.matchesPlaylistKey(rawKey: String): Boolean {
+    var delimiterIndex = rawKey.indexOf('|')
+    while (delimiterIndex >= 0) {
+        val titlePart = rawKey.substring(0, delimiterIndex)
+        val artistPart = rawKey.substring(delimiterIndex + 1)
+        if (titlePart.isNotBlank() && artistPart.isNotBlank() &&
+            SongIdentityMatcher.matches(
+                SongIdentity(title = titlePart, artist = artistPart),
+                this
+            )
+        ) {
+            return true
+        }
+        delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
+    }
+    return false
+}
+
+fun <T> SongAvailabilityIndex<T>.findByPlaylistKey(rawKey: String): T? {
+    var delimiterIndex = rawKey.indexOf('|')
+    while (delimiterIndex >= 0) {
+        val titlePart = rawKey.substring(0, delimiterIndex)
+        val artistPart = rawKey.substring(delimiterIndex + 1)
+        if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
+            val match = find(SongIdentity(title = titlePart, artist = artistPart))
+            if (match != null) return match
+        }
+        delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
+    }
+    return null
+}
 
 fun TrackEntity.toSongIdentity(): SongIdentity = SongIdentity(
     catalogId = spotifyTrackId,

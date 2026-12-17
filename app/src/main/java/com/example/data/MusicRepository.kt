@@ -754,7 +754,10 @@ class MusicRepository(
         val unlinked = listeningEventDao.getUnlinkedStreamEvents()
         if (unlinked.isEmpty()) return track
 
-        val eventIndex = SongAvailabilityIndex(unlinked) { it.toSongIdentity() }
+        val eventIndex = SongAvailabilityIndex(
+            items = unlinked,
+            durationToleranceMs = 15_000L
+        ) { it.toSongIdentity() }
         val matched = eventIndex.findAll(track.toSongIdentity())
         if (matched.isEmpty()) return track
 

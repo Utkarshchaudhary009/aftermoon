@@ -9,8 +9,10 @@ import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
 import com.example.data.matchKey
 import com.example.data.toSongIdentity
+import com.example.data.matchesPlaylistKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,6 +27,68 @@ class SongAvailabilityTest {
         assertEquals("a b", SongTextNormalizer.normalize("  A   B  "))
         assertEquals("ac dc", SongTextNormalizer.normalize("AC/DC"))
         assertEquals("(live)", SongTextNormalizer.normalize("（Live）"))
+        assertNotEquals(
+            SongTextNormalizer.normalize("が"),
+            SongTextNormalizer.normalize("か")
+        )
+        assertNotEquals(
+            SongTextNormalizer.normalize("का"),
+            SongTextNormalizer.normalize("क")
+        )
+    }
+
+    @Test
+    fun featuredCreditsMovedBetweenTitleAndArtistStillMatch() {
+        val index = SongAvailabilityIndex(
+            listOf(
+                TrackEntity(
+                    id = 1L,
+                    title = "Shared Song (feat. Guest)",
+                    artist = "Main Artist",
+                    durationMs = 200_000L,
+                    audioUri = "/music/a.flac"
+                )
+            )
+        ) { it.toSongIdentity() }
+
+        assertTrue(
+            index.contains(
+                SongIdentity(
+                    title = "Shared Song",
+                    artist = "Main Artist feat. Guest",
+                    durationMs = 201_000L
+                )
+            )
+        )
+    }
+
+    @Test
+    fun configurableDurationToleranceAndOverflowSafeComparison() {
+        val track = TrackEntity(
+            id = 1L,
+            title = "Song",
+            artist = "Artist",
+            durationMs = 200_000L,
+            audioUri = "/music/a.flac"
+        )
+        val relinkIndex = SongAvailabilityIndex(
+            items = listOf(track),
+            durationToleranceMs = 15_000L
+        ) { it.toSongIdentity() }
+
+        assertTrue(relinkIndex.contains(SongIdentity(title = "Song", artist = "Artist", durationMs = 210_000L)))
+        assertFalse(
+            SongAvailabilityIndex(listOf(track)) { it.toSongIdentity() }
+                .contains(SongIdentity(title = "Song", artist = "Artist", durationMs = Long.MAX_VALUE))
+        )
+    }
+
+    @Test
+    fun playlistKeyMatchingHandlesPipeInTitle() {
+        val identity = SongIdentity(title = "A|B", artist = "C")
+        assertTrue(identity.matchesPlaylistKey("a|b|c"))
+        assertTrue(identity.matchesPlaylistKey("A|B|C"))
+        assertFalse(identity.matchesPlaylistKey("a|c"))
     }
 
     @Test

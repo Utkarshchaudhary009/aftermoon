@@ -93,9 +93,10 @@ import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistSummary
 import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
+import com.example.data.SongIdentityMatcher
 import com.example.data.SongTextNormalizer
 import com.example.data.local.TrackEntity
-import com.example.data.matchKey
 import com.example.data.toSongIdentity
 import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
@@ -281,28 +282,27 @@ fun UnifiedSearchOverlay(
 
         val entries = mutableListOf<UnifiedSearchEntry>()
         val seenLocalIds = HashSet<Long>()
-        val seenNormKeys = HashSet<String>()
+        val seenCatalogIdentities = mutableListOf<SongIdentity>()
 
         localMatches.forEachIndexed { idx, track ->
             if (seenLocalIds.add(track.id)) {
-                seenNormKeys.add(track.toSongIdentity().matchKey())
                 entries += UnifiedSearchEntry.LocalEntry(track = track, localIndex = idx)
             }
         }
 
         onlineSongs.forEach { song ->
-            val normKey = song.toSongIdentity().matchKey()
-            val existingLocal = libraryIndex.find(song.toSongIdentity())
+            val songIdentity = song.toSongIdentity()
+            val existingLocal = libraryIndex.find(songIdentity)
             if (existingLocal != null) {
                 if (seenLocalIds.add(existingLocal.id)) {
-                    seenNormKeys.add(normKey)
                     val localIdx = allLibraryTracks.indexOfFirst { it.id == existingLocal.id }
                     entries += UnifiedSearchEntry.LocalEntry(
                         track = existingLocal,
                         localIndex = localIdx
                     )
                 }
-            } else if (seenNormKeys.add(normKey)) {
+            } else if (seenCatalogIdentities.none { SongIdentityMatcher.matches(it, songIdentity) }) {
+                seenCatalogIdentities.add(songIdentity)
                 entries += UnifiedSearchEntry.CatalogEntry(song = song)
             }
         }
