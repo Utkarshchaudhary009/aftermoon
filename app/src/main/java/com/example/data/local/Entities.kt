@@ -115,6 +115,7 @@ data class DownloadTaskEntity(
     val artist: String,
     val album: String = "",
     val releaseYear: String = "",
+    val durationMs: Long = 0L,
     val spotifyTrackId: String? = null,
     val spotifyCoverUrl: String? = null,
     val ytThumbnailUrl: String? = null,

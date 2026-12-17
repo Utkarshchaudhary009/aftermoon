@@ -5,6 +5,8 @@ import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
 import com.example.data.MusicRepository
+import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
 import com.example.data.api.AfterLifeApiRepository
 import com.example.data.api.OnlineTrack
 import com.example.data.local.DownloadStatus
@@ -13,6 +15,8 @@ import com.example.data.local.PlaybackPreferences
 import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.lyrics.LyricsParser
+import com.example.data.matchKey
+import com.example.data.toSongIdentity
 import com.example.data.lyrics.LyricsRepository
 import com.example.playback.StreamCacheManager
 import kotlinx.coroutines.CancellationException
@@ -195,19 +199,13 @@ class SongDownloadManager(
                 return
             }
 
-            val existingActive = musicRepository.downloadTaskDao.getAllTasksOnce().any { task ->
-                val isActive = task.status in setOf(
-                    DownloadStatus.QUEUED,
-                    DownloadStatus.RESOLVING,
-                    DownloadStatus.DOWNLOADING,
-                    DownloadStatus.TAGGING
-                )
-                if (!isActive) return@any false
-                (track.trackUrl.isNotBlank() && task.sourceUrl == track.trackUrl) ||
-                    (track.id.isNotBlank() && task.spotifyTrackId == track.id) ||
-                    (task.title.equals(track.title, ignoreCase = true) &&
-                        task.artist.equals(track.artists, ignoreCase = true))
-            }
+            val activeTasks = musicRepository.downloadTaskDao.getAllTasksOnce()
+                .filter { it.status in ACTIVE_DOWNLOAD_STATUSES }
+            val activeIndex = SongAvailabilityIndex(activeTasks) { it.toSongIdentity() }
+            val existingActive = activeIndex.contains(track.toSongIdentity()) ||
+                activeTasks.any { task ->
+                    track.trackUrl.isNotBlank() && task.sourceUrl == track.trackUrl
+                }
             if (existingActive) return
 
             val taskId = musicRepository.downloadTaskDao.insertTask(
@@ -217,6 +215,7 @@ class SongDownloadManager(
                     artist = track.artists,
                     album = track.albumName,
                     releaseYear = track.releaseYear,
+                    durationMs = track.durationMs.coerceAtLeast(0L),
                     spotifyTrackId = track.id,
                     spotifyCoverUrl = track.coverUrl,
                     status = DownloadStatus.QUEUED
@@ -239,23 +238,15 @@ class SongDownloadManager(
 
     private suspend fun isAlreadyInLocalLibrary(track: OnlineTrack): Boolean {
         val existing = musicRepository.getAllTracksOnce()
-        val normTitle = normalizeMatchKey(track.title)
-        val normArtist = normalizeMatchKey(track.artists)
-        return existing.any { local ->
-            (!local.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == track.id) ||
-                (normalizeMatchKey(local.title) == normTitle &&
-                    normalizeMatchKey(local.artist) == normArtist)
-        }
+        val index = SongAvailabilityIndex(existing) { it.toSongIdentity() }
+        return index.contains(track.toSongIdentity())
     }
 
     private fun buildDedupKey(track: OnlineTrack): String {
         val urlKey = track.trackUrl.trim().lowercase()
         if (urlKey.isNotBlank()) return urlKey
-        return "${normalizeMatchKey(track.title)}|${normalizeMatchKey(track.artists)}"
+        return track.toSongIdentity().matchKey()
     }
-
-    private fun normalizeMatchKey(raw: String): String =
-        raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
 
     fun enqueueRestoreByQuery(
         title: String,
@@ -263,21 +254,29 @@ class SongDownloadManager(
         album: String = "",
         releaseYear: String = "",
         trackId: String? = null,
-        coverUrl: String? = null
+        coverUrl: String? = null,
+        durationMs: Long = 0L
     ) {
-        val dedupKey = "restore|${normalizeMatchKey(title)}|${normalizeMatchKey(artist)}"
+        val identity = SongIdentity(
+            catalogId = trackId,
+            title = title,
+            artist = artist,
+            durationMs = durationMs
+        )
+        val dedupKey = "restore|${identity.matchKey()}"
         if (!inflightTrackKeys.add(dedupKey)) return
         scope.launch {
             var launched = false
             try {
+                val localTracks = musicRepository.getAllTracksOnce()
+                val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
+                if (localIndex.contains(identity)) return@launch
+
                 val activeTasks = musicRepository.downloadTaskDao.getAllTasksOnce()
-                val alreadyActive = activeTasks.any { existing ->
-                    existing.status != DownloadStatus.FAILED &&
-                        existing.status != DownloadStatus.COMPLETED &&
-                        normalizeMatchKey(existing.title) == normalizeMatchKey(title) &&
-                        normalizeMatchKey(existing.artist) == normalizeMatchKey(artist)
-                }
-                if (alreadyActive) return@launch
+                    .filter { it.status in ACTIVE_DOWNLOAD_STATUSES }
+                val activeIndex = SongAvailabilityIndex(activeTasks) { it.toSongIdentity() }
+                if (activeIndex.contains(identity)) return@launch
+
                 val taskId = musicRepository.downloadTaskDao.insertTask(
                     DownloadTaskEntity(
                         sourceUrl = "",
@@ -285,6 +284,7 @@ class SongDownloadManager(
                         artist = artist,
                         album = album,
                         releaseYear = releaseYear,
+                        durationMs = durationMs.coerceAtLeast(0L),
                         spotifyTrackId = trackId,
                         spotifyCoverUrl = coverUrl,
                         status = DownloadStatus.QUEUED
@@ -317,7 +317,7 @@ class SongDownloadManager(
                     artists = task.artist,
                     albumName = task.album,
                     releaseYear = task.releaseYear,
-                    durationMs = 0L,
+                    durationMs = task.durationMs.coerceAtLeast(0L),
                     explicit = false,
                     coverUrl = task.spotifyCoverUrl ?: task.ytThumbnailUrl,
                     trackUrl = task.sourceUrl
@@ -406,7 +406,7 @@ class SongDownloadManager(
                 artists = task.artist,
                 albumName = task.album,
                 releaseYear = task.releaseYear,
-                durationMs = 0L,
+                durationMs = task.durationMs.coerceAtLeast(0L),
                 explicit = false,
                 coverUrl = task.spotifyCoverUrl ?: task.ytThumbnailUrl,
                 trackUrl = task.sourceUrl
@@ -811,6 +811,12 @@ class SongDownloadManager(
     companion object {
         private const val TAG = "SongDownloadManager"
         const val MAX_CONCURRENT_DOWNLOADS = 1
+        private val ACTIVE_DOWNLOAD_STATUSES = setOf(
+            DownloadStatus.QUEUED,
+            DownloadStatus.RESOLVING,
+            DownloadStatus.DOWNLOADING,
+            DownloadStatus.TAGGING
+        )
         private const val PROGRESS_MIN_PERCENT_DELTA = 8
         private const val PROGRESS_MIN_INTERVAL_MS = 500L
         private val VALID_AUDIO_EXTENSIONS = setOf("flac", "m4a", "mp3", "ogg", "opus", "wav", "aac", "aiff")

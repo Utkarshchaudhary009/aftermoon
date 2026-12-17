@@ -754,23 +754,8 @@ class MusicRepository(
         val unlinked = listeningEventDao.getUnlinkedStreamEvents()
         if (unlinked.isEmpty()) return track
 
-        val catalogId = track.spotifyTrackId?.trim()?.takeIf { it.isNotBlank() }
-        val normTitle = normalizeIdentityToken(track.title)
-        val primaryArtist = extractPrimaryArtistToken(track.artist)
-
-        val matched = unlinked.filter { ev ->
-            val evCatalogId = ev.spotifyTrackId?.trim()?.takeIf { it.isNotBlank() }
-            if (catalogId != null && evCatalogId != null) {
-                evCatalogId == catalogId
-            } else {
-                val titleMatches = normTitle.isNotBlank() && normalizeIdentityToken(ev.title) == normTitle
-                val artistMatches = primaryArtist.isNotBlank() &&
-                    extractPrimaryArtistToken(ev.artist) == primaryArtist
-                val durationCompatible = track.durationMs <= 0L || ev.trackDurationMs <= 0L ||
-                    kotlin.math.abs(track.durationMs - ev.trackDurationMs) <= 15_000L
-                titleMatches && artistMatches && durationCompatible
-            }
-        }
+        val eventIndex = SongAvailabilityIndex(unlinked) { it.toSongIdentity() }
+        val matched = eventIndex.findAll(track.toSongIdentity())
         if (matched.isEmpty()) return track
 
         listeningEventDao.relinkEventsToTrack(matched.map { it.id }, track.id)

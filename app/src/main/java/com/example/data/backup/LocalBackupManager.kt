@@ -6,11 +6,15 @@ import android.util.JsonReader
 import android.util.JsonToken
 import android.util.JsonWriter
 import com.example.data.MusicRepository
+import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
+import com.example.data.SongTextNormalizer
 import com.example.data.discovery.AfterLifeWrappedEngine
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
 import com.example.data.local.TrackEntity
 import com.example.data.local.WrappedMonthlyRollupEntity
+import com.example.data.toSongIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -140,7 +144,7 @@ class LocalBackupManager(
                         writer.name("trackKeys")
                         writer.beginArray()
                         pTracks.forEach { t ->
-                            writer.value("${t.title.trim().lowercase()}|${t.artist.trim().lowercase()}")
+                            writer.value(SongTextNormalizer.artistKey(t.title, t.artist))
                         }
                         writer.endArray()
                         writer.endObject()
@@ -402,17 +406,11 @@ class LocalBackupManager(
 
             // Merge track favorites, stats & lyrics; collect tracks missing on device
             val localTracks = musicRepository.getAllTracksWithLyricsOnce()
-            val localByKey = mutableMapOf<String, TrackEntity>()
-            val localByCatalog = mutableMapOf<String, TrackEntity>()
-            localTracks.forEach { t ->
-                localByKey[trackKey(t.title, t.artist)] = t
-                t.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { localByCatalog[it] = t }
-            }
+            val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
 
             val missingTracks = mutableListOf<BackupTrackRecord>()
             for (record in parsedTracks) {
-                val localMatch = record.itunesTrackId?.let { localByCatalog[it] }
-                    ?: localByKey[trackKey(record.title, record.artist)]
+                val localMatch = localIndex.find(record.toSongIdentity())
                 if (localMatch != null) {
                     if (record.favorite && !localMatch.isFavorite) {
                         musicRepository.setFavorite(localMatch.id, true)
@@ -460,7 +458,9 @@ class LocalBackupManager(
                         for (rawKey in playlist.trackKeys) {
                             val parts = rawKey.split("|", limit = 2)
                             if (parts.size < 2) continue
-                            val matched = localByKey[trackKey(parts[0], parts[1])] ?: continue
+                            val matched = localIndex.find(
+                                SongIdentity(title = parts[0], artist = parts[1])
+                            ) ?: continue
                             if (existingTrackIds.add(matched.id)) {
                                 musicRepository.addTrackToPlaylist(targetPlaylistId, matched.id)
                             }
@@ -894,9 +894,6 @@ class LocalBackupManager(
 
     private fun JsonReader.nextSafeInt(default: Int): Int = nextNullableInt() ?: default
     private fun JsonReader.nextSafeLong(default: Long): Long = nextNullableLong() ?: default
-
-    private fun trackKey(title: String, artist: String): String =
-        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
 
     companion object {
         const val SCHEMA_VERSION = 2
