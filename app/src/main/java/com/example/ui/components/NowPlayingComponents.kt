@@ -124,6 +124,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -133,6 +134,7 @@ import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
 import com.example.data.lyrics.LyricsParser
 import com.example.playback.PlaybackUiState
+import com.example.ui.theme.ArtworkDynamicPalette
 import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.SlateMuted
 import com.example.ui.theme.rememberArtworkDynamicPalette
@@ -507,6 +509,28 @@ fun FullScreenNowPlayingSheet(
     }
 
     var lastSkipDirection by remember { mutableIntStateOf(1) }
+    val handleTogglePlayPause: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onTogglePlayPause()
+    }
+    val handleSkipPrevious: () -> Unit = {
+        lastSkipDirection = -1
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSkipPrevious()
+    }
+    val handleSkipNext: () -> Unit = {
+        lastSkipDirection = 1
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSkipNext()
+    }
+    val handleToggleShuffle: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onToggleShuffle()
+    }
+    val handleCycleRepeat: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onCycleRepeat()
+    }
     val heroDragOffsetX = remember { Animatable(0f) }
     val heroDragMaxPx = remember(density) { with(density) { 128.dp.toPx() } }
     val heroSkipThresholdPx = remember(density) { with(density) { 70.dp.toPx() } }
@@ -601,7 +625,6 @@ fun FullScreenNowPlayingSheet(
                 parsedLyrics.lines.firstOrNull { it.text.isNotBlank() }?.text
             }
             val isCustomSpeed = abs(playbackState.playbackSpeed - 1.0f) > 0.01f
-            val isSleepTimerActive = playbackState.sleepTimerRemainingMs != null || playbackState.sleepTimerEndOfTrack
             val artworkScale by animateFloatAsState(
                 targetValue = if (playbackState.isPlaying) 1f else 0.93f,
                 animationSpec = spring(
@@ -740,106 +763,47 @@ fun FullScreenNowPlayingSheet(
 
                                     Spacer(Modifier.height(12.dp))
 
-                                    AudioWaveformSeekBar(
-                                        seedKey = track.id,
-                                        progress = sliderValue,
+                                    NowPlayingSeekSection(
+                                        trackId = track.id,
+                                        sliderValue = sliderValue,
                                         isPlaying = playbackState.isPlaying,
-                                        activeColor = dynamicPalette.accent,
-                                        inactiveColor = dynamicPalette.waveformInactive,
-                                        onProgressChange = {
-                                            isScrubbing = true
-                                            scrubPosition = it
-                                        },
-                                        onProgressChangeFinished = { finalFraction ->
+                                        displayedPositionMs = displayedPositionMs,
+                                        durationMs = durationMs,
+                                        dynamicPalette = dynamicPalette,
+                                        onScrubChanged = { isScrubbing = true; scrubPosition = it },
+                                        onScrubFinished = { finalFraction ->
                                             onSeekTo((finalFraction * durationMs).toLong())
                                             isScrubbing = false
-                                        }
+                                        },
+                                        isCustomSpeed = isCustomSpeed,
+                                        playbackSpeed = playbackState.playbackSpeed,
+                                        sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
+                                        sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
+                                        onTapSpeed = { showSpeedDialog = true },
+                                        onTapTimer = { showTimerDialog = true },
+                                        showStatusPills = false,
+                                        timeRowTopPadding = 4.dp
                                     )
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = formatDuration(displayedPositionMs),
-                                            style = MonoNumericStyle,
-                                            color = dynamicPalette.onBackgroundMuted
-                                        )
-                                        Text(
-                                            text = formatDuration(playbackState.durationMs),
-                                            style = MonoNumericStyle,
-                                            color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.85f)
-                                        )
-                                    }
 
                                     Spacer(Modifier.height(10.dp))
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        SkipNudgeIconButton(
-                                            icon = Icons.Filled.SkipPrevious,
-                                            contentDescription = stringResource(R.string.cd_previous),
-                                            tint = dynamicPalette.onBackground,
-                                            nudgeDirection = -1f,
-                                            iconSize = 28.dp,
-                                            onClick = {
-                                                lastSkipDirection = -1
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSkipPrevious()
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("now_playing_previous")
-                                        )
-
-                                        val landscapeLyricsPlayInteraction = remember { MutableInteractionSource() }
-                                        Surface(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onTogglePlayPause()
-                                            },
-                                            shape = CircleShape,
-                                            color = dynamicPalette.accent,
-                                            shadowElevation = 6.dp,
-                                            interactionSource = landscapeLyricsPlayInteraction,
-                                            modifier = Modifier
-                                                .size(56.dp)
-                                                .tactilePressScale(landscapeLyricsPlayInteraction, pressedScale = 0.90f)
-                                                .testTag("now_playing_play_pause")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                AnimatedPlayPauseIcon(
-                                                    isPlaying = playbackState.isPlaying,
-                                                    isBuffering = playbackState.isBuffering,
-                                                    tint = dynamicPalette.onAccent,
-                                                    iconSize = 28.dp,
-                                                    spinnerSize = 24.dp,
-                                                    strokeWidth = 2.4.dp
-                                                )
-                                            }
-                                        }
-
-                                        SkipNudgeIconButton(
-                                            icon = Icons.Filled.SkipNext,
-                                            contentDescription = stringResource(R.string.cd_next),
-                                            tint = dynamicPalette.onBackground,
-                                            nudgeDirection = 1f,
-                                            iconSize = 28.dp,
-                                            onClick = {
-                                                lastSkipDirection = 1
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSkipNext()
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("now_playing_next")
-                                        )
-                                    }
+                                    NowPlayingTransportRow(
+                                        playbackState = playbackState,
+                                        dynamicPalette = dynamicPalette,
+                                        onTogglePlayPause = handleTogglePlayPause,
+                                        onSkipPrevious = handleSkipPrevious,
+                                        onSkipNext = handleSkipNext,
+                                        onToggleShuffle = handleToggleShuffle,
+                                        onCycleRepeat = handleCycleRepeat,
+                                        skipIconSize = 28.dp,
+                                        skipButtonSize = 48.dp,
+                                        playButtonSize = 56.dp,
+                                        playIconSize = 28.dp,
+                                        spinnerSize = 24.dp,
+                                        playStrokeWidth = 2.4.dp,
+                                        playShadowElevation = 6.dp,
+                                        showModeToggles = false
+                                    )
 
                                     Spacer(Modifier.height(10.dp))
 
@@ -1099,151 +1063,46 @@ fun FullScreenNowPlayingSheet(
 
                                     Spacer(Modifier.height(14.dp))
 
-                                    AudioWaveformSeekBar(
-                                        seedKey = track.id,
-                                        progress = sliderValue,
+                                    NowPlayingSeekSection(
+                                        trackId = track.id,
+                                        sliderValue = sliderValue,
                                         isPlaying = playbackState.isPlaying,
-                                        activeColor = dynamicPalette.accent,
-                                        inactiveColor = dynamicPalette.waveformInactive,
-                                        onProgressChange = {
-                                            isScrubbing = true
-                                            scrubPosition = it
-                                        },
-                                        onProgressChangeFinished = { finalFraction ->
+                                        displayedPositionMs = displayedPositionMs,
+                                        durationMs = durationMs,
+                                        dynamicPalette = dynamicPalette,
+                                        onScrubChanged = { isScrubbing = true; scrubPosition = it },
+                                        onScrubFinished = { finalFraction ->
                                             onSeekTo((finalFraction * durationMs).toLong())
                                             isScrubbing = false
-                                        }
+                                        },
+                                        isCustomSpeed = isCustomSpeed,
+                                        playbackSpeed = playbackState.playbackSpeed,
+                                        sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
+                                        sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
+                                        onTapSpeed = { showSpeedDialog = true },
+                                        onTapTimer = { showTimerDialog = true },
+                                        timeRowTopPadding = 4.dp
                                     )
-
-                                    Spacer(Modifier.height(4.dp))
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = formatDuration(displayedPositionMs),
-                                            style = MonoNumericStyle,
-                                            color = dynamicPalette.onBackgroundMuted
-                                        )
-                                        if (isCustomSpeed || isSleepTimerActive) {
-                                            ActivePlaybackStatusPills(
-                                                playbackSpeed = playbackState.playbackSpeed,
-                                                isCustomSpeed = isCustomSpeed,
-                                                sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
-                                                sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
-                                                contentColor = dynamicPalette.onBackground,
-                                                pillContainerColor = dynamicPalette.onBackground.copy(alpha = 0.12f),
-                                                onTapSpeed = { showSpeedDialog = true },
-                                                onTapTimer = { showTimerDialog = true }
-                                            )
-                                        }
-                                        Text(
-                                            text = formatDuration(playbackState.durationMs),
-                                            style = MonoNumericStyle,
-                                            color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.85f)
-                                        )
-                                    }
 
                                     Spacer(Modifier.height(14.dp))
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        NowPlayingToggleModeButton(
-                                            icon = Icons.Filled.Shuffle,
-                                            contentDescription = stringResource(R.string.cd_shuffle),
-                                            isActive = playbackState.shuffleEnabled,
-                                            activeTint = dynamicPalette.accent,
-                                            inactiveTint = dynamicPalette.onBackgroundMuted,
-                                            iconSize = 21.dp,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onToggleShuffle()
-                                            },
-                                            modifier = Modifier.testTag("now_playing_shuffle")
-                                        )
-
-                                        SkipNudgeIconButton(
-                                            icon = Icons.Filled.SkipPrevious,
-                                            contentDescription = stringResource(R.string.cd_previous),
-                                            tint = dynamicPalette.onBackground,
-                                            nudgeDirection = -1f,
-                                            iconSize = 30.dp,
-                                            onClick = {
-                                                lastSkipDirection = -1
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSkipPrevious()
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("now_playing_previous")
-                                        )
-
-                                        val landscapePlayInteraction = remember { MutableInteractionSource() }
-                                        Surface(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onTogglePlayPause()
-                                            },
-                                            shape = CircleShape,
-                                            color = dynamicPalette.accent,
-                                            shadowElevation = 8.dp,
-                                            interactionSource = landscapePlayInteraction,
-                                            modifier = Modifier
-                                                .size(60.dp)
-                                                .tactilePressScale(landscapePlayInteraction, pressedScale = 0.90f)
-                                                .testTag("now_playing_play_pause")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                AnimatedPlayPauseIcon(
-                                                    isPlaying = playbackState.isPlaying,
-                                                    isBuffering = playbackState.isBuffering,
-                                                    tint = dynamicPalette.onAccent,
-                                                    iconSize = 29.dp,
-                                                    spinnerSize = 24.dp,
-                                                    strokeWidth = 2.6.dp
-                                                )
-                                            }
-                                        }
-
-                                        SkipNudgeIconButton(
-                                            icon = Icons.Filled.SkipNext,
-                                            contentDescription = stringResource(R.string.cd_next),
-                                            tint = dynamicPalette.onBackground,
-                                            nudgeDirection = 1f,
-                                            iconSize = 30.dp,
-                                            onClick = {
-                                                lastSkipDirection = 1
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSkipNext()
-                                            },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("now_playing_next")
-                                        )
-
-                                        NowPlayingToggleModeButton(
-                                            icon = if (playbackState.repeatMode == RepeatModeState.ONE) {
-                                                Icons.Filled.RepeatOne
-                                            } else {
-                                                Icons.Filled.Repeat
-                                            },
-                                            contentDescription = stringResource(R.string.cd_repeat),
-                                            isActive = playbackState.repeatMode != RepeatModeState.OFF,
-                                            activeTint = dynamicPalette.accent,
-                                            inactiveTint = dynamicPalette.onBackgroundMuted,
-                                            iconSize = 21.dp,
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onCycleRepeat()
-                                            },
-                                            modifier = Modifier.testTag("now_playing_repeat")
-                                        )
-                                    }
+                                    NowPlayingTransportRow(
+                                        playbackState = playbackState,
+                                        dynamicPalette = dynamicPalette,
+                                        onTogglePlayPause = handleTogglePlayPause,
+                                        onSkipPrevious = handleSkipPrevious,
+                                        onSkipNext = handleSkipNext,
+                                        onToggleShuffle = handleToggleShuffle,
+                                        onCycleRepeat = handleCycleRepeat,
+                                        skipIconSize = 30.dp,
+                                        skipButtonSize = 48.dp,
+                                        playButtonSize = 60.dp,
+                                        playIconSize = 29.dp,
+                                        spinnerSize = 24.dp,
+                                        playStrokeWidth = 2.6.dp,
+                                        playShadowElevation = 8.dp,
+                                        modeIconSize = 21.dp
+                                    )
 
                                     Spacer(Modifier.height(12.dp))
 
@@ -1587,151 +1446,46 @@ fun FullScreenNowPlayingSheet(
 
                         Spacer(Modifier.height(26.dp))
 
-                        AudioWaveformSeekBar(
-                            seedKey = track.id,
-                            progress = sliderValue,
+                        NowPlayingSeekSection(
+                            trackId = track.id,
+                            sliderValue = sliderValue,
                             isPlaying = playbackState.isPlaying,
-                            activeColor = dynamicPalette.accent,
-                            inactiveColor = dynamicPalette.waveformInactive,
-                            onProgressChange = {
-                                isScrubbing = true
-                                scrubPosition = it
-                            },
-                            onProgressChangeFinished = { finalFraction ->
+                            displayedPositionMs = displayedPositionMs,
+                            durationMs = durationMs,
+                            dynamicPalette = dynamicPalette,
+                            onScrubChanged = { isScrubbing = true; scrubPosition = it },
+                            onScrubFinished = { finalFraction ->
                                 onSeekTo((finalFraction * durationMs).toLong())
                                 isScrubbing = false
-                            }
+                            },
+                            isCustomSpeed = isCustomSpeed,
+                            playbackSpeed = playbackState.playbackSpeed,
+                            sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
+                            sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
+                            onTapSpeed = { showSpeedDialog = true },
+                            onTapTimer = { showTimerDialog = true },
+                            timeRowTopPadding = 6.dp
                         )
-
-                        Spacer(Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatDuration(displayedPositionMs),
-                                style = MonoNumericStyle,
-                                color = dynamicPalette.onBackgroundMuted
-                            )
-                            if (isCustomSpeed || isSleepTimerActive) {
-                                ActivePlaybackStatusPills(
-                                    playbackSpeed = playbackState.playbackSpeed,
-                                    isCustomSpeed = isCustomSpeed,
-                                    sleepTimerRemainingMs = playbackState.sleepTimerRemainingMs,
-                                    sleepTimerEndOfTrack = playbackState.sleepTimerEndOfTrack,
-                                    contentColor = dynamicPalette.onBackground,
-                                    pillContainerColor = dynamicPalette.onBackground.copy(alpha = 0.12f),
-                                    onTapSpeed = { showSpeedDialog = true },
-                                    onTapTimer = { showTimerDialog = true }
-                                )
-                            }
-                            Text(
-                                text = formatDuration(playbackState.durationMs),
-                                style = MonoNumericStyle,
-                                color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.85f)
-                            )
-                        }
 
                         Spacer(Modifier.height(26.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            NowPlayingToggleModeButton(
-                                icon = Icons.Filled.Shuffle,
-                                contentDescription = stringResource(R.string.cd_shuffle),
-                                isActive = playbackState.shuffleEnabled,
-                                activeTint = dynamicPalette.accent,
-                                inactiveTint = dynamicPalette.onBackgroundMuted,
-                                iconSize = 22.dp,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleShuffle()
-                                },
-                                modifier = Modifier.testTag("now_playing_shuffle")
-                            )
-
-                            SkipNudgeIconButton(
-                                icon = Icons.Filled.SkipPrevious,
-                                contentDescription = stringResource(R.string.cd_previous),
-                                tint = dynamicPalette.onBackground,
-                                nudgeDirection = -1f,
-                                iconSize = 32.dp,
-                                onClick = {
-                                    lastSkipDirection = -1
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSkipPrevious()
-                                },
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .testTag("now_playing_previous")
-                            )
-
-                            val portraitPlayInteraction = remember { MutableInteractionSource() }
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onTogglePlayPause()
-                                },
-                                shape = CircleShape,
-                                color = dynamicPalette.accent,
-                                shadowElevation = 8.dp,
-                                interactionSource = portraitPlayInteraction,
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .tactilePressScale(portraitPlayInteraction, pressedScale = 0.90f)
-                                    .testTag("now_playing_play_pause")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    AnimatedPlayPauseIcon(
-                                        isPlaying = playbackState.isPlaying,
-                                        isBuffering = playbackState.isBuffering,
-                                        tint = dynamicPalette.onAccent,
-                                        iconSize = 32.dp,
-                                        spinnerSize = 28.dp,
-                                        strokeWidth = 2.8.dp
-                                    )
-                                }
-                            }
-
-                            SkipNudgeIconButton(
-                                icon = Icons.Filled.SkipNext,
-                                contentDescription = stringResource(R.string.cd_next),
-                                tint = dynamicPalette.onBackground,
-                                nudgeDirection = 1f,
-                                iconSize = 32.dp,
-                                onClick = {
-                                    lastSkipDirection = 1
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSkipNext()
-                                },
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .testTag("now_playing_next")
-                            )
-
-                            NowPlayingToggleModeButton(
-                                icon = if (playbackState.repeatMode == RepeatModeState.ONE) {
-                                    Icons.Filled.RepeatOne
-                                } else {
-                                    Icons.Filled.Repeat
-                                },
-                                contentDescription = stringResource(R.string.cd_repeat),
-                                isActive = playbackState.repeatMode != RepeatModeState.OFF,
-                                activeTint = dynamicPalette.accent,
-                                inactiveTint = dynamicPalette.onBackgroundMuted,
-                                iconSize = 22.dp,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onCycleRepeat()
-                                },
-                                modifier = Modifier.testTag("now_playing_repeat")
-                            )
-                        }
+                        NowPlayingTransportRow(
+                            playbackState = playbackState,
+                            dynamicPalette = dynamicPalette,
+                            onTogglePlayPause = handleTogglePlayPause,
+                            onSkipPrevious = handleSkipPrevious,
+                            onSkipNext = handleSkipNext,
+                            onToggleShuffle = handleToggleShuffle,
+                            onCycleRepeat = handleCycleRepeat,
+                            skipIconSize = 32.dp,
+                            skipButtonSize = 52.dp,
+                            playButtonSize = 68.dp,
+                            playIconSize = 32.dp,
+                            spinnerSize = 28.dp,
+                            playStrokeWidth = 2.8.dp,
+                            playShadowElevation = 8.dp,
+                            modeIconSize = 22.dp
+                        )
 
                         Spacer(Modifier.height(22.dp))
 
@@ -2157,47 +1911,13 @@ fun FullScreenNowPlayingSheet(
                             items = upcomingEntries,
                             key = { _, pair -> "queue_next_${pair.first}_${pair.second.id}" }
                         ) { _, (originalIndex, item) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onJumpToQueueIndex(originalIndex) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AlbumArtwork(
-                                    localPath = item.coverArtPath,
-                                    size = 44.dp,
-                                    cornerRadius = 11.dp,
-                                    fallbackSeed = item.title
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = item.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(onClick = { onRemoveFromQueue(originalIndex) }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Remove from queue",
-                                        tint = SlateMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                            QueueTrackRow(
+                                track = item,
+                                titleColor = MaterialTheme.colorScheme.onSurface,
+                                onClick = { onJumpToQueueIndex(originalIndex) },
+                                onRemove = { onRemoveFromQueue(originalIndex) },
+                                modifier = Modifier.animateItem()
+                            )
                         }
                     }
 
@@ -2228,47 +1948,13 @@ fun FullScreenNowPlayingSheet(
                             items = earlierEntries,
                             key = { _, pair -> "queue_earlier_${pair.first}_${pair.second.id}" }
                         ) { _, (originalIndex, item) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onJumpToQueueIndex(originalIndex) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AlbumArtwork(
-                                    localPath = item.coverArtPath,
-                                    size = 44.dp,
-                                    cornerRadius = 11.dp,
-                                    fallbackSeed = item.title
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = item.artist,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(onClick = { onRemoveFromQueue(originalIndex) }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Remove from queue",
-                                        tint = SlateMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                            QueueTrackRow(
+                                track = item,
+                                titleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                onClick = { onJumpToQueueIndex(originalIndex) },
+                                onRemove = { onRemoveFromQueue(originalIndex) },
+                                modifier = Modifier.animateItem()
+                            )
                         }
                     }
 
@@ -2503,6 +2189,215 @@ private fun MinimalOptionRow(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingSeekSection(
+    trackId: Long,
+    sliderValue: Float,
+    isPlaying: Boolean,
+    displayedPositionMs: Long,
+    durationMs: Long,
+    dynamicPalette: ArtworkDynamicPalette,
+    onScrubChanged: (Float) -> Unit,
+    onScrubFinished: (Float) -> Unit,
+    isCustomSpeed: Boolean,
+    playbackSpeed: Float,
+    sleepTimerRemainingMs: Long?,
+    sleepTimerEndOfTrack: Boolean,
+    onTapSpeed: () -> Unit,
+    onTapTimer: () -> Unit,
+    showStatusPills: Boolean = true,
+    timeRowTopPadding: Dp = 0.dp
+) {
+    AudioWaveformSeekBar(
+        seedKey = trackId,
+        progress = sliderValue,
+        isPlaying = isPlaying,
+        activeColor = dynamicPalette.accent,
+        inactiveColor = dynamicPalette.waveformInactive,
+        onProgressChange = onScrubChanged,
+        onProgressChangeFinished = onScrubFinished
+    )
+    Spacer(Modifier.height(timeRowTopPadding))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = formatDuration(displayedPositionMs),
+            style = MonoNumericStyle,
+            color = dynamicPalette.onBackgroundMuted
+        )
+        if (showStatusPills && (isCustomSpeed || sleepTimerRemainingMs != null || sleepTimerEndOfTrack)) {
+            ActivePlaybackStatusPills(
+                playbackSpeed = playbackSpeed,
+                isCustomSpeed = isCustomSpeed,
+                sleepTimerRemainingMs = sleepTimerRemainingMs,
+                sleepTimerEndOfTrack = sleepTimerEndOfTrack,
+                contentColor = dynamicPalette.onBackground,
+                pillContainerColor = dynamicPalette.onBackground.copy(alpha = 0.12f),
+                onTapSpeed = onTapSpeed,
+                onTapTimer = onTapTimer
+            )
+        }
+        Text(
+            text = formatDuration(durationMs),
+            style = MonoNumericStyle,
+            color = dynamicPalette.onBackgroundMuted.copy(alpha = 0.85f)
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingTransportRow(
+    playbackState: PlaybackUiState,
+    dynamicPalette: ArtworkDynamicPalette,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    skipIconSize: Dp,
+    skipButtonSize: Dp,
+    playButtonSize: Dp,
+    playIconSize: Dp,
+    spinnerSize: Dp,
+    playStrokeWidth: Dp,
+    playShadowElevation: Dp,
+    modeIconSize: Dp = 21.dp,
+    showModeToggles: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (showModeToggles) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showModeToggles) {
+            NowPlayingToggleModeButton(
+                icon = Icons.Filled.Shuffle,
+                contentDescription = stringResource(R.string.cd_shuffle),
+                isActive = playbackState.shuffleEnabled,
+                activeTint = dynamicPalette.accent,
+                inactiveTint = dynamicPalette.onBackgroundMuted,
+                iconSize = modeIconSize,
+                onClick = onToggleShuffle,
+                modifier = Modifier.testTag("now_playing_shuffle")
+            )
+        }
+        SkipNudgeIconButton(
+            icon = Icons.Filled.SkipPrevious,
+            contentDescription = stringResource(R.string.cd_previous),
+            tint = dynamicPalette.onBackground,
+            nudgeDirection = -1f,
+            iconSize = skipIconSize,
+            onClick = onSkipPrevious,
+            modifier = Modifier
+                .size(skipButtonSize)
+                .testTag("now_playing_previous")
+        )
+        Surface(
+            onClick = onTogglePlayPause,
+            shape = CircleShape,
+            color = dynamicPalette.accent,
+            shadowElevation = playShadowElevation,
+            interactionSource = interactionSource,
+            modifier = Modifier
+                .size(playButtonSize)
+                .tactilePressScale(interactionSource, pressedScale = 0.90f)
+                .testTag("now_playing_play_pause")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AnimatedPlayPauseIcon(
+                    isPlaying = playbackState.isPlaying,
+                    isBuffering = playbackState.isBuffering,
+                    tint = dynamicPalette.onAccent,
+                    iconSize = playIconSize,
+                    spinnerSize = spinnerSize,
+                    strokeWidth = playStrokeWidth
+                )
+            }
+        }
+        SkipNudgeIconButton(
+            icon = Icons.Filled.SkipNext,
+            contentDescription = stringResource(R.string.cd_next),
+            tint = dynamicPalette.onBackground,
+            nudgeDirection = 1f,
+            iconSize = skipIconSize,
+            onClick = onSkipNext,
+            modifier = Modifier
+                .size(skipButtonSize)
+                .testTag("now_playing_next")
+        )
+        if (showModeToggles) {
+            NowPlayingToggleModeButton(
+                icon = if (playbackState.repeatMode == RepeatModeState.ONE) {
+                    Icons.Filled.RepeatOne
+                } else {
+                    Icons.Filled.Repeat
+                },
+                contentDescription = stringResource(R.string.cd_repeat),
+                isActive = playbackState.repeatMode != RepeatModeState.OFF,
+                activeTint = dynamicPalette.accent,
+                inactiveTint = dynamicPalette.onBackgroundMuted,
+                iconSize = modeIconSize,
+                onClick = onCycleRepeat,
+                modifier = Modifier.testTag("now_playing_repeat")
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueTrackRow(
+    track: TrackEntity,
+    titleColor: Color,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AlbumArtwork(
+            localPath = track.coverArtPath,
+            size = 44.dp,
+            cornerRadius = 11.dp,
+            fallbackSeed = track.title
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Remove from queue",
+                tint = SlateMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

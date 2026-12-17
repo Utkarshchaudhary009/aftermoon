@@ -68,17 +68,7 @@ data class ListeningInsightsSnapshot(
         get() = totalSessions > 0 || totalListenTimeMs > 0L || topSongs.isNotEmpty() || topArtists.isNotEmpty()
 
     val formattedListenTime: String
-        get() {
-            val totalMinutes = (totalListenTimeMs / 60_000L).coerceAtLeast(0L)
-            return when {
-                totalMinutes < 60L -> "${totalMinutes}m"
-                else -> {
-                    val hrs = totalMinutes / 60L
-                    val mins = totalMinutes % 60L
-                    if (mins == 0L) "${hrs}h" else "${hrs}h ${mins}m"
-                }
-            }
-        }
+        get() = formatListenDurationMs(totalListenTimeMs)
 }
 
 object ListeningInsightsEngine {

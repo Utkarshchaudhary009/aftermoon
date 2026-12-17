@@ -72,13 +72,13 @@ import com.example.ui.components.SignInMilestone
 import com.example.ui.components.SignInMilestonePrompt
 import com.example.ui.components.formatByteSize
 import com.example.ui.components.prefetchArtworkUrls
+import com.example.data.cloud.firestoreCause
 import com.example.ui.theme.ArtworkSwatchCache
 import com.example.ui.theme.preloadArtworkPalette
 import com.example.util.AppMemorySnapshot
 import com.example.util.ArtistCreditParser
 import com.example.util.MemoryBudgetProvider
 import com.example.util.MemoryMonitor
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -86,6 +86,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -293,59 +294,42 @@ class AfterLifeViewModel(
 
     // --- Real-Time Firestore Cloud Sync Streams (Strictly Gated: Never queried when signed out) ---
 
-    val cloudProfileState: StateFlow<UiLoadState<CloudUserProfile?>> =
-        if (currentUserId.isNullOrBlank()) {
-            MutableStateFlow(UiLoadState.Idle)
-        } else {
-            cloudSyncRepository.observeUserProfile(currentUserId)
-                .map<CloudUserProfile?, UiLoadState<CloudUserProfile?>> { UiLoadState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing cloud profile", rootError)
-                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync profile"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
-        }
+    private fun <T> observeCloudState(
+        source: () -> Flow<T>,
+        label: String,
+        fallbackMessage: String
+    ): StateFlow<UiLoadState<T>> {
+        val userId = currentUserId
+        if (userId.isNullOrBlank()) return MutableStateFlow(UiLoadState.Idle)
+        return source()
+            .map<T, UiLoadState<T>> { UiLoadState.Success(it) }
+            .catch { error ->
+                val firestoreError = error.firestoreCause()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing $label", rootError)
+                emit(UiLoadState.Error(rootError.message ?: fallbackMessage))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
+    }
 
-    val cloudPlaylistsState: StateFlow<UiLoadState<List<CloudPlaylist>>> =
-        if (currentUserId.isNullOrBlank()) {
-            MutableStateFlow(UiLoadState.Idle)
-        } else {
-            cloudSyncRepository.observeCloudPlaylists(currentUserId)
-                .map<List<CloudPlaylist>, UiLoadState<List<CloudPlaylist>>> { UiLoadState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing cloud playlists", rootError)
-                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync playlists"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
-        }
+    val cloudProfileState: StateFlow<UiLoadState<CloudUserProfile?>> = observeCloudState(
+        source = { cloudSyncRepository.observeUserProfile(currentUserId.orEmpty()) },
+        label = "cloud profile",
+        fallbackMessage = "Failed to sync profile"
+    )
 
-    val cloudTracksState: StateFlow<UiLoadState<List<CloudSavedTrack>>> =
-        if (currentUserId.isNullOrBlank()) {
-            MutableStateFlow(UiLoadState.Idle)
-        } else {
-            cloudSyncRepository.observeCloudSavedTracks(currentUserId)
-                .map<List<CloudSavedTrack>, UiLoadState<List<CloudSavedTrack>>> { UiLoadState.Success(it) }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val rootError = firestoreError ?: error
-                    Log.w(TAG, "Error observing cloud saved tracks", rootError)
-                    emit(UiLoadState.Error(rootError.message ?: "Failed to sync saved tracks"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiLoadState.Loading)
-        }
+    val cloudPlaylistsState: StateFlow<UiLoadState<List<CloudPlaylist>>> = observeCloudState(
+        source = { cloudSyncRepository.observeCloudPlaylists(currentUserId.orEmpty()) },
+        label = "cloud playlists",
+        fallbackMessage = "Failed to sync playlists"
+    )
+
+    val cloudTracksState: StateFlow<UiLoadState<List<CloudSavedTrack>>> = observeCloudState(
+        source = { cloudSyncRepository.observeCloudSavedTracks(currentUserId.orEmpty()) },
+        label = "cloud saved tracks",
+        fallbackMessage = "Failed to sync saved tracks"
+    )
 
     val cloudSyncStatus: StateFlow<LocalSyncStatus> = localSyncService.syncStatus
 

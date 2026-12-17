@@ -8,7 +8,6 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -34,12 +33,48 @@ class CloudSyncRepository(
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
-    fun observeUserProfile(userId: String): Flow<CloudUserProfile?> = flow {
+    private suspend fun <T> runCloudOperation(
+        userId: String,
+        operation: OperationType,
+        path: String,
+        block: suspend (String) -> T
+    ): Result<T> {
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch." }
+            Result.success(block(uid))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, operation, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun <T> observeFirestoreFlow(
+        userId: String,
+        operation: OperationType,
+        path: String,
+        source: () -> Flow<T>
+    ): Flow<T> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch." }
-        val path = "users/$uid"
         emitAll(
-            db.collection("users").document(uid)
+            source().catch { error ->
+                val firestoreError = error.firestoreCause()
+                if (firestoreError == null && error is CancellationException) throw error
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(exceptionToLog, operation, path)
+                }
+                throw error
+            }
+        )
+    }
+
+    fun observeUserProfile(userId: String): Flow<CloudUserProfile?> =
+        observeFirestoreFlow(userId, OperationType.GET, "users/$userId") {
+            db.collection("users").document(userId)
                 .snapshots()
                 .map { snapshot ->
                     if (snapshot.exists()) {
@@ -49,26 +84,11 @@ class CloudSyncRepository(
                         )
                     } else null
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
-                    }
-                    throw error
-                }
-        )
-    }
+        }
 
-    fun observeCloudPlaylists(userId: String): Flow<List<CloudPlaylist>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch." }
-        val path = "users/$uid/playlists"
-        emitAll(
-            db.collection("users").document(uid).collection("playlists")
+    fun observeCloudPlaylists(userId: String): Flow<List<CloudPlaylist>> =
+        observeFirestoreFlow(userId, OperationType.LIST, "users/$userId/playlists") {
+            db.collection("users").document(userId).collection("playlists")
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -76,26 +96,11 @@ class CloudSyncRepository(
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
-        )
-    }
+        }
 
-    fun observeCloudSavedTracks(userId: String): Flow<List<CloudSavedTrack>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch." }
-        val path = "users/$uid/saved_tracks"
-        emitAll(
-            db.collection("users").document(uid).collection("saved_tracks")
+    fun observeCloudSavedTracks(userId: String): Flow<List<CloudSavedTrack>> =
+        observeFirestoreFlow(userId, OperationType.LIST, "users/$userId/saved_tracks") {
+            db.collection("users").document(userId).collection("saved_tracks")
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -103,104 +108,60 @@ class CloudSyncRepository(
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
-                    }
-                    throw error
-                }
-        )
-    }
+        }
 
     suspend fun fetchCloudPlaylistsOnce(userId: String): Result<List<CloudPlaylist>> {
         val path = "users/$userId/playlists"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.LIST, path) { uid ->
             val snapshot = db.collection("users").document(uid)
                 .collection("playlists")
                 .get()
                 .await()
-            val list = snapshot.toObjects(
+            snapshot.toObjects(
                 CloudPlaylist::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
-            Result.success(list)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, path)
-            Result.failure(e)
         }
     }
 
     suspend fun fetchCloudSavedTracksOnce(userId: String): Result<List<CloudSavedTrack>> {
         val path = "users/$userId/saved_tracks"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.LIST, path) { uid ->
             val snapshot = db.collection("users").document(uid)
                 .collection("saved_tracks")
                 .get()
                 .await()
-            val list = snapshot.toObjects(
+            snapshot.toObjects(
                 CloudSavedTrack::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
-            Result.success(list)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, path)
-            Result.failure(e)
         }
     }
 
     suspend fun fetchCloudMonthlyHistoryOnce(userId: String): Result<List<CloudMonthlyHistory>> {
         val path = "users/$userId/history_months"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.LIST, path) { uid ->
             val snapshot = db.collection("users").document(uid)
                 .collection("history_months")
                 .get()
                 .await()
-            val list = snapshot.toObjects(
+            snapshot.toObjects(
                 CloudMonthlyHistory::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
-            Result.success(list)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, path)
-            Result.failure(e)
         }
     }
 
     suspend fun fetchUserProfileOnce(userId: String): Result<CloudUserProfile?> {
         val path = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.GET, path) { uid ->
             val snapshot = db.collection("users").document(uid).get().await()
-            val profile = if (snapshot.exists()) {
+            if (snapshot.exists()) {
                 snapshot.toObject(
                     CloudUserProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
             } else null
-            Result.success(profile)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, path)
-            Result.failure(e)
         }
     }
 
@@ -231,9 +192,7 @@ class CloudSyncRepository(
         totalPlays: Long = 0L
     ): Result<Unit> {
         val path = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
             val safePlays = totalPlays.coerceIn(0L, 10_000_000L)
             val safeListenMs = totalListenTimeMs.coerceIn(0L, 1_000_000_000_000L)
@@ -332,12 +291,6 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createPayload).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
         }
     }
 
@@ -353,9 +306,7 @@ class CloudSyncRepository(
         customThemesJson: String
     ): Result<Unit> {
         val path = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
             val safeThemeMode = themeMode.coerceIn(0, 5)
             val safeActiveCustomThemeId = activeCustomThemeId?.trim()?.take(80).orEmpty()
@@ -386,12 +337,6 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
         }
     }
 
@@ -402,9 +347,7 @@ class CloudSyncRepository(
 
     suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
         val path = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val safeName = displayName.trim().ifBlank { "Listener" }.take(80)
             val docRef = db.collection("users").document(uid)
             val snapshot = docRef.get().await()
@@ -425,20 +368,12 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
         }
     }
 
     suspend fun incrementTotalPlays(userId: String): Result<Unit> {
         val path = "users/$userId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.UPDATE, path) { uid ->
             val docRef = db.collection("users").document(uid)
             val snapshot = docRef.get().await()
             if (snapshot.exists()) {
@@ -460,12 +395,6 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
         }
     }
 
@@ -479,9 +408,7 @@ class CloudSyncRepository(
     ): Result<Unit> {
         val safeDocId = sanitizeDocId(playlistDocId, prefix = "pl")
         val path = "users/$userId/playlists/$safeDocId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val safeName = name.trim().ifBlank { "Playlist" }.take(80)
             val safeDesc = description?.trim()?.take(240)?.takeIf { it.isNotEmpty() }
             val boundedKeys = trackKeys.map { it.take(200) }.take(100)
@@ -512,31 +439,17 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createMap).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
         }
     }
 
     suspend fun deleteCloudPlaylist(userId: String, playlistDocId: String): Result<Unit> {
         val safeDocId = sanitizeDocId(playlistDocId, prefix = "pl")
         val path = "users/$userId/playlists/$safeDocId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.DELETE, path) { uid ->
             db.collection("users").document(uid)
                 .collection("playlists").document(safeDocId)
                 .delete()
                 .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
         }
     }
 
@@ -561,9 +474,7 @@ class CloudSyncRepository(
     ): Result<Unit> {
         val safeDocId = buildTrackDocId(title = title, artist = artist, itunesTrackId = itunesTrackId)
         val path = "users/$userId/saved_tracks/$safeDocId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val safeTitle = title.trim().ifBlank { "Untitled Track" }.take(160)
             val safeArtist = artist.trim().ifBlank { "Unknown Artist" }.take(160)
             val safeAlbum = album?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
@@ -636,31 +547,17 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createMap).await()
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
         }
     }
 
     suspend fun deleteCloudSavedTrack(userId: String, docId: String): Result<Unit> {
         val safeDocId = sanitizeDocId(docId, prefix = "trk")
         val path = "users/$userId/saved_tracks/$safeDocId"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.DELETE, path) { uid ->
             db.collection("users").document(uid)
                 .collection("saved_tracks").document(safeDocId)
                 .delete()
                 .await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
         }
     }
 
@@ -701,9 +598,7 @@ class CloudSyncRepository(
     ): Result<Int> {
         if (writes.isEmpty()) return Result.success(0)
         val path = "users/$userId/saved_tracks"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val col = db.collection("users").document(uid).collection("saved_tracks")
             var committed = 0
             for (chunk in writes.chunked(MAX_BATCH_OPS)) {
@@ -773,12 +668,7 @@ class CloudSyncRepository(
                 batch.commit().await()
                 committed += chunk.size
             }
-            Result.success(committed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            committed
         }
     }
 
@@ -788,9 +678,7 @@ class CloudSyncRepository(
     ): Result<Int> {
         if (writes.isEmpty()) return Result.success(0)
         val path = "users/$userId/playlists"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val col = db.collection("users").document(uid).collection("playlists")
             var committed = 0
             for (chunk in writes.chunked(MAX_BATCH_OPS)) {
@@ -830,12 +718,7 @@ class CloudSyncRepository(
                 batch.commit().await()
                 committed += chunk.size
             }
-            Result.success(committed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            committed
         }
     }
 
@@ -863,12 +746,10 @@ class CloudSyncRepository(
     ): Result<Int> {
         if (writes.isEmpty()) return Result.success(0)
         val path = "users/$userId/history_months"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
-            val col = db.collection("users").document(uid).collection("history_months")
+        return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
             val validWrites = writes.filter { YEAR_MONTH_REGEX.matches(it.yearMonth) }
-            if (validWrites.isEmpty()) return Result.success(0)
+            if (validWrites.isEmpty()) return@runCloudOperation 0
+            val col = db.collection("users").document(uid).collection("history_months")
             var committed = 0
             for (chunk in validWrites.chunked(MAX_BATCH_OPS)) {
                 val batch = db.batch()
@@ -930,12 +811,7 @@ class CloudSyncRepository(
                 batch.commit().await()
                 committed += chunk.size
             }
-            Result.success(committed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            committed
         }
     }
 
@@ -946,9 +822,7 @@ class CloudSyncRepository(
     ): Result<Int> {
         if (docIds.isEmpty()) return Result.success(0)
         val path = "users/$userId/$collectionName"
-        return try {
-            val uid = requireUserId()
-            check(uid == userId) { "Signed-in user mismatch." }
+        return runCloudOperation(userId, OperationType.DELETE, path) { uid ->
             val col = db.collection("users").document(uid).collection(collectionName)
             var deleted = 0
             for (chunk in docIds.distinct().chunked(MAX_BATCH_OPS)) {
@@ -960,12 +834,7 @@ class CloudSyncRepository(
                 batch.commit().await()
                 deleted += chunk.size
             }
-            Result.success(deleted)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
+            deleted
         }
     }
 

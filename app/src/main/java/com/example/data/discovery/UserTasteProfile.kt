@@ -66,17 +66,7 @@ data class UserTasteProfile(
         } else 0
 
     val formattedListenTime: String
-        get() {
-            val totalMinutes = (totalListenTimeMs / 60_000L).coerceAtLeast(0L)
-            return when {
-                totalMinutes < 60L -> "${totalMinutes}m"
-                else -> {
-                    val hrs = totalMinutes / 60L
-                    val mins = totalMinutes % 60L
-                    if (mins == 0L) "${hrs}h" else "${hrs}h ${mins}m"
-                }
-            }
-        }
+        get() = formatListenDurationMs(totalListenTimeMs)
 
     val topArtistNames: List<String>
         get() = topArtists.map { it.name }
@@ -410,4 +400,12 @@ data class UserTasteProfile(
         private fun normalizeTrackKey(title: String, artist: String): String =
             "${title.trim().lowercase(Locale.US)}|${artist.trim().lowercase(Locale.US)}"
     }
+}
+
+internal fun formatListenDurationMs(durationMs: Long): String {
+    val totalMinutes = (durationMs / 60_000L).coerceAtLeast(0L)
+    if (totalMinutes < 60L) return "${totalMinutes}m"
+    val hrs = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return if (mins == 0L) "${hrs}h" else "${hrs}h ${mins}m"
 }

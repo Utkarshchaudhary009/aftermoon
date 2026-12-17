@@ -161,48 +161,14 @@ fun TrackListSkeleton(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         repeat(count) { index ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = horizontalPadding, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ShimmerBlock(
-                    progress = progress,
-                    modifier = Modifier.size(artworkSize),
-                    shape = RoundedCornerShape(artworkCornerRadius)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .fillMaxWidth(TitleWidths[index % TitleWidths.size])
-                            .height(14.dp),
-                        shape = RoundedCornerShape(6.dp)
-                    )
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .fillMaxWidth(SubtitleWidths[index % SubtitleWidths.size])
-                            .height(11.dp),
-                        shape = RoundedCornerShape(5.dp)
-                    )
-                }
-                if (showTrailingDuration) {
-                    Spacer(Modifier.width(12.dp))
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .width(34.dp)
-                            .height(11.dp),
-                        shape = RoundedCornerShape(5.dp)
-                    )
-                }
-            }
+            ShimmerTrackRow(
+                progress = progress,
+                index = index,
+                horizontalPadding = horizontalPadding,
+                artworkSize = artworkSize,
+                artworkCornerRadius = artworkCornerRadius,
+                showTrailingDuration = showTrailingDuration
+            )
         }
     }
 }
@@ -369,38 +335,12 @@ fun SearchAllSkeleton(modifier: Modifier = Modifier) {
                 shape = RoundedCornerShape(6.dp)
             )
             repeat(4) { index ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier.size(48.dp),
-                        shape = RoundedCornerShape(11.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        ShimmerBlock(
-                            progress = progress,
-                            modifier = Modifier
-                                .fillMaxWidth(TitleWidths[index % TitleWidths.size])
-                                .height(14.dp),
-                            shape = RoundedCornerShape(6.dp)
-                        )
-                        ShimmerBlock(
-                            progress = progress,
-                            modifier = Modifier
-                                .fillMaxWidth(SubtitleWidths[index % SubtitleWidths.size])
-                                .height(11.dp),
-                            shape = RoundedCornerShape(5.dp)
-                        )
-                    }
-                }
+                ShimmerTrackRow(
+                    progress = progress,
+                    index = index,
+                    horizontalPadding = 6.dp,
+                    verticalPadding = 9.dp
+                )
             }
         }
     }
@@ -432,46 +372,14 @@ fun ArtistProfileSkeleton(modifier: Modifier = Modifier) {
             )
             Spacer(Modifier.height(2.dp))
             repeat(5) { index ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier.size(48.dp),
-                        shape = RoundedCornerShape(11.dp)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        ShimmerBlock(
-                            progress = progress,
-                            modifier = Modifier
-                                .fillMaxWidth(TitleWidths[index % TitleWidths.size])
-                                .height(14.dp),
-                            shape = RoundedCornerShape(6.dp)
-                        )
-                        ShimmerBlock(
-                            progress = progress,
-                            modifier = Modifier
-                                .fillMaxWidth(SubtitleWidths[index % SubtitleWidths.size])
-                                .height(11.dp),
-                            shape = RoundedCornerShape(5.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .width(34.dp)
-                            .height(11.dp),
-                        shape = RoundedCornerShape(5.dp)
-                    )
-                }
+                ShimmerTrackRow(
+                    progress = progress,
+                    index = index,
+                    horizontalPadding = 20.dp,
+                    verticalPadding = 8.dp,
+                    showTrailingDuration = true,
+                    trailingGap = 10.dp
+                )
             }
         }
 
@@ -610,38 +518,14 @@ fun AlbumTracklistSkeleton(
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         repeat(count) { index ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ShimmerBlock(
-                    progress = progress,
-                    modifier = Modifier.size(48.dp),
-                    shape = RoundedCornerShape(11.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .fillMaxWidth(TitleWidths[index % TitleWidths.size])
-                            .height(14.dp),
-                        shape = RoundedCornerShape(6.dp)
-                    )
-                    ShimmerBlock(
-                        progress = progress,
-                        modifier = Modifier
-                            .fillMaxWidth(SubtitleWidths[index % SubtitleWidths.size])
-                            .height(10.dp),
-                        shape = RoundedCornerShape(5.dp)
-                    )
-                }
-            }
+            ShimmerTrackRow(
+                progress = progress,
+                index = index,
+                horizontalPadding = 10.dp,
+                verticalPadding = 10.dp,
+                subtitleHeight = 10.dp,
+                lineSpacing = 6.dp
+            )
         }
     }
 }
@@ -676,39 +560,61 @@ fun LyricsSkeleton(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Settings Cloud stats bar skeleton while cloud profile / playlists / tracks load.
- */
 @Composable
-fun CloudStatsSkeleton(modifier: Modifier = Modifier) {
-    val progress by rememberShimmerProgress()
+private fun ShimmerTrackRow(
+    progress: Float,
+    index: Int,
+    horizontalPadding: Dp,
+    verticalPadding: Dp = 9.dp,
+    artworkSize: Dp = 48.dp,
+    artworkCornerRadius: Dp = 11.dp,
+    showTrailingDuration: Boolean = false,
+    trailingGap: Dp = 12.dp,
+    subtitleHeight: Dp = 11.dp,
+    lineSpacing: Dp = 7.dp,
+    titleScale: Float = 1f,
+    subtitleScale: Float = 1f
+) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp, horizontal = 12.dp)
-            .testTag("skeleton_cloud_stats"),
-        horizontalArrangement = Arrangement.SpaceEvenly
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        repeat(3) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ShimmerBlock(
-                    progress = progress,
-                    modifier = Modifier
-                        .width(36.dp)
-                        .height(18.dp),
-                    shape = RoundedCornerShape(6.dp)
-                )
-                ShimmerBlock(
-                    progress = progress,
-                    modifier = Modifier
-                        .width(52.dp)
-                        .height(10.dp),
-                    shape = RoundedCornerShape(4.dp)
-                )
-            }
+        ShimmerBlock(
+            progress = progress,
+            modifier = Modifier.size(artworkSize),
+            shape = RoundedCornerShape(artworkCornerRadius)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(lineSpacing)
+        ) {
+            ShimmerBlock(
+                progress = progress,
+                modifier = Modifier
+                    .fillMaxWidth(TitleWidths[index % TitleWidths.size] * titleScale)
+                    .height(14.dp),
+                shape = RoundedCornerShape(6.dp)
+            )
+            ShimmerBlock(
+                progress = progress,
+                modifier = Modifier
+                    .fillMaxWidth(SubtitleWidths[index % SubtitleWidths.size] * subtitleScale)
+                    .height(subtitleHeight),
+                shape = RoundedCornerShape(5.dp)
+            )
+        }
+        if (showTrailingDuration) {
+            Spacer(Modifier.width(trailingGap))
+            ShimmerBlock(
+                progress = progress,
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(11.dp),
+                shape = RoundedCornerShape(5.dp)
+            )
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -596,49 +597,28 @@ private fun QuickPicksShelfRow(
     onOpenArtist: (String) -> Unit,
     onDownloadTrack: (OnlineTrack) -> Unit
 ) {
-    val context = LocalContext.current
     val columns = remember(shelf.tracks) { shelf.tracks.chunked(3) }
     val rowState = rememberLazyListState()
-    val fling = rememberSnapFlingBehavior(
-        lazyListState = rowState,
-        snapPosition = SnapPosition.Start
-    )
 
     // Pre-warm upcoming column covers + trigger seamless horizontal extension at total - 2
-    LaunchedEffect(rowState, columns.size, shelf.canExtend, isExtending) {
-        snapshotFlow {
-            val info = rowState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to total
-        }
-            .distinctUntilChanged()
-            .collect { (lastVisible, total) ->
-                val lookaheadUrls = columns
-                    .drop(lastVisible + 1)
-                    .take(3)
-                    .flatten()
-                    .mapNotNull { it.coverUrl }
-                if (lookaheadUrls.isNotEmpty()) {
-                    prefetchArtworkUrls(context, lookaheadUrls, ArtworkTier.THUMBNAIL)
-                }
-                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
-                    onExtend()
-                }
-            }
-    }
+    ShelfExtendEffect(
+        rowState = rowState,
+        itemCount = columns.size,
+        canExtend = shelf.canExtend,
+        isExtending = isExtending,
+        lookahead = { lastVisible ->
+            columns.drop(lastVisible + 1).take(3).flatten().mapNotNull { it.coverUrl }
+        },
+        tier = ArtworkTier.THUMBNAIL,
+        onExtend = onExtend
+    )
 
-    CleanSectionHeader(
+    ShelfRowLayout(
         title = shelf.title,
         subtitle = shelf.subtitle,
-        topPadding = topGap
-    )
-    LazyRow(
-        state = rowState,
-        flingBehavior = fling,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        modifier = Modifier.testTag("quick_picks_${shelf.id}")
+        topGap = topGap,
+        testTag = "quick_picks_${shelf.id}",
+        rowState = rowState
     ) {
         items(
             items = columns.indices.toList(),
@@ -691,43 +671,26 @@ private fun AlbumShelfRow(
     onExtend: () -> Unit,
     onOpenOnlineAlbum: (OnlineAlbum) -> Unit
 ) {
-    val context = LocalContext.current
     val rowState = rememberLazyListState()
-    val fling = rememberSnapFlingBehavior(
-        lazyListState = rowState,
-        snapPosition = SnapPosition.Start
+
+    ShelfExtendEffect(
+        rowState = rowState,
+        itemCount = shelf.albums.size,
+        canExtend = shelf.canExtend,
+        isExtending = isExtending,
+        lookahead = { lastVisible ->
+            shelf.albums.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
+        },
+        tier = ArtworkTier.PORTRAIT,
+        onExtend = onExtend
     )
 
-    LaunchedEffect(rowState, shelf.albums.size, shelf.canExtend, isExtending) {
-        snapshotFlow {
-            val info = rowState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to total
-        }
-            .distinctUntilChanged()
-            .collect { (lastVisible, total) ->
-                val lookahead = shelf.albums.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
-                if (lookahead.isNotEmpty()) {
-                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
-                }
-                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
-                    onExtend()
-                }
-            }
-    }
-
-    CleanSectionHeader(
+    ShelfRowLayout(
         title = shelf.title,
         subtitle = shelf.subtitle,
-        topPadding = topGap
-    )
-    LazyRow(
-        state = rowState,
-        flingBehavior = fling,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        modifier = Modifier.testTag("album_rail_${shelf.id}")
+        topGap = topGap,
+        testTag = "album_rail_${shelf.id}",
+        rowState = rowState
     ) {
         items(
             items = shelf.albums,
@@ -750,43 +713,26 @@ private fun CuratedPlaylistsShelfRow(
     onExtend: () -> Unit,
     onOpenOnlinePlaylist: (OnlinePlaylist) -> Unit
 ) {
-    val context = LocalContext.current
     val rowState = rememberLazyListState()
-    val fling = rememberSnapFlingBehavior(
-        lazyListState = rowState,
-        snapPosition = SnapPosition.Start
+
+    ShelfExtendEffect(
+        rowState = rowState,
+        itemCount = shelf.playlists.size,
+        canExtend = shelf.canExtend,
+        isExtending = isExtending,
+        lookahead = { lastVisible ->
+            shelf.playlists.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
+        },
+        tier = ArtworkTier.PORTRAIT,
+        onExtend = onExtend
     )
 
-    LaunchedEffect(rowState, shelf.playlists.size, shelf.canExtend, isExtending) {
-        snapshotFlow {
-            val info = rowState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to total
-        }
-            .distinctUntilChanged()
-            .collect { (lastVisible, total) ->
-                val lookahead = shelf.playlists.drop(lastVisible + 1).take(4).mapNotNull { it.artworkUrl }
-                if (lookahead.isNotEmpty()) {
-                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
-                }
-                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
-                    onExtend()
-                }
-            }
-    }
-
-    CleanSectionHeader(
+    ShelfRowLayout(
         title = shelf.title,
         subtitle = shelf.subtitle,
-        topPadding = topGap
-    )
-    LazyRow(
-        state = rowState,
-        flingBehavior = fling,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        modifier = Modifier.testTag("curated_playlists_${shelf.id}")
+        topGap = topGap,
+        testTag = "curated_playlists_${shelf.id}",
+        rowState = rowState
     ) {
         items(
             items = shelf.playlists,
@@ -809,43 +755,27 @@ private fun ArtistShelfRow(
     onExtend: () -> Unit,
     onOpenArtist: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val rowState = rememberLazyListState()
-    val fling = rememberSnapFlingBehavior(
-        lazyListState = rowState,
-        snapPosition = SnapPosition.Start
+
+    ShelfExtendEffect(
+        rowState = rowState,
+        itemCount = shelf.artists.size,
+        canExtend = shelf.canExtend,
+        isExtending = isExtending,
+        lookahead = { lastVisible ->
+            shelf.artists.drop(lastVisible + 1).take(5).mapNotNull { it.imageUrl }
+        },
+        tier = ArtworkTier.PORTRAIT,
+        onExtend = onExtend
     )
 
-    LaunchedEffect(rowState, shelf.artists.size, shelf.canExtend, isExtending) {
-        snapshotFlow {
-            val info = rowState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to total
-        }
-            .distinctUntilChanged()
-            .collect { (lastVisible, total) ->
-                val lookahead = shelf.artists.drop(lastVisible + 1).take(5).mapNotNull { it.imageUrl }
-                if (lookahead.isNotEmpty()) {
-                    prefetchArtworkUrls(context, lookahead, ArtworkTier.PORTRAIT)
-                }
-                if (shelf.canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
-                    onExtend()
-                }
-            }
-    }
-
-    CleanSectionHeader(
+    ShelfRowLayout(
         title = shelf.title,
         subtitle = shelf.subtitle,
-        topPadding = topGap
-    )
-    LazyRow(
-        state = rowState,
-        flingBehavior = fling,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-        modifier = Modifier.testTag("artist_rail_${shelf.id}")
+        topGap = topGap,
+        testTag = "artist_rail_${shelf.id}",
+        rowState = rowState,
+        spacing = 14.dp
     ) {
         items(
             items = shelf.artists,
@@ -949,36 +879,96 @@ private fun EditorialHeroSpotlightCard(
 }
 
 @Composable
-private fun EditorialAlbumCard(
-    album: OnlineAlbum,
-    onClick: () -> Unit
+private fun ShelfExtendEffect(
+    rowState: LazyListState,
+    itemCount: Int,
+    canExtend: Boolean,
+    isExtending: Boolean,
+    lookahead: (Int) -> List<String>,
+    tier: ArtworkTier,
+    onExtend: () -> Unit
+) {
+    val context = LocalContext.current
+    LaunchedEffect(rowState, itemCount, canExtend, isExtending) {
+        snapshotFlow {
+            val info = rowState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, total) ->
+                val lookaheadUrls = lookahead(lastVisible)
+                if (lookaheadUrls.isNotEmpty()) {
+                    prefetchArtworkUrls(context, lookaheadUrls, tier)
+                }
+                if (canExtend && !isExtending && total > 0 && lastVisible >= total - 2) {
+                    onExtend()
+                }
+            }
+    }
+}
+
+@Composable
+private fun ShelfRowLayout(
+    title: String,
+    subtitle: String?,
+    topGap: Dp,
+    testTag: String,
+    rowState: LazyListState,
+    spacing: Dp = 12.dp,
+    content: LazyListScope.() -> Unit
+) {
+    val fling = rememberSnapFlingBehavior(
+        lazyListState = rowState,
+        snapPosition = SnapPosition.Start
+    )
+    CleanSectionHeader(
+        title = title,
+        subtitle = subtitle,
+        topPadding = topGap
+    )
+    LazyRow(
+        state = rowState,
+        flingBehavior = fling,
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        modifier = Modifier.testTag(testTag),
+        content = content
+    )
+}
+
+@Composable
+private fun DiscoveryCoverCard(
+    title: String,
+    subtitle: String?,
+    testTag: String,
+    width: Dp,
+    cornerRadius: Dp,
+    onClick: () -> Unit,
+    alwaysShowSubtitle: Boolean = false,
+    artwork: @Composable () -> Unit
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
-            .width(146.dp)
+            .width(width)
             .tactilePressScale(cardInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
-            .testTag("discovery_album_${album.id}")
+            .testTag(testTag)
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(cornerRadius),
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.size(146.dp)
+            modifier = Modifier.size(width)
         ) {
-            AlbumArtwork(
-                remoteUrl = album.artworkUrl,
-                size = 146.dp,
-                cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT,
-                fallbackSeed = album.title
-            )
+            artwork()
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = album.title,
+            text = title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
@@ -986,17 +976,42 @@ private fun EditorialAlbumCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp)
         )
-        val meta = buildString {
+        if (alwaysShowSubtitle || !subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditorialAlbumCard(
+    album: OnlineAlbum,
+    onClick: () -> Unit
+) {
+    DiscoveryCoverCard(
+        title = album.title,
+        subtitle = buildString {
             append(album.artist)
             album.year?.let { append(" • $it") }
-        }
-        Text(
-            text = meta,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+        },
+        testTag = "discovery_album_${album.id}",
+        width = 146.dp,
+        cornerRadius = 18.dp,
+        onClick = onClick,
+        alwaysShowSubtitle = true
+    ) {
+        AlbumArtwork(
+            remoteUrl = album.artworkUrl,
+            size = 146.dp,
+            cornerRadius = 18.dp,
+            tier = ArtworkTier.PORTRAIT,
+            fallbackSeed = album.title
         )
     }
 }
@@ -1006,46 +1021,21 @@ private fun EditorialOnlinePlaylistCard(
     playlist: OnlinePlaylist,
     onClick: () -> Unit
 ) {
-    val cardInteraction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
-            .width(146.dp)
-            .tactilePressScale(cardInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
-            .testTag("discovery_playlist_${playlist.id}")
+    DiscoveryCoverCard(
+        title = playlist.title,
+        subtitle = playlist.curator.ifBlank { "Curated playlist" },
+        testTag = "discovery_playlist_${playlist.id}",
+        width = 146.dp,
+        cornerRadius = 18.dp,
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.size(146.dp)
-        ) {
-            AlbumArtwork(
-                remoteUrl = playlist.artworkUrl,
-                size = 146.dp,
-                cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT,
-                fallbackSeed = playlist.title
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = playlist.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
-        )
-        Text(
-            text = playlist.curator.ifBlank { "Curated playlist" },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+        AlbumArtwork(
+            remoteUrl = playlist.artworkUrl,
+            size = 146.dp,
+            cornerRadius = 18.dp,
+            tier = ArtworkTier.PORTRAIT,
+            fallbackSeed = playlist.title
         )
     }
 }
@@ -1111,45 +1101,20 @@ private fun FourCoverMixCard(
     val coverPaths = remember(playlist.id, playlist.tracks) {
         playlist.tracks.mapNotNull { it.coverArtPath }.distinct()
     }
-    val mixInteraction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
-            .width(148.dp)
-            .tactilePressScale(mixInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(interactionSource = mixInteraction, indication = null, onClick = onClick)
-            .testTag("suggested_mix_${playlist.id}")
+    DiscoveryCoverCard(
+        title = playlist.title,
+        subtitle = playlist.subtitle,
+        testTag = "suggested_mix_${playlist.id}",
+        width = 148.dp,
+        cornerRadius = 20.dp,
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.size(148.dp)
-        ) {
-            PlaylistMosaicArtwork(
-                coverPaths = coverPaths,
-                modifier = Modifier.size(148.dp),
-                cornerRadius = 20.dp,
-                fallbackSeed = playlist.title
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = playlist.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
-        )
-        Text(
-            text = playlist.subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+        PlaylistMosaicArtwork(
+            coverPaths = coverPaths,
+            modifier = Modifier.size(148.dp),
+            cornerRadius = 20.dp,
+            fallbackSeed = playlist.title
         )
     }
 }
@@ -1159,45 +1124,20 @@ private fun OnlineFourCoverMixCard(
     mix: OnlineMixItem,
     onClick: () -> Unit
 ) {
-    val mixInteraction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
-            .width(148.dp)
-            .tactilePressScale(mixInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(interactionSource = mixInteraction, indication = null, onClick = onClick)
-            .testTag("online_mix_${mix.id}")
+    DiscoveryCoverCard(
+        title = mix.title,
+        subtitle = mix.subtitle,
+        testTag = "online_mix_${mix.id}",
+        width = 148.dp,
+        cornerRadius = 20.dp,
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.size(148.dp)
-        ) {
-            PlaylistMosaicArtwork(
-                coverPaths = mix.coverUrls,
-                modifier = Modifier.size(148.dp),
-                cornerRadius = 20.dp,
-                fallbackSeed = mix.title
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = mix.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
-        )
-        Text(
-            text = mix.subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+        PlaylistMosaicArtwork(
+            coverPaths = mix.coverUrls,
+            modifier = Modifier.size(148.dp),
+            cornerRadius = 20.dp,
+            fallbackSeed = mix.title
         )
     }
 }
@@ -1207,50 +1147,21 @@ private fun CleanPlaylistArtworkCard(
     playlist: RecommendedPlaylistItem,
     onClick: () -> Unit
 ) {
-    val cardInteraction = remember { MutableInteractionSource() }
-    Column(
-        modifier = Modifier
-            .width(142.dp)
-            .tactilePressScale(cardInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(interactionSource = cardInteraction, indication = null, onClick = onClick)
-            .testTag("recommended_playlist_${playlist.playlistId}")
+    DiscoveryCoverCard(
+        title = playlist.title,
+        subtitle = playlist.matchReason.ifBlank { playlist.author },
+        testTag = "recommended_playlist_${playlist.playlistId}",
+        width = 142.dp,
+        cornerRadius = 18.dp,
+        onClick = onClick
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.size(142.dp)
-        ) {
-            AlbumArtwork(
-                remoteUrl = playlist.coverUrl,
-                size = 142.dp,
-                cornerRadius = 18.dp,
-                tier = ArtworkTier.PORTRAIT,
-                fallbackSeed = playlist.title
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = playlist.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp)
+        AlbumArtwork(
+            remoteUrl = playlist.coverUrl,
+            size = 142.dp,
+            cornerRadius = 18.dp,
+            tier = ArtworkTier.PORTRAIT,
+            fallbackSeed = playlist.title
         )
-        val sub = playlist.matchReason.ifBlank { playlist.author }
-        if (sub.isNotBlank()) {
-            Text(
-                text = sub,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
-        }
     }
 }
 
