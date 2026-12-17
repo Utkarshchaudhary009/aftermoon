@@ -297,8 +297,23 @@ private fun unescapePlaylistPart(raw: String): String {
     return out.toString()
 }
 
+private fun legacyPlaylistKeyCandidates(rawKey: String): List<Pair<String, String>> {
+    val candidates = ArrayList<Pair<String, String>>()
+    var delimiterIndex = rawKey.indexOf('|')
+    while (delimiterIndex >= 0) {
+        val titlePart = rawKey.substring(0, delimiterIndex)
+        val artistPart = rawKey.substring(delimiterIndex + 1)
+        if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
+            candidates.add(titlePart to artistPart)
+        }
+        delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
+    }
+    return candidates
+}
+
 private fun playlistKeyCandidates(rawKey: String): List<Pair<String, String>> {
     val parts = ArrayList<String>(2)
+    var unescapedDelimiterFound = false
     val current = StringBuilder()
     var index = 0
     while (index < rawKey.length) {
@@ -310,6 +325,7 @@ private fun playlistKeyCandidates(rawKey: String): List<Pair<String, String>> {
             continue
         }
         if (ch == '|') {
+            unescapedDelimiterFound = true
             parts.add(current.toString())
             current.setLength(0)
         } else {
@@ -318,27 +334,19 @@ private fun playlistKeyCandidates(rawKey: String): List<Pair<String, String>> {
         index++
     }
     parts.add(current.toString())
-    if (parts.size == 2) {
+
+    val candidates = ArrayList<Pair<String, String>>()
+    if (unescapedDelimiterFound && parts.size == 2) {
         val titlePart = unescapePlaylistPart(parts[0])
         val artistPart = unescapePlaylistPart(parts[1])
-        return if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
-            listOf(titlePart to artistPart)
-        } else {
-            emptyList()
-        }
-    }
-    if ('\\' in rawKey) return emptyList()
-    val legacyCandidates = ArrayList<Pair<String, String>>()
-    var delimiterIndex = rawKey.indexOf('|')
-    while (delimiterIndex >= 0) {
-        val titlePart = rawKey.substring(0, delimiterIndex)
-        val artistPart = rawKey.substring(delimiterIndex + 1)
         if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
-            legacyCandidates.add(titlePart to artistPart)
+            candidates.add(titlePart to artistPart)
         }
-        delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
     }
-    return legacyCandidates
+    if (candidates.isEmpty() && ('\\' in rawKey || parts.size > 2)) {
+        candidates.addAll(legacyPlaylistKeyCandidates(rawKey))
+    }
+    return candidates
 }
 
 fun SongIdentity.matchesPlaylistKey(rawKey: String): Boolean =

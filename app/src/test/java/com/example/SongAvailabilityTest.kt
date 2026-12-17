@@ -117,6 +117,24 @@ class SongAvailabilityTest {
     }
 
     @Test
+    fun legacyPlaylistKeyWithBackslashIsNotDropped() {
+        val identity = SongIdentity(title = "A\\", artist = "B")
+        assertTrue(identity.matchesPlaylistKey("a\\|b"))
+        assertTrue(identity.matchesPlaylistKey("A\\|B"))
+        val backslashIdentity = SongIdentity(title = "A\\B", artist = "C")
+        assertTrue(backslashIdentity.matchesPlaylistKey("a\\b|c"))
+    }
+
+    @Test
+    fun escapedPlaylistKeyRoundTripsBackslashAndPipe() {
+        val identity = SongIdentity(title = "A\\", artist = "B|C")
+        val key = encodePlaylistKey(identity.title, identity.artist)
+        assertTrue(identity.matchesPlaylistKey(key))
+        val index = SongAvailabilityIndex(listOf(identity)) { it }
+        assertEquals(identity, index.findByPlaylistKey(key))
+    }
+
+    @Test
     fun catalogIdMatchWinsEvenWhenMetadataDiffers() {
         val track = TrackEntity(
             id = 1L,

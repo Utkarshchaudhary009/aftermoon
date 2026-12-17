@@ -144,6 +144,12 @@ class LocalBackupManager(
                         writer.name("trackKeys")
                         writer.beginArray()
                         pTracks.forEach { t ->
+                            writer.value("${t.title.trim().lowercase()}|${t.artist.trim().lowercase()}")
+                        }
+                        writer.endArray()
+                        writer.name("trackKeysV2")
+                        writer.beginArray()
+                        pTracks.forEach { t ->
                             writer.value(encodePlaylistKey(t.title, t.artist))
                         }
                         writer.endArray()
@@ -623,6 +629,7 @@ class LocalBackupManager(
         var name = ""
         var description = ""
         var trackKeys: List<String> = emptyList()
+        var trackKeysV2: List<String> = emptyList()
 
         reader.beginObject()
         while (reader.hasNext()) {
@@ -630,13 +637,18 @@ class LocalBackupManager(
                 "name" -> name = reader.nextNullableString().orEmpty().trim()
                 "description" -> description = reader.nextNullableString().orEmpty().trim()
                 "trackKeys" -> trackKeys = reader.readStringList()
+                "trackKeysV2" -> trackKeysV2 = reader.readStringList()
                 else -> reader.skipValue()
             }
         }
         reader.endObject()
 
         if (name.isBlank()) return null
-        return BackupPlaylistRecord(name = name, description = description, trackKeys = trackKeys)
+        return BackupPlaylistRecord(
+            name = name,
+            description = description,
+            trackKeys = trackKeysV2.ifEmpty { trackKeys }
+        )
     }
 
     private fun readListeningEventObject(reader: JsonReader): ListeningEventEntity? {
