@@ -71,6 +71,8 @@ import com.example.R
 import com.example.data.api.ArtistProfileData
 import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlineTrack
+import com.example.data.SongAvailabilityIndex
+import com.example.data.toSongIdentity
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
 import com.example.playback.ActiveTrackStatus
@@ -132,13 +134,8 @@ fun ArtistDetailScreen(
         DiscographyFilter.entries.find { it.name == discographyFilterName } ?: DiscographyFilter.ALL
     }
 
-    val libraryByCatalogId = remember(allLibraryTracks) {
-        allLibraryTracks.mapNotNull { t -> t.spotifyTrackId?.let { it to t } }.toMap()
-    }
-    val libraryByKey = remember(allLibraryTracks) {
-        allLibraryTracks.associateBy {
-            "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
-        }
+    val libraryIndex = remember(allLibraryTracks) {
+        SongAvailabilityIndex(allLibraryTracks) { it.toSongIdentity() }
     }
     val latestTaskByCatalogId = remember(downloadTasks) {
         downloadTasks
@@ -251,8 +248,7 @@ fun ArtistDetailScreen(
                         onSelectDiscographyFilter = { discographyFilterName = it.name },
                         localTracks = localTracks,
                         allLibraryTracks = allLibraryTracks,
-                        libraryByCatalogId = libraryByCatalogId,
-                        libraryByKey = libraryByKey,
+                        libraryIndex = libraryIndex,
                         latestTaskByCatalogId = latestTaskByCatalogId,
                         activeTrackStatus = activeTrackStatus,
                         onOpenInternetSettings = onOpenInternetSettings,
@@ -357,8 +353,7 @@ fun ArtistDetailScreen(
                         onSelectDiscographyFilter = { discographyFilterName = it.name },
                         localTracks = localTracks,
                         allLibraryTracks = allLibraryTracks,
-                        libraryByCatalogId = libraryByCatalogId,
-                        libraryByKey = libraryByKey,
+                        libraryIndex = libraryIndex,
                         latestTaskByCatalogId = latestTaskByCatalogId,
                         activeTrackStatus = activeTrackStatus,
                         onOpenInternetSettings = onOpenInternetSettings,
@@ -487,8 +482,7 @@ private fun LazyListScope.artistDetailBodySections(
     onSelectDiscographyFilter: (DiscographyFilter) -> Unit,
     localTracks: List<TrackEntity>,
     allLibraryTracks: List<TrackEntity>,
-    libraryByCatalogId: Map<String, TrackEntity>,
-    libraryByKey: Map<String, TrackEntity>,
+    libraryIndex: SongAvailabilityIndex<TrackEntity>,
     latestTaskByCatalogId: Map<String, DownloadTaskEntity>,
     activeTrackStatus: ActiveTrackStatus,
     onOpenInternetSettings: () -> Unit,
@@ -560,8 +554,7 @@ private fun LazyListScope.artistDetailBodySections(
             key = { idx, song -> "top_${song.id}_$idx" },
             contentType = { _, _ -> "artist_top_song" }
         ) { _, song ->
-            val savedTrack = libraryByCatalogId[song.id]
-                ?: libraryByKey["${song.title.trim().lowercase()}|${song.artists.trim().lowercase()}"]
+            val savedTrack = libraryIndex.find(song.toSongIdentity())
             val isCurrent = (savedTrack != null && activeTrackStatus.matchesLocalTrack(savedTrack.id)) ||
                 activeTrackStatus.matchesOnlineTrack(song.id, song.title, song.artists)
 

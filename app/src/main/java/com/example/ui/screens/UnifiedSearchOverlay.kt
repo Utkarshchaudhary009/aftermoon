@@ -92,7 +92,12 @@ import com.example.data.api.SearchCatalogResults
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.PlaylistSummary
+import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
+import com.example.data.SongIdentityMatcher
+import com.example.data.SongTextNormalizer
 import com.example.data.local.TrackEntity
+import com.example.data.toSongIdentity
 import com.example.playback.ActiveTrackStatus
 import com.example.ui.components.AlbumArtwork
 import com.example.ui.components.AnimatedEqualizerBars
@@ -193,11 +198,8 @@ private sealed interface UnifiedPlaylistEntry {
     }
 }
 
-private fun normalizeSearchDedupKey(title: String, artist: String): String {
-    val t = title.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
-    val a = artist.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
-    return "$t|$a"
-}
+private fun normalizeSearchDedupKey(title: String, artist: String): String =
+    SongTextNormalizer.artistKey(title, artist)
 
 private fun normalizeNameKey(name: String): String =
     name.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
@@ -276,37 +278,31 @@ fun UnifiedSearchOverlay(
 
     // 1. Unified Songs (Local + Online deduplicated)
     val unifiedSongs = remember(localMatches, onlineSongs, allLibraryTracks) {
-        val libraryByCatalogId = allLibraryTracks
-            .mapNotNull { t -> t.spotifyTrackId?.takeIf(String::isNotBlank)?.let { it to t } }
-            .toMap()
-        val libraryByNormKey = allLibraryTracks.associateBy {
-            normalizeSearchDedupKey(it.title, it.artist)
-        }
+        val libraryIndex = SongAvailabilityIndex(allLibraryTracks) { it.toSongIdentity() }
 
         val entries = mutableListOf<UnifiedSearchEntry>()
         val seenLocalIds = HashSet<Long>()
-        val seenNormKeys = HashSet<String>()
+        val seenCatalogIdentities = mutableListOf<SongIdentity>()
 
         localMatches.forEachIndexed { idx, track ->
             if (seenLocalIds.add(track.id)) {
-                seenNormKeys.add(normalizeSearchDedupKey(track.title, track.artist))
                 entries += UnifiedSearchEntry.LocalEntry(track = track, localIndex = idx)
             }
         }
 
         onlineSongs.forEach { song ->
-            val normKey = normalizeSearchDedupKey(song.title, song.artists)
-            val existingLocal = libraryByCatalogId[song.id] ?: libraryByNormKey[normKey]
+            val songIdentity = song.toSongIdentity()
+            val existingLocal = libraryIndex.find(songIdentity)
             if (existingLocal != null) {
                 if (seenLocalIds.add(existingLocal.id)) {
-                    seenNormKeys.add(normKey)
                     val localIdx = allLibraryTracks.indexOfFirst { it.id == existingLocal.id }
                     entries += UnifiedSearchEntry.LocalEntry(
                         track = existingLocal,
                         localIndex = localIdx
                     )
                 }
-            } else if (seenNormKeys.add(normKey)) {
+            } else if (seenCatalogIdentities.none { SongIdentityMatcher.matches(it, songIdentity) }) {
+                seenCatalogIdentities.add(songIdentity)
                 entries += UnifiedSearchEntry.CatalogEntry(song = song)
             }
         }

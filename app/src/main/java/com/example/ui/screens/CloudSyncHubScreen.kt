@@ -103,7 +103,9 @@ import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.CustomThemePreset
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
+import com.example.data.SongAvailabilityIndex
 import com.example.data.local.TrackEntity
+import com.example.data.toSongIdentity
 import com.example.data.sync.LocalSyncStatus
 import com.example.data.sync.SyncPhase
 import com.example.ui.components.AlbumArtwork
@@ -173,46 +175,33 @@ fun CloudSyncHubScreen(
 
     val cloudTracks = (cloudTracksState as? UiLoadState.Success)?.data.orEmpty()
 
-    val localKeySet = remember(localTracks) {
-        localTracks.map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }.toSet()
+    val localIndex = remember(localTracks) {
+        SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
     }
-    val localCatalogIds = remember(localTracks) {
-        localTracks.mapNotNull { it.spotifyTrackId?.takeIf(String::isNotBlank) }.toSet()
+
+    val missingCloudTracks = remember(cloudTracks, localIndex) {
+        cloudTracks.filter { cloud ->
+            !localIndex.contains(cloud.toSongIdentity())
+        }.sortedByDescending { it.favorite }
     }
-    val localCoverByKey = remember(localTracks) {
-        localTracks.associate {
-            "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" to it.coverArtPath
+    val onDeviceCloudTracks = remember(cloudTracks, localIndex) {
+        cloudTracks.filter { cloud ->
+            localIndex.contains(cloud.toSongIdentity())
+        }.sortedByDescending { it.favorite }
+    }
+
+    val activeDownloads = remember(downloadTasks) {
+        val activeTasks = downloadTasks.filter {
+            it.status == DownloadStatus.QUEUED ||
+                it.status == DownloadStatus.RESOLVING ||
+                it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.TAGGING
         }
+        SongAvailabilityIndex(activeTasks) { it.toSongIdentity() }
     }
-
-    val missingCloudTracks = remember(cloudTracks, localKeySet, localCatalogIds) {
-        cloudTracks.filter { cloud ->
-            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-            key !in localKeySet &&
-                (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localCatalogIds)
-        }.sortedByDescending { it.favorite }
-    }
-    val onDeviceCloudTracks = remember(cloudTracks, localKeySet, localCatalogIds) {
-        cloudTracks.filter { cloud ->
-            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-            key in localKeySet ||
-                (!cloud.itunesTrackId.isNullOrBlank() && cloud.itunesTrackId in localCatalogIds)
-        }.sortedByDescending { it.favorite }
-    }
-
-    val activeDownloadByKey = remember(downloadTasks) {
-        downloadTasks
-            .filter {
-                it.status == DownloadStatus.QUEUED ||
-                    it.status == DownloadStatus.RESOLVING ||
-                    it.status == DownloadStatus.DOWNLOADING ||
-                    it.status == DownloadStatus.TAGGING
-            }
-            .associateBy { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
-    }
-    val activeRestoringCount = remember(missingCloudTracks, activeDownloadByKey) {
+    val activeRestoringCount = remember(missingCloudTracks, activeDownloads) {
         missingCloudTracks.count { cloud ->
-            "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}" in activeDownloadByKey
+            activeDownloads.contains(cloud.toSongIdentity())
         }
     }
 
@@ -490,8 +479,7 @@ fun CloudSyncHubScreen(
                                 items = missingCloudTracks,
                                 key = { "missing_${it.id}_${it.title}_${it.artist}" }
                             ) { cloudTrack ->
-                                val trackKey = "${cloudTrack.title.trim().lowercase()}|${cloudTrack.artist.trim().lowercase()}"
-                                val activeTask = activeDownloadByKey[trackKey]
+                                val activeTask = activeDownloads.find(cloudTrack.toSongIdentity())
                                 CloudRestoreTrackRow(
                                     cloudTrack = cloudTrack,
                                     localCoverPath = null,
@@ -539,10 +527,9 @@ fun CloudSyncHubScreen(
                                 items = visibleOnDeviceTracks,
                                 key = { "device_${it.id}_${it.title}_${it.artist}" }
                             ) { cloudTrack ->
-                                val trackKey = "${cloudTrack.title.trim().lowercase()}|${cloudTrack.artist.trim().lowercase()}"
                                 CloudRestoreTrackRow(
                                     cloudTrack = cloudTrack,
-                                    localCoverPath = localCoverByKey[trackKey],
+                                    localCoverPath = localIndex.find(cloudTrack.toSongIdentity())?.coverArtPath,
                                     isOnDevice = true,
                                     activeDownload = null,
                                     isOnline = isOnline,

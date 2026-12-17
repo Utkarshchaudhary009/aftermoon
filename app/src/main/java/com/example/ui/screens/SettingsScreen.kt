@@ -157,6 +157,8 @@ import com.example.ui.theme.AvatarGradientMid
 import com.example.ui.theme.AvatarGradientStart
 import com.example.ui.theme.MonoNumericStyle
 import com.example.ui.theme.buildCustomColorScheme
+import com.example.data.SongAvailabilityIndex
+import com.example.data.toSongIdentity
 import com.example.ui.viewmodel.UiLoadState
 import com.example.util.AppMemorySnapshot
 import kotlin.math.abs
@@ -342,17 +344,12 @@ fun SettingsScreen(
         ?: (cloudPlaylistsState as? UiLoadState.Error)?.message
         ?: (profileState as? UiLoadState.Error)?.message
 
-    val localKeySet = remember(localTracks) {
-        localTracks.map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }.toSet()
+    val localIndex = remember(localTracks) {
+        SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
     }
-    val localItunesIds = remember(localTracks) {
-        localTracks.mapNotNull { it.spotifyTrackId }.toSet()
-    }
-    val missingCloudCount = remember(cloudTracks, localKeySet, localItunesIds) {
+    val missingCloudCount = remember(cloudTracks, localIndex) {
         cloudTracks.count { cloud ->
-            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-            key !in localKeySet &&
-                (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localItunesIds)
+            !localIndex.contains(cloud.toSongIdentity())
         }
     }
 

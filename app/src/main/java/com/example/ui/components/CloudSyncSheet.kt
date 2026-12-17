@@ -43,10 +43,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.SongAvailabilityIndex
 import com.example.data.cloud.CloudPlaylist
 import com.example.data.cloud.CloudSavedTrack
 import com.example.data.cloud.CloudUserProfile
 import com.example.data.local.TrackEntity
+import com.example.data.toSongIdentity
 import com.example.ui.viewmodel.UiLoadState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,11 +73,8 @@ fun CloudSyncSheet(
         ?: (cloudPlaylistsState as? UiLoadState.Error)?.message
         ?: (profileState as? UiLoadState.Error)?.message
 
-    val localKeySet = remember(localTracks) {
-        localTracks.map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }.toSet()
-    }
-    val localItunesIds = remember(localTracks) {
-        localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+    val localIndex = remember(localTracks) {
+        SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
     }
 
     ModalBottomSheet(
@@ -225,9 +224,7 @@ fun CloudSyncSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(cloudTracks, key = { it.id }) { cloudTrack ->
-                        val key = "${cloudTrack.title.trim().lowercase()}|${cloudTrack.artist.trim().lowercase()}"
-                        val isOnDevice = key in localKeySet ||
-                            (!cloudTrack.itunesTrackId.isNullOrBlank() && cloudTrack.itunesTrackId in localItunesIds)
+                        val isOnDevice = localIndex.contains(cloudTrack.toSongIdentity())
 
                         Row(
                             modifier = Modifier

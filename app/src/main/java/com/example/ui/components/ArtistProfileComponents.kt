@@ -89,6 +89,8 @@ import com.example.R
 import com.example.data.api.ArtistBio
 import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlineTrack
+import com.example.data.SongAvailabilityIndex
+import com.example.data.toSongIdentity
 import com.example.data.api.SimilarArtistItem
 import com.example.data.local.DownloadStatus
 import com.example.data.local.DownloadTaskEntity
@@ -1015,13 +1017,8 @@ fun OnlineCollectionDetailScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    val libraryByCatalogId = remember(allLibraryTracks) {
-        allLibraryTracks.mapNotNull { t -> t.spotifyTrackId?.let { it to t } }.toMap()
-    }
-    val libraryByKey = remember(allLibraryTracks) {
-        allLibraryTracks.associateBy {
-            "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}"
-        }
+    val libraryIndex = remember(allLibraryTracks) {
+        SongAvailabilityIndex(allLibraryTracks) { it.toSongIdentity() }
     }
     val latestTaskByCatalogId = remember(downloadTasks) {
         downloadTasks
@@ -1234,8 +1231,7 @@ fun OnlineCollectionDetailScreen(
                     onlineCollectionTrackContent(
                         tracksState = tracksState,
                         isOnline = isOnline,
-                        libraryByCatalogId = libraryByCatalogId,
-                        libraryByKey = libraryByKey,
+                        libraryIndex = libraryIndex,
                         latestTaskByCatalogId = latestTaskByCatalogId,
                         activeTrackStatus = activeTrackStatus,
                         onRetry = onRetry,
@@ -1421,8 +1417,7 @@ fun OnlineCollectionDetailScreen(
                     onlineCollectionTrackContent(
                         tracksState = tracksState,
                         isOnline = isOnline,
-                        libraryByCatalogId = libraryByCatalogId,
-                        libraryByKey = libraryByKey,
+                        libraryIndex = libraryIndex,
                         latestTaskByCatalogId = latestTaskByCatalogId,
                         activeTrackStatus = activeTrackStatus,
                         onRetry = onRetry,
@@ -1441,8 +1436,7 @@ fun OnlineCollectionDetailScreen(
 private fun LazyListScope.onlineCollectionTrackContent(
     tracksState: UiLoadState<List<OnlineTrack>>,
     isOnline: Boolean,
-    libraryByCatalogId: Map<String, TrackEntity>,
-    libraryByKey: Map<String, TrackEntity>,
+    libraryIndex: SongAvailabilityIndex<TrackEntity>,
     latestTaskByCatalogId: Map<String, DownloadTaskEntity>,
     activeTrackStatus: ActiveTrackStatus,
     onRetry: () -> Unit,
@@ -1528,8 +1522,7 @@ private fun LazyListScope.onlineCollectionTrackContent(
                     key = { idx, t -> "${t.id}_$idx" },
                     contentType = { _, _ -> "collection_track_row" }
                 ) { _, track ->
-                    val saved = libraryByCatalogId[track.id]
-                        ?: libraryByKey["${track.title.trim().lowercase()}|${track.artists.trim().lowercase()}"]
+                    val saved = libraryIndex.find(track.toSongIdentity())
                     val isCurrent = (saved != null && activeTrackStatus.matchesLocalTrack(saved.id)) ||
                         activeTrackStatus.matchesOnlineTrack(track.id, track.title, track.artists)
 

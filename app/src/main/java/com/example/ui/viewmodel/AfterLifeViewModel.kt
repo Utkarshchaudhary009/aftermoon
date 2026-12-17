@@ -31,6 +31,11 @@ import com.example.data.local.SavedPlaybackSession
 import com.example.data.local.StreamingQualityMode
 import com.example.data.local.TrackEntity
 import com.example.data.local.TrackSourceType
+import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
+import com.example.data.SongIdentityMatcher
+import com.example.data.matchesPlaylistKey
+import com.example.data.toSongIdentity
 import com.example.data.api.ArtistProfileData
 import com.example.data.api.OnlineAlbum
 import com.example.data.api.OnlinePlaylist
@@ -50,6 +55,7 @@ import com.example.data.discovery.RecommendedPlaylistItem
 import com.example.data.discovery.SuggestedPlaylist
 import com.example.data.discovery.UserTasteProfile
 import com.example.data.download.PublicMusicExporter
+import com.example.data.download.RestoreTrackRequest
 import com.example.data.lyrics.LyricsParser
 import com.example.data.sync.LocalSyncStatus
 import com.example.data.update.AppUpdateChannel
@@ -1015,25 +1021,23 @@ class AfterLifeViewModel(
                 val cloudTracks = (cloudState as? UiLoadState.Success)?.data ?: return@collect
                 if (cloudTracks.isEmpty()) return@collect
                 val localTracks = allTracks.value
-                val localKeys = localTracks
-                    .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
-                    .toSet()
-                val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+                val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
                 val missing = cloudTracks.filter { cloud ->
-                    val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-                    key !in localKeys &&
-                        (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localCatalogIds)
+                    !localIndex.contains(cloud.toSongIdentity())
                 }
-                missing.forEach { cloud ->
-                    downloadManager.enqueueRestoreByQuery(
-                        title = cloud.title,
-                        artist = cloud.artist,
-                        album = cloud.album.orEmpty(),
-                        releaseYear = cloud.releaseYear.orEmpty(),
-                        trackId = cloud.itunesTrackId ?: cloud.id,
-                        coverUrl = cloud.coverUrl
-                    )
-                }
+                downloadManager.enqueueRestoreRequests(
+                    missing.map { cloud ->
+                        RestoreTrackRequest(
+                            title = cloud.title,
+                            artist = cloud.artist,
+                            album = cloud.album.orEmpty(),
+                            releaseYear = cloud.releaseYear.orEmpty(),
+                            trackId = cloud.itunesTrackId,
+                            coverUrl = cloud.coverUrl,
+                            durationMs = cloud.durationMs
+                        )
+                    }
+                )
             }
         }
         // Behavioral growth milestone: once a signed-out user saves/downloads 3+ songs (or 3+ favorites),
@@ -2294,13 +2298,16 @@ class AfterLifeViewModel(
     fun saveWrappedTopSongsPlaylist(report: com.example.data.discovery.WrappedReport) {
         viewModelScope.launch {
             val localTracks = allTracks.value
+            val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
             val matchedIds = report.topSongs.take(25).mapNotNull { song ->
                 song.trackEntity?.id?.takeIf { it > 0L }
-                    ?: localTracks.firstOrNull { local ->
-                        (!song.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == song.spotifyTrackId) ||
-                            (normalizeTrackKey(local.title) == normalizeTrackKey(song.title) &&
-                                normalizeTrackKey(local.artist) == normalizeTrackKey(song.artist))
-                    }?.id
+                    ?: localIndex.find(
+                        SongIdentity(
+                            catalogId = song.spotifyTrackId,
+                            title = song.title,
+                            artist = song.artist
+                        )
+                    )?.id
             }.distinct()
             if (matchedIds.isEmpty()) {
                 showSnackbar("Import or download your top songs to save this Wrapped playlist")
@@ -2321,11 +2328,15 @@ class AfterLifeViewModel(
 
     suspend fun resolveWrappedPreviewUrl(song: com.example.data.discovery.WrappedSongStat): String? {
         song.trackEntity?.audioUri?.takeIf { it.isNotBlank() }?.let { return it }
-        val localMatch = allTracks.value.firstOrNull { local ->
-            (!song.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == song.spotifyTrackId) ||
-                (normalizeTrackKey(local.title) == normalizeTrackKey(song.title) &&
-                    normalizeTrackKey(local.artist) == normalizeTrackKey(song.artist))
-        }
+        val localTracks = allTracks.value
+        val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
+        val localMatch = localIndex.find(
+            SongIdentity(
+                catalogId = song.spotifyTrackId,
+                title = song.title,
+                artist = song.artist
+            )
+        )
         if (localMatch != null && localMatch.audioUri.isNotBlank()) {
             return localMatch.audioUri
         }
@@ -2373,10 +2384,9 @@ class AfterLifeViewModel(
     }
 
     fun playInsightSongByTitleAndArtist(title: String, artist: String) {
-        val local = allTracks.value.firstOrNull {
-            normalizeTrackKey(it.title) == normalizeTrackKey(title) &&
-                normalizeTrackKey(it.artist) == normalizeTrackKey(artist)
-        }
+        val localTracks = allTracks.value
+        val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
+        val local = localIndex.find(SongIdentity(title = title, artist = artist))
         if (local != null) {
             playbackController.setPlaybackSourceContext("insights")
             playbackController.playTracks(listOf(local), 0, shuffle = false)
@@ -2400,11 +2410,16 @@ class AfterLifeViewModel(
     private fun resumeSavedOnlineSession(session: SavedPlaybackSession) {
         viewModelScope.launch {
             val snap = session.currentTrack
-            val localMatch = allTracks.value.firstOrNull { local ->
-                (!snap.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == snap.spotifyTrackId) ||
-                    (normalizeTrackKey(local.title) == normalizeTrackKey(snap.title) &&
-                        normalizeTrackKey(local.artist) == normalizeTrackKey(snap.artist))
-            }
+            val localTracks = allTracks.value
+            val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
+            val localMatch = localIndex.find(
+                SongIdentity(
+                    catalogId = snap.spotifyTrackId,
+                    title = snap.title,
+                    artist = snap.artist,
+                    durationMs = snap.durationMs
+                )
+            )
             if (localMatch != null) {
                 playbackController.setPlaybackSourceContext("library")
                 playbackController.playTracks(
@@ -2713,13 +2728,20 @@ class AfterLifeViewModel(
             showOfflineNotice("restore songs from cloud")
             return
         }
+        val localTracks = allTracks.value
+        val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
+        if (localIndex.contains(cloudTrack.toSongIdentity())) {
+            showSnackbar("\"${cloudTrack.title}\" is already on this device")
+            return
+        }
         downloadManager.enqueueRestoreByQuery(
             title = cloudTrack.title,
             artist = cloudTrack.artist,
             album = cloudTrack.album.orEmpty(),
             releaseYear = cloudTrack.releaseYear.orEmpty(),
-            trackId = cloudTrack.itunesTrackId ?: cloudTrack.id,
-            coverUrl = cloudTrack.coverUrl
+            trackId = cloudTrack.itunesTrackId,
+            coverUrl = cloudTrack.coverUrl,
+            durationMs = cloudTrack.durationMs
         )
         showSnackbar("Downloading \"${cloudTrack.title}\" to your Library")
     }
@@ -2730,30 +2752,28 @@ class AfterLifeViewModel(
             return
         }
         val localTracks = allTracks.value
-        val localKeySet = localTracks
-            .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
-            .toSet()
-        val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+        val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
 
         val missing = cloudTracks.filter { cloud ->
-            val key = "${cloud.title.trim().lowercase()}|${cloud.artist.trim().lowercase()}"
-            key !in localKeySet &&
-                (cloud.itunesTrackId.isNullOrBlank() || cloud.itunesTrackId !in localCatalogIds)
+            !localIndex.contains(cloud.toSongIdentity())
         }
         if (missing.isEmpty()) {
             showSnackbar("All cloud tracks are already on this device")
             return
         }
-        missing.forEach { cloud ->
-            downloadManager.enqueueRestoreByQuery(
-                title = cloud.title,
-                artist = cloud.artist,
-                album = cloud.album.orEmpty(),
-                releaseYear = cloud.releaseYear.orEmpty(),
-                trackId = cloud.itunesTrackId ?: cloud.id,
-                coverUrl = cloud.coverUrl
-            )
-        }
+        downloadManager.enqueueRestoreRequests(
+            missing.map { cloud ->
+                RestoreTrackRequest(
+                    title = cloud.title,
+                    artist = cloud.artist,
+                    album = cloud.album.orEmpty(),
+                    releaseYear = cloud.releaseYear.orEmpty(),
+                    trackId = cloud.itunesTrackId,
+                    coverUrl = cloud.coverUrl,
+                    durationMs = cloud.durationMs
+                )
+            }
+        )
         showSnackbar("Downloading ${missing.size} song${if (missing.size == 1) "" else "s"} to your Library")
     }
 
@@ -2813,31 +2833,29 @@ class AfterLifeViewModel(
             return
         }
         val localTracks = allTracks.value
-        val localKeySet = localTracks
-            .map { "${it.title.trim().lowercase()}|${it.artist.trim().lowercase()}" }
-            .toSet()
-        val localCatalogIds = localTracks.mapNotNull { it.spotifyTrackId }.toSet()
+        val localIndex = SongAvailabilityIndex(localTracks) { it.toSongIdentity() }
 
         val missing = _pendingRestoreBackupTracks.value.filter { rec ->
-            val key = "${rec.title.trim().lowercase()}|${rec.artist.trim().lowercase()}"
-            key !in localKeySet &&
-                (rec.itunesTrackId.isNullOrBlank() || rec.itunesTrackId !in localCatalogIds)
+            !localIndex.contains(rec.toSongIdentity())
         }
         if (missing.isEmpty()) {
             _pendingRestoreBackupTracks.value = emptyList()
             showSnackbar("All backed-up songs are already on this device")
             return
         }
-        missing.forEach { rec ->
-            downloadManager.enqueueRestoreByQuery(
-                title = rec.title,
-                artist = rec.artist,
-                album = rec.album,
-                releaseYear = rec.releaseYear,
-                trackId = rec.itunesTrackId,
-                coverUrl = rec.coverUrl
-            )
-        }
+        downloadManager.enqueueRestoreRequests(
+            missing.map { rec ->
+                RestoreTrackRequest(
+                    title = rec.title,
+                    artist = rec.artist,
+                    album = rec.album,
+                    releaseYear = rec.releaseYear,
+                    trackId = rec.itunesTrackId,
+                    coverUrl = rec.coverUrl,
+                    durationMs = rec.durationMs
+                )
+            }
+        )
         showSnackbar("Re-downloading ${missing.size} song(s) from backup")
     }
 
@@ -2851,8 +2869,7 @@ class AfterLifeViewModel(
      * seamlessly regain their full history without waiting for the next background sync cycle.
      */
     private suspend fun relinkCompletedTrackWithSavedMetadata(savedTrack: TrackEntity): TrackEntity {
-        val trackKey = "${savedTrack.title.trim().lowercase()}|${savedTrack.artist.trim().lowercase()}"
-        val catalogId = savedTrack.spotifyTrackId?.takeIf { it.isNotBlank() }
+        val savedIdentity = savedTrack.toSongIdentity()
 
         var isFav = savedTrack.isFavorite
         var playCount = savedTrack.playCount
@@ -2863,10 +2880,8 @@ class AfterLifeViewModel(
 
         // 1. Match against Cloud saved tracks
         val cloudTracks = (cloudTracksState.value as? UiLoadState.Success)?.data.orEmpty()
-        val cloudMatch = cloudTracks.firstOrNull { ct ->
-            (!catalogId.isNullOrBlank() && ct.itunesTrackId == catalogId) ||
-                "${ct.title.trim().lowercase()}|${ct.artist.trim().lowercase()}" == trackKey
-        }
+        val cloudIndex = SongAvailabilityIndex(cloudTracks) { it.toSongIdentity() }
+        val cloudMatch = cloudIndex.find(savedIdentity)
         if (cloudMatch != null) {
             if (cloudMatch.favorite) isFav = true
             playCount = maxOf(playCount, cloudMatch.playCount.toInt().coerceAtLeast(0))
@@ -2882,10 +2897,9 @@ class AfterLifeViewModel(
         }
 
         // 2. Match against imported Local Backup tracks
-        val backupMatch = _pendingRestoreBackupTracks.value.firstOrNull { bt ->
-            (!catalogId.isNullOrBlank() && bt.itunesTrackId == catalogId) ||
-                "${bt.title.trim().lowercase()}|${bt.artist.trim().lowercase()}" == trackKey
-        }
+        val pendingBackupTracks = _pendingRestoreBackupTracks.value
+        val backupIndex = SongAvailabilityIndex(pendingBackupTracks) { it.toSongIdentity() }
+        val backupMatch = backupIndex.find(savedIdentity)
         if (backupMatch != null) {
             if (backupMatch.favorite) isFav = true
             playCount = maxOf(playCount, backupMatch.playCount.coerceAtLeast(0))
@@ -2900,8 +2914,7 @@ class AfterLifeViewModel(
             }
             _pendingRestoreBackupTracks.update { pending ->
                 pending.filterNot { bt ->
-                    (!catalogId.isNullOrBlank() && bt.itunesTrackId == catalogId) ||
-                        "${bt.title.trim().lowercase()}|${bt.artist.trim().lowercase()}" == trackKey
+                    SongIdentityMatcher.matches(bt.toSongIdentity(), savedIdentity)
                 }
             }
         }
@@ -2927,15 +2940,17 @@ class AfterLifeViewModel(
         }
 
         // 3. Auto-relink into matching Cloud and Local Backup playlists
+        fun playlistKeyMatches(rawKey: String): Boolean =
+            savedIdentity.matchesPlaylistKey(rawKey)
         val targetPlaylistSpecs = buildList {
             val cloudPlaylists = (cloudPlaylistsState.value as? UiLoadState.Success)?.data.orEmpty()
             cloudPlaylists.forEach { cp ->
-                if (cp.trackKeys.any { it.trim().lowercase() == trackKey }) {
+                if (cp.trackKeys.any(::playlistKeyMatches)) {
                     add(cp.name.trim() to cp.description.orEmpty())
                 }
             }
             _pendingRestoreBackupPlaylists.value.forEach { bp ->
-                if (bp.trackKeys.any { it.trim().lowercase() == trackKey }) {
+                if (bp.trackKeys.any(::playlistKeyMatches)) {
                     add(bp.name.trim() to bp.description)
                 }
             }
@@ -3964,17 +3979,9 @@ class AfterLifeViewModel(
         online: OnlineTrack,
         library: List<TrackEntity>
     ): TrackEntity? {
-        val normTitle = normalizeTrackKey(online.title)
-        val normArtist = normalizeTrackKey(online.artists)
-        return library.firstOrNull { local ->
-            (!local.spotifyTrackId.isNullOrBlank() && local.spotifyTrackId == online.id) ||
-                (normalizeTrackKey(local.title) == normTitle &&
-                    normalizeTrackKey(local.artist) == normArtist)
-        }
+        val index = SongAvailabilityIndex(library) { it.toSongIdentity() }
+        return index.find(online.toSongIdentity())
     }
-
-    private fun normalizeTrackKey(raw: String): String =
-        raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
 
     private fun isAutoSaveAllowedBySettings(): Boolean = when (appSettings.value.autoDownloadMode) {
         AutoDownloadMode.OFF -> false
@@ -4366,9 +4373,7 @@ class AfterLifeViewModel(
         val currentStreamUrl = playbackState.value.currentTrack
             ?.takeIf {
                 it.sourceType == TrackSourceType.ONLINE_STREAM &&
-                    ((!it.spotifyTrackId.isNullOrBlank() && it.spotifyTrackId == track.id) ||
-                        (normalizeTrackKey(it.title) == normalizeTrackKey(track.title) &&
-                            normalizeTrackKey(it.artist) == normalizeTrackKey(track.artists)))
+                    SongIdentityMatcher.matches(it.toSongIdentity(), track.toSongIdentity())
             }
             ?.audioUri
         val cachedLyrics = preloadedLyrics ?: playbackState.value.currentTrack

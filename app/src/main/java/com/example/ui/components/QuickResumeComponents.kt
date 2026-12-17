@@ -33,6 +33,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.SongAvailabilityIndex
+import com.example.data.SongIdentity
+import com.example.data.toSongIdentity
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.PlaylistSummary
@@ -88,15 +91,7 @@ fun buildQuickResumeItems(
     val seenTrackIds = HashSet<Long>()
     val seenTitles = HashSet<String>()
 
-    fun normalizeSongKey(title: String, artist: String): String =
-        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
-
-    val localByCatalogId = HashMap<String, TrackEntity>(allTracks.size)
-    val localBySongKey = HashMap<String, TrackEntity>(allTracks.size)
-    for (local in allTracks) {
-        local.spotifyTrackId?.takeIf { it.isNotBlank() }?.let { localByCatalogId[it] = local }
-        localBySongKey[normalizeSongKey(local.title, local.artist)] = local
-    }
+    val localIndex = SongAvailabilityIndex(allTracks) { it.toSongIdentity() }
 
     fun addIfUnique(item: QuickResumeItem) {
         if (result.size >= 6) return
@@ -137,8 +132,14 @@ fun buildQuickResumeItems(
                 )
             }
         recentStreamedTracks.forEach { streamed ->
-            val matchingLocal = localByCatalogId[streamed.id]
-                ?: localBySongKey[normalizeSongKey(streamed.title, streamed.artists)]
+            val matchingLocal = localIndex.find(
+                SongIdentity(
+                    catalogId = streamed.id,
+                    title = streamed.title,
+                    artist = streamed.artists,
+                    durationMs = streamed.durationMs
+                )
+            )
             if (matchingLocal != null) {
                 mergedRecents += RecentEntry(
                     timestampMs = maxOf(streamed.playedAtMs, matchingLocal.lastPlayedAt ?: 0L),
