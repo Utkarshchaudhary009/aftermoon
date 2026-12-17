@@ -8,6 +8,7 @@ import android.util.JsonWriter
 import com.example.data.MusicRepository
 import com.example.data.SongAvailabilityIndex
 import com.example.data.discovery.AfterLifeWrappedEngine
+import com.example.data.encodePlaylistKey
 import com.example.data.findByPlaylistKey
 import com.example.data.local.ListeningEventEntity
 import com.example.data.local.PlaybackPreferences
@@ -143,7 +144,7 @@ class LocalBackupManager(
                         writer.name("trackKeys")
                         writer.beginArray()
                         pTracks.forEach { t ->
-                            writer.value("${t.title.trim().lowercase()}|${t.artist.trim().lowercase()}")
+                            writer.value(encodePlaylistKey(t.title, t.artist))
                         }
                         writer.endArray()
                         writer.endObject()

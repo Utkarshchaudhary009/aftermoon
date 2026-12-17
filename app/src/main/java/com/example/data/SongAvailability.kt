@@ -271,34 +271,88 @@ private fun durationCompatible(first: Long, second: Long, toleranceMs: Long): Bo
 
 fun SongIdentity.matchKey(): String = SongTextNormalizer.artistKey(title, artist)
 
-fun SongIdentity.matchesPlaylistKey(rawKey: String): Boolean {
-    var delimiterIndex = rawKey.indexOf('|')
-    while (delimiterIndex >= 0) {
-        val titlePart = rawKey.substring(0, delimiterIndex)
-        val artistPart = rawKey.substring(delimiterIndex + 1)
-        if (titlePart.isNotBlank() && artistPart.isNotBlank() &&
-            SongIdentityMatcher.matches(
-                SongIdentity(title = titlePart, artist = artistPart),
-                this
-            )
-        ) {
-            return true
+fun encodePlaylistKey(title: String, artist: String): String =
+    "${escapePlaylistPart(title.trim().lowercase())}|${escapePlaylistPart(artist.trim().lowercase())}"
+
+private fun escapePlaylistPart(raw: String): String =
+    raw.replace("\\", "\\\\").replace("|", "\\|")
+
+private fun unescapePlaylistPart(raw: String): String {
+    if ('\\' !in raw) return raw
+    val out = StringBuilder(raw.length)
+    var index = 0
+    while (index < raw.length) {
+        val ch = raw[index]
+        if (ch == '\\' && index + 1 < raw.length) {
+            val next = raw[index + 1]
+            if (next == '\\' || next == '|') {
+                out.append(next)
+                index += 2
+                continue
+            }
         }
-        delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
+        out.append(ch)
+        index++
     }
-    return false
+    return out.toString()
 }
 
-fun <T> SongAvailabilityIndex<T>.findByPlaylistKey(rawKey: String): T? {
+private fun playlistKeyCandidates(rawKey: String): List<Pair<String, String>> {
+    val parts = ArrayList<String>(2)
+    val current = StringBuilder()
+    var index = 0
+    while (index < rawKey.length) {
+        val ch = rawKey[index]
+        if (ch == '\\' && index + 1 < rawKey.length) {
+            current.append(ch)
+            current.append(rawKey[index + 1])
+            index += 2
+            continue
+        }
+        if (ch == '|') {
+            parts.add(current.toString())
+            current.setLength(0)
+        } else {
+            current.append(ch)
+        }
+        index++
+    }
+    parts.add(current.toString())
+    if (parts.size == 2) {
+        val titlePart = unescapePlaylistPart(parts[0])
+        val artistPart = unescapePlaylistPart(parts[1])
+        return if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
+            listOf(titlePart to artistPart)
+        } else {
+            emptyList()
+        }
+    }
+    if ('\\' in rawKey) return emptyList()
+    val legacyCandidates = ArrayList<Pair<String, String>>()
     var delimiterIndex = rawKey.indexOf('|')
     while (delimiterIndex >= 0) {
         val titlePart = rawKey.substring(0, delimiterIndex)
         val artistPart = rawKey.substring(delimiterIndex + 1)
         if (titlePart.isNotBlank() && artistPart.isNotBlank()) {
-            val match = find(SongIdentity(title = titlePart, artist = artistPart))
-            if (match != null) return match
+            legacyCandidates.add(titlePart to artistPart)
         }
         delimiterIndex = rawKey.indexOf('|', delimiterIndex + 1)
+    }
+    return legacyCandidates
+}
+
+fun SongIdentity.matchesPlaylistKey(rawKey: String): Boolean =
+    playlistKeyCandidates(rawKey).any { (titlePart, artistPart) ->
+        SongIdentityMatcher.matches(
+            SongIdentity(title = titlePart, artist = artistPart),
+            this
+        )
+    }
+
+fun <T> SongAvailabilityIndex<T>.findByPlaylistKey(rawKey: String): T? {
+    for ((titlePart, artistPart) in playlistKeyCandidates(rawKey)) {
+        val match = find(SongIdentity(title = titlePart, artist = artistPart))
+        if (match != null) return match
     }
     return null
 }

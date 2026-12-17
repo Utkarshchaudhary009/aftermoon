@@ -9,6 +9,8 @@ import com.example.data.local.DownloadTaskEntity
 import com.example.data.local.TrackEntity
 import com.example.data.matchKey
 import com.example.data.toSongIdentity
+import com.example.data.encodePlaylistKey
+import com.example.data.findByPlaylistKey
 import com.example.data.matchesPlaylistKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,7 +57,7 @@ class SongAvailabilityTest {
             index.contains(
                 SongIdentity(
                     title = "Shared Song",
-                    artist = "Main Artist feat. Guest",
+                    artist = "Guest",
                     durationMs = 201_000L
                 )
             )
@@ -88,7 +90,30 @@ class SongAvailabilityTest {
         val identity = SongIdentity(title = "A|B", artist = "C")
         assertTrue(identity.matchesPlaylistKey("a|b|c"))
         assertTrue(identity.matchesPlaylistKey("A|B|C"))
+        assertTrue(identity.matchesPlaylistKey(encodePlaylistKey("A|B", "C")))
         assertFalse(identity.matchesPlaylistKey("a|c"))
+    }
+
+    @Test
+    fun escapedPlaylistKeyDisambiguatesPipeInTitleAndArtist() {
+        val wrongTrack = TrackEntity(
+            id = 1L,
+            title = "A",
+            artist = "B C D",
+            audioUri = "/music/one.flac"
+        )
+        val targetTrack = TrackEntity(
+            id = 2L,
+            title = "A|B",
+            artist = "C|D",
+            audioUri = "/music/two.flac"
+        )
+        val index = SongAvailabilityIndex(listOf(wrongTrack, targetTrack)) { it.toSongIdentity() }
+
+        val key = encodePlaylistKey("A|B", "C|D")
+        assertEquals(targetTrack, index.findByPlaylistKey(key))
+        assertTrue(targetTrack.toSongIdentity().matchesPlaylistKey(key))
+        assertFalse(wrongTrack.toSongIdentity().matchesPlaylistKey(key))
     }
 
     @Test
