@@ -625,7 +625,6 @@ fun FullScreenNowPlayingSheet(
                 parsedLyrics.lines.firstOrNull { it.text.isNotBlank() }?.text
             }
             val isCustomSpeed = abs(playbackState.playbackSpeed - 1.0f) > 0.01f
-            val isSleepTimerActive = playbackState.sleepTimerRemainingMs != null || playbackState.sleepTimerEndOfTrack
             val artworkScale by animateFloatAsState(
                 targetValue = if (playbackState.isPlaying) 1f else 0.93f,
                 animationSpec = spring(

@@ -377,7 +377,8 @@ fun ArtistProfileSkeleton(modifier: Modifier = Modifier) {
                     index = index,
                     horizontalPadding = 20.dp,
                     verticalPadding = 8.dp,
-                    showTrailingDuration = true
+                    showTrailingDuration = true,
+                    trailingGap = 10.dp
                 )
             }
         }
@@ -568,6 +569,7 @@ private fun ShimmerTrackRow(
     artworkSize: Dp = 48.dp,
     artworkCornerRadius: Dp = 11.dp,
     showTrailingDuration: Boolean = false,
+    trailingGap: Dp = 12.dp,
     subtitleHeight: Dp = 11.dp,
     lineSpacing: Dp = 7.dp,
     titleScale: Float = 1f,
@@ -605,7 +607,7 @@ private fun ShimmerTrackRow(
             )
         }
         if (showTrailingDuration) {
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(trailingGap))
             ShimmerBlock(
                 progress = progress,
                 modifier = Modifier

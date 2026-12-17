@@ -291,7 +291,6 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createPayload).await()
             }
-            Unit
         }
     }
 
@@ -338,7 +337,6 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Unit
         }
     }
 
@@ -370,7 +368,6 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Unit
         }
     }
 
@@ -398,7 +395,6 @@ class CloudSyncRepository(
                     )
                 ).await()
             }
-            Unit
         }
     }
 
@@ -443,7 +439,6 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createMap).await()
             }
-            Unit
         }
     }
 
@@ -455,7 +450,6 @@ class CloudSyncRepository(
                 .collection("playlists").document(safeDocId)
                 .delete()
                 .await()
-            Unit
         }
     }
 
@@ -553,7 +547,6 @@ class CloudSyncRepository(
                 ).filterValues { it != null }
                 docRef.set(createMap).await()
             }
-            Unit
         }
     }
 
@@ -565,7 +558,6 @@ class CloudSyncRepository(
                 .collection("saved_tracks").document(safeDocId)
                 .delete()
                 .await()
-            Unit
         }
     }
 
@@ -752,10 +744,11 @@ class CloudSyncRepository(
         userId: String,
         writes: List<BatchMonthlyHistoryWrite>
     ): Result<Int> {
-        val validWrites = writes.filter { YEAR_MONTH_REGEX.matches(it.yearMonth) }
-        if (validWrites.isEmpty()) return Result.success(0)
+        if (writes.isEmpty()) return Result.success(0)
         val path = "users/$userId/history_months"
         return runCloudOperation(userId, OperationType.WRITE, path) { uid ->
+            val validWrites = writes.filter { YEAR_MONTH_REGEX.matches(it.yearMonth) }
+            if (validWrites.isEmpty()) return@runCloudOperation 0
             val col = db.collection("users").document(uid).collection("history_months")
             var committed = 0
             for (chunk in validWrites.chunked(MAX_BATCH_OPS)) {

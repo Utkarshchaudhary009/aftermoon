@@ -946,6 +946,7 @@ private fun DiscoveryCoverCard(
     width: Dp,
     cornerRadius: Dp,
     onClick: () -> Unit,
+    alwaysShowSubtitle: Boolean = false,
     artwork: @Composable () -> Unit
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
@@ -975,9 +976,9 @@ private fun DiscoveryCoverCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 2.dp)
         )
-        if (!subtitle.isNullOrBlank()) {
+        if (alwaysShowSubtitle || !subtitle.isNullOrBlank()) {
             Text(
-                text = subtitle,
+                text = subtitle.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -1002,7 +1003,8 @@ private fun EditorialAlbumCard(
         testTag = "discovery_album_${album.id}",
         width = 146.dp,
         cornerRadius = 18.dp,
-        onClick = onClick
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
         AlbumArtwork(
             remoteUrl = album.artworkUrl,
@@ -1025,7 +1027,8 @@ private fun EditorialOnlinePlaylistCard(
         testTag = "discovery_playlist_${playlist.id}",
         width = 146.dp,
         cornerRadius = 18.dp,
-        onClick = onClick
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
         AlbumArtwork(
             remoteUrl = playlist.artworkUrl,
@@ -1104,7 +1107,8 @@ private fun FourCoverMixCard(
         testTag = "suggested_mix_${playlist.id}",
         width = 148.dp,
         cornerRadius = 20.dp,
-        onClick = onClick
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
         PlaylistMosaicArtwork(
             coverPaths = coverPaths,
@@ -1126,7 +1130,8 @@ private fun OnlineFourCoverMixCard(
         testTag = "online_mix_${mix.id}",
         width = 148.dp,
         cornerRadius = 20.dp,
-        onClick = onClick
+        onClick = onClick,
+        alwaysShowSubtitle = true
     ) {
         PlaylistMosaicArtwork(
             coverPaths = mix.coverUrls,
